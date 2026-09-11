@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "common",
+    "flight-core",
     "teensy41-firmware",
 ]
 resolver = "2"

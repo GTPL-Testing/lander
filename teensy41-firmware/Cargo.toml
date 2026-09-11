@@ -6,6 +6,7 @@ version.workspace = true
 
 [dependencies]
 monoprop-common = { path = "../common" }
+monoprop-flight-core = { path = "../flight-core", default-features = false }
 postcard.workspace = true
 cortex-m-rt.workspace = true
 panic-halt.workspace = true

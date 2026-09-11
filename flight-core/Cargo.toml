@@ -1,0 +1,15 @@
+[package]
+name = "monoprop-flight-core"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[features]
+default = ["std", "external-navigation"]
+std = []
+external-navigation = ["std", "dep:ndarray", "dep:rust-ekf"]
+
+[dependencies]
+serde.workspace = true
+ndarray = { version = "0.15", optional = true }
+rust-ekf = { path = "../../navigation/AttitudeEstimation/rust-ekf", optional = true }

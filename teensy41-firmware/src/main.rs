@@ -1,16 +1,15 @@
 #![no_std]
 #![no_main]
 
-mod flight;
 mod link;
+mod runtime;
 mod sensors;
 
 use cortex_m_rt::entry;
-use flight::FlightComputer;
 use link::{CommandParser, encode_telemetry};
-use monoprop_common::FlightMode;
 use panic_halt as _;
-use sensors::{GpsReceiver, ImuSensor, NullGps, NullImu};
+use runtime::Runtime;
+use sensors::{NullSensors, SensorSuite};
 use teensy4_bsp as bsp;
 
 use bsp::board;
@@ -28,31 +27,28 @@ fn main() -> ! {
         ..
     } = board::t41(board::instances());
 
-    let mut led = board::led(&mut gpio2, pins.p13);
+    let led = board::led(&mut gpio2, pins.p13);
     let mut uart = board::lpuart(lpuart6, pins.p1, pins.p0, UART_BAUD);
 
     gpt1.set_clock_source(bsp::hal::gpt::ClockSource::PeripheralClock);
     let mut delay = bsp::hal::timer::Blocking::<_, 1_000_000>::from_gpt(gpt1);
 
-    let mut imu = NullImu;
-    let mut gps = NullGps::default();
-    let mut computer = FlightComputer::new();
+    let mut sensors = NullSensors::default();
+    let mut runtime = Runtime::new();
     let mut parser = CommandParser::<128>::new();
-    let mut now_us = 0_u64;
+    let mut now_s = 0.0_f32;
+    let mut telemetry_sequence = 0_u32;
 
     loop {
         while let Ok(Some(byte)) = uart.try_read() {
             if let Some(command) = parser.ingest(byte) {
-                computer.apply_command(command);
+                runtime.apply_command(command);
             }
         }
 
-        let imu_sample = imu.read(now_us);
-        let gps_sample = gps.read(now_us);
-        let nav = computer.update(imu_sample, gps_sample);
-        let _control_inputs = computer.control_loop_inputs();
-
-        let telemetry = computer.build_telemetry(imu_sample, gps_sample.is_some(), nav);
+        let sensor_data = sensors.read(now_s);
+        let step = runtime.step(sensor_data);
+        let telemetry = runtime.telemetry(telemetry_sequence, sensor_data, step.actuator_command);
         let mut packet = [0_u8; 192];
 
         if let Ok(packet_len) = encode_telemetry(&telemetry, &mut packet) {
@@ -61,11 +57,10 @@ fn main() -> ! {
             }
         }
 
-        if computer.mode() != FlightMode::Boot {
-            led.toggle();
-        }
+        led.toggle();
 
         delay.block_ms(LOOP_PERIOD_MS);
-        now_us = now_us.wrapping_add((LOOP_PERIOD_MS as u64) * 1_000);
+        now_s += (LOOP_PERIOD_MS as f32) * 1.0e-3;
+        telemetry_sequence = telemetry_sequence.wrapping_add(1);
     }
 }
