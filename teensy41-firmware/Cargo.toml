@@ -1,0 +1,12 @@
+[package]
+name = "monoprop-teensy41-firmware"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+monoprop-common = { path = "../common" }
+postcard.workspace = true
+cortex-m-rt.workspace = true
+panic-halt.workspace = true
+teensy4-bsp.workspace = true

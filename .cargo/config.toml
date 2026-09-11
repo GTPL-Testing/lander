@@ -1,0 +1,6 @@
+[alias]
+build-teensy = "build -p monoprop-teensy41-firmware --target thumbv7em-none-eabihf"
+check-common = "check -p monoprop-common"
+
+[term]
+verbose = true
