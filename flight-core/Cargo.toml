@@ -12,4 +12,4 @@ external-navigation = ["std", "dep:ndarray", "dep:rust-ekf"]
 [dependencies]
 serde.workspace = true
 ndarray = { version = "0.15", optional = true }
-rust-ekf = { path = "../../navigation/AttitudeEstimation/rust-ekf", optional = true }
+rust-ekf = { git = "https://github.com/Propulsive-Landers-GT/navigation", branch = "main", optional = true }

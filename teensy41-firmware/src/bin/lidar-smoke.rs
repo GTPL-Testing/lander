@@ -16,12 +16,15 @@ mod app {
 
     use bsp::board;
     use bsp::hal::ccm::clock_gate;
-    use bsp::pins::{Config, Hysteresis, PullKeeper, configure};
+    use bsp::pins::{Config, DriveStrength, Hysteresis, OpenDrain, PullKeeper, SlewRate, configure};
 
     const SAMPLE_PERIOD_MS: u32 = 100;
-    const I2C_PULLUP_CONFIG: Config = Config::zero()
+    const I2C_PULLUP_CONFIG: Config = Config::modify()
         .set_hysteresis(Hysteresis::Enabled)
-        .set_pull_keeper(Some(PullKeeper::Pullup22k));
+        .set_pull_keeper(Some(PullKeeper::Pullup22k))
+        .set_drive_strength(DriveStrength::R0_6)
+        .set_open_drain(OpenDrain::Enabled)
+        .set_slew_rate(SlewRate::Fast);
 
     #[shared]
     struct Shared {}
@@ -46,6 +49,7 @@ mod app {
         // The BSP omits LPI2C4 from board::Resources, so we acquire it directly for the lidar bus.
         clock_gate::lpi2c::<4>().set(&mut ccm, clock_gate::ON);
         let lpi2c4 = unsafe { bsp::ral::lpi2c::LPI2C4::instance() };
+        bsp::ral::write_reg!(bsp::ral::lpi2c, lpi2c4, MCFGR3, PINLOW: 1000);
         let poller = logging::log::usbd(usb, logging::Interrupts::Enabled).unwrap();
         let xshut = gpio1.output(pins.p22);
         configure(&mut pins.p24, I2C_PULLUP_CONFIG);
@@ -71,7 +75,6 @@ mod app {
         log::info!("Using conservative bring-up speed: 100kHz");
         log::info!("Enabled weak internal pull-ups on p24/p25 for diagnostics");
         log::info!("Driving XSHUT from p22 for this smoke test");
-        log::info!("Waiting for USB enumeration before probing lidar");
         log::info!(
             "Expected address=0x{:02X} expected_model_id=0x{:02X}",
             MONOPROP_LIDAR_I2C_ADDRESS,
@@ -95,52 +98,106 @@ mod app {
 
         Systick::delay(750_u32.millis()).await;
 
-        xshut.clear();
-        spin_delay_ms(10);
-        log::info!(
-            "XSHUT low: output_set={} pad_high={}",
-            xshut.is_set(),
-            xshut.is_pad_high()
-        );
-        xshut.set();
-        spin_delay_ms(10);
-        log::info!(
-            "XSHUT high: output_set={} pad_high={}",
-            xshut.is_set(),
-            xshut.is_pad_high()
-        );
-
-        log::info!("XSHUT pulsed low->high on p22");
-        scan_i2c_bus(lidar);
-
-        match lidar.init() {
-            Ok(sample) => {
-                log::info!(
-                    "VL53L1 init ok: model_id=0x{:02X} boot_state=0x{:02X}",
-                    sample.model_id,
-                    sample.boot_state
-                );
-            }
-            Err(error) => {
-                log::warn!("VL53L1 init failed: {:?}", error);
-            }
-        }
+        let mut tick: u32 = 0;
+        let mut active_address: Option<u8> = None;
 
         loop {
-            match lidar.sample() {
-                Ok(sample) => {
-                    log::info!(
-                        "ready={} model_id=0x{:02X} boot=0x{:02X} gpio=0x{:02X} distance_mm={:?} distance_m={:?}",
-                        sample.data_ready,
-                        sample.model_id,
-                        sample.boot_state,
-                        sample.gpio_status,
-                        sample.raw_distance_mm,
-                        sample.distance_m,
-                    );
+            tick = tick.wrapping_add(1);
+
+            if active_address.is_none() {
+                xshut.clear();
+                spin_delay_ms(20);
+                xshut.set();
+                spin_delay_ms(50);
+
+                let msr = unsafe { bsp::ral::read_reg!(bsp::ral::lpi2c, bsp::ral::lpi2c::LPI2C4::instance(), MSR) };
+                log::info!(
+                    "[#{tick}] Probing default address 0x29... (MSR=0x{:08X} BBF={}, MBF={})",
+                    msr,
+                    (msr >> 25) & 1,
+                    (msr >> 24) & 1
+                );
+
+                match lidar.probe_address(MONOPROP_LIDAR_I2C_ADDRESS) {
+                    Ok(()) => {
+                        log::info!("[FOUND] Sensor responded at default address 0x29!");
+                        active_address = Some(MONOPROP_LIDAR_I2C_ADDRESS);
+                    }
+                    Err(_) => {
+                        log::info!("Default address 0x29 did not respond. Scanning all 7-bit addresses 0x08..=0x77...");
+                        reset_lpi2c4();
+
+                        let mut found_count = 0;
+                        for addr in 0x08..=0x77 {
+                            if addr % 16 == 0 {
+                                log::info!("[SCAN] Scanning chunk 0x{:02X}..0x{:02X}...", addr, (addr + 15).min(0x77));
+                            }
+                            match lidar.probe_address(addr) {
+                                Ok(()) => {
+                                    log::info!(
+                                        "[SCAN] >>> Responding device FOUND at 7-bit addr 0x{:02X} (8-bit: 0x{:02X})! <<<",
+                                        addr,
+                                        addr << 1
+                                    );
+                                    found_count += 1;
+                                    if active_address.is_none() {
+                                        active_address = Some(addr);
+                                    }
+                                }
+                                Err(_) => {
+                                    reset_lpi2c4();
+                                }
+                            }
+                        }
+
+                        if found_count == 0 {
+                            log::warn!(
+                                "[#{tick}] Scan complete: No I2C devices responded across 0x08..=0x77. Retrying in 1.5s..."
+                            );
+                            Systick::delay(1500_u32.millis()).await;
+                            continue;
+                        } else {
+                            log::info!("[#{tick}] Scan complete: found {found_count} device(s).");
+                        }
+                    }
                 }
-                Err(error) => {
-                    log::warn!("VL53L1 sample failed: {:?}", error);
+
+                if let Some(addr) = active_address {
+                    log::info!("Connecting VL53L1 driver to detected address 0x{:02X}...", addr);
+                    lidar.set_address(addr);
+                    match lidar.init() {
+                        Ok(sample) => {
+                            log::info!(
+                                "VL53L1 init OK: model_id=0x{:02X} boot_state=0x{:02X}",
+                                sample.model_id,
+                                sample.boot_state
+                            );
+                        }
+                        Err(error) => {
+                            log::warn!("VL53L1 init failed: {:?}", error);
+                            active_address = None;
+                        }
+                    }
+                }
+            } else {
+                match lidar.sample() {
+                    Ok(sample) => {
+                        log::info!(
+                            "[#{tick}] ready={} status={} model=0x{:02X} boot=0x{:02X} gpio=0x{:02X} dist_mm={:?} dist_m={:?}",
+                            sample.data_ready,
+                            sample.status,
+                            sample.model_id,
+                            sample.boot_state,
+                            sample.gpio_status,
+                            sample.raw_distance_mm,
+                            sample.distance_m,
+                        );
+                    }
+                    Err(error) => {
+                        log::warn!("[#{tick}] VL53L1 sample failed: {:?}. Will re-scan.", error);
+                        active_address = None;
+                        reset_lpi2c4();
+                    }
                 }
             }
 
@@ -148,34 +205,33 @@ mod app {
         }
     }
 
+    fn reset_lpi2c4() {
+        unsafe {
+            let lpi2c = bsp::ral::lpi2c::LPI2C4::instance();
+            let mccr0 = bsp::ral::read_reg!(bsp::ral::lpi2c, lpi2c, MCCR0);
+            let mcfgr1 = bsp::ral::read_reg!(bsp::ral::lpi2c, lpi2c, MCFGR1);
+
+            // Software reset the controller
+            bsp::ral::modify_reg!(bsp::ral::lpi2c, lpi2c, MCR, RST: 1);
+            bsp::ral::modify_reg!(bsp::ral::lpi2c, lpi2c, MCR, RST: 0);
+
+            // Restore timing and config registers
+            bsp::ral::write_reg!(bsp::ral::lpi2c, lpi2c, MCCR0, mccr0);
+            bsp::ral::write_reg!(bsp::ral::lpi2c, lpi2c, MCFGR1, mcfgr1);
+            bsp::ral::write_reg!(bsp::ral::lpi2c, lpi2c, MCFGR3, PINLOW: 1000);
+
+            // Clear any lingering status flags
+            bsp::ral::write_reg!(bsp::ral::lpi2c, lpi2c, MSR, 0x0000_7F00);
+
+            // Re-enable master
+            bsp::ral::modify_reg!(bsp::ral::lpi2c, lpi2c, MCR, MEN: 1);
+        }
+    }
+
+
     #[task(binds = USB_OTG1, local = [poller])]
     fn usb_interrupt(cx: usb_interrupt::Context) {
         cx.local.poller.poll();
-    }
-
-    fn scan_i2c_bus<I2C, E>(lidar: &mut Vl53l1<I2C>)
-    where
-        I2C: embedded_hal::blocking::i2c::Write<Error = E>
-            + embedded_hal::blocking::i2c::WriteRead<Error = E>,
-    {
-        let mut found_any = false;
-
-        log::info!("Scanning I2C bus for ACKs on 0x08..0x77");
-        for address in 0x08..=0x77 {
-            if lidar.probe_address(address).is_ok() {
-                found_any = true;
-                if address == MONOPROP_LIDAR_I2C_ADDRESS {
-                    log::info!("ACK at expected lidar address 0x{:02X}", address);
-                } else {
-                    log::warn!("ACK at unexpected I2C address 0x{:02X}", address);
-                }
-            }
-        }
-
-        if !found_any {
-            log::warn!("No I2C devices ACKed on LPI2C4");
-            log::warn!("Check lidar power, common ground, SDA/SCL wiring, pull-ups, and XSHUT");
-        }
     }
 
     fn spin_delay_ms(ms: u32) {
@@ -186,3 +242,4 @@ mod app {
         }
     }
 }
+
