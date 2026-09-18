@@ -14,6 +14,7 @@ pub struct SensorData {
     // Local position in meters in the monoprop navigation frame.
     pub gps_data: Option<[f32; 3]>,
     pub gps_velocity_mps: Option<[f32; 3]>,
+    pub lidar_range_m: Option<f32>,
     pub uwb_data: Option<[f32; 3]>,
     pub chamber_pressure_pa: Option<f32>,
     pub tank_pressure_pa: Option<f32>,

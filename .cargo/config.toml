@@ -1,6 +1,13 @@
 [alias]
 build-teensy = "build -p monoprop-teensy41-firmware --target thumbv7em-none-eabihf"
+build-imu-test = "build -p monoprop-teensy41-firmware --bin imu-smoke --target thumbv7em-none-eabihf"
+build-lidar-test = "build -p monoprop-teensy41-firmware --bin lidar-smoke --target thumbv7em-none-eabihf"
 check-common = "check -p monoprop-common"
+
+[target.thumbv7em-none-eabihf]
+rustflags = [
+    "-C", "link-arg=-Tt4link.x",
+]
 
 [term]
 verbose = true

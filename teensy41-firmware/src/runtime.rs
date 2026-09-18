@@ -1,4 +1,7 @@
-use monoprop_common::{ActuatorCommand, ControlCommand, FlightPhase, SensorData, TelemetryFrame};
+use crate::link::{LinkCommand, TextCommand};
+use monoprop_common::{
+    ActuatorCommand, ControlCommand, FlightPhase, LegacyGroundCommand, SensorData, TelemetryFrame,
+};
 use monoprop_flight_core::controller::SafetyController;
 use monoprop_flight_core::navigator::MonopropNavigator;
 use monoprop_flight_core::orchestrator::{
@@ -43,6 +46,48 @@ impl Runtime {
         self.pending_link_command = Some(command.actuator_command);
         self.core.set_phase(command.target_phase);
         self.core.set_link_ok(true);
+    }
+
+    pub fn apply_legacy_command(&mut self, command: LegacyGroundCommand) {
+        self.last_command_sequence = command.seq_id;
+        self.pending_link_command = Some(command.first_actuator_command());
+        self.core.set_link_ok(true);
+    }
+
+    pub fn apply_text_command(&mut self, command: TextCommand, now_s: f32) {
+        self.core.set_link_ok(true);
+
+        match command {
+            TextCommand::Go => {
+                if matches!(
+                    self.core.state().flight_phase,
+                    FlightPhase::Standby | FlightPhase::Armed | FlightPhase::Landed
+                ) {
+                    self.core.set_phase(FlightPhase::Hover);
+                }
+            }
+            TextCommand::Land => {
+                if matches!(
+                    self.core.state().flight_phase,
+                    FlightPhase::Ascent | FlightPhase::Hover
+                ) {
+                    self.core.set_phase(FlightPhase::Descent);
+                }
+            }
+            TextCommand::Kill => {
+                self.core.set_phase(FlightPhase::Standby);
+                self.core
+                    .set_external_command(ActuatorCommand::default(), now_s);
+            }
+        }
+    }
+
+    pub fn handle_link_command(&mut self, command: LinkCommand, now_s: f32) {
+        match command {
+            LinkCommand::Control(command) => self.apply_command(command),
+            LinkCommand::LegacyControl(command) => self.apply_legacy_command(command),
+            LinkCommand::Text(command) => self.apply_text_command(command, now_s),
+        }
     }
 
     pub fn step(&mut self, sensor_data: SensorData) -> StepOutput {
