@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use monoprop_teensy41_firmware::actuators::{ActuatorInterface, NullActuators};
+use monoprop_teensy41_firmware::actuators::{ActuatorInterface, monoprop_esc_actuators};
 use monoprop_teensy41_firmware::config::{
     COMMAND_BUFFER_BYTES, Esp32Uart, MAIN_LOOP_PERIOD_MS, TELEMETRY_BUFFER_BYTES,
     TELEMETRY_FORMAT, TelemetryFormat as ConfigTelemetryFormat, UART_BAUD,
@@ -23,6 +23,7 @@ fn main() -> ! {
     let board::Resources {
         mut gpio2,
         mut ccm,
+        flexpwm4,
         pins,
         lpuart2,
         lpspi3,
@@ -43,7 +44,7 @@ fn main() -> ! {
 
     let mut sensors = MonopropSensors::new(imu_spi, lidar_i2c);
     sensors.init();
-    let mut actuators = NullActuators;
+    let mut actuators = monoprop_esc_actuators(flexpwm4, pins.p2, pins.p3);
     actuators.init();
     let mut runtime = Runtime::new();
     let mut parser = CommandParser::<COMMAND_BUFFER_BYTES>::new();

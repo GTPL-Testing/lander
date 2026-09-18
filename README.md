@@ -27,6 +27,7 @@ cargo check-common
 cargo build-teensy
 cargo build-imu-test
 cargo build-lidar-test
+cargo build-esc-test
 ```
 
 If the embedded target is not installed yet:
@@ -77,6 +78,23 @@ The current lidar test will:
 - attempt a minimal ranging start,
 - print raw range and converted meters over USB serial when data is ready.
 
+### Dual-ESC bring-up
+
+`cargo build-esc-test` builds a dedicated Teensy binary that drives the two PWM ESC inputs for the contra-rotating CRM2413 test stand.
+
+- `p2` = left / first ESC PWM signal
+- `p3` = right / second ESC PWM signal
+
+These pins are currently chosen as provisional test wiring because they share `FLEXPWM4` submodule 2 and do not conflict with the IMU SPI bus, the lidar bus, or the ESP32 UART. The main firmware now uses the same dual-ESC driver as the smoke test, so the runtime actuator path stays aligned with the future control loop integration.
+
+The current ESC test will:
+
+- hold both ESCs at a `1000us` idle pulse for `5s` so they can arm,
+- step through a conservative low-throttle sequence,
+- print the commanded normalized throttle and exact pulse widths over USB serial.
+
+Treat this as a restrained electrical and spin-direction test first. Because the CRM2413 plus the GWS 9050 contra-rotating pair can pull substantial current on 3S-4S, secure the rig and remove props if you only need to validate PWM signaling.
+
 ### Flashing the Teensy 4.1
 
 Build the IMU test:
@@ -84,6 +102,12 @@ Build the IMU test:
 ```bash
 cd monoprop-prototype-software
 cargo build-imu-test
+```
+
+Build the ESC smoke test instead if you want to validate the two Skywalker ESC PWM channels:
+
+```bash
+cargo build-esc-test
 ```
 
 If `llvm-objcopy` is missing, install the required host-side tooling once:
@@ -99,10 +123,23 @@ Convert the ELF to HEX:
   -O ihex target/thumbv7em-none-eabihf/debug/imu-smoke imu-smoke.hex
 ```
 
+For the ESC smoke test, use:
+
+```bash
+~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy \
+  -O ihex target/thumbv7em-none-eabihf/debug/esc-smoke esc-smoke.hex
+```
+
 Flash it with `teensy_loader_cli`:
 
 ```bash
 teensy_loader_cli --mcu=TEENSY41 -w -v imu-smoke.hex
+```
+
+For the ESC test, flash the matching HEX:
+
+```bash
+teensy_loader_cli --mcu=TEENSY41 -w -v esc-smoke.hex
 ```
 
 If the board does not auto-enter programming mode, press the Teensy program button once and rerun the loader command.
@@ -140,4 +177,5 @@ The USB CDC link does not actually depend on baud rate, but terminal tools usual
 - `flight-core/` mirrors the modular shape of `monoprop-flight-software/Lander` so we can port logic into an embeddable crate instead of duplicating state definitions in each firmware binary.
 - `teensy41-firmware/src/sensors.rs` now provides the first reusable BMI323 sensor seam for both the firmware runtime and the IMU smoke test.
 - That same sensor layer now includes a reusable `VL53L1` I2C seam and feeds `lidar_range_m` through the shared `SensorData` packet.
+- `teensy41-firmware/src/actuators.rs` now provides a reusable dual-ESC seam that maps the shared `ActuatorCommand.thrust_norm` onto two synchronized PWM outputs, preserving the flight-core interface instead of forking a separate actuator command stack.
 - The current estimator/controller are intentionally simple placeholders and act as a landing zone for the later Rust port of the Monoprop control loop and sensor-fusion logic.
