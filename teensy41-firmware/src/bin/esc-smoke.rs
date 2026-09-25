@@ -16,9 +16,10 @@ mod app {
 
     use bsp::board;
 
-    const ARMING_DELAY_MS: u32 = 5_000;
-    const STEP_DELAY_MS: u32 = 3_000;
-    const PULSE_SEQUENCE_US: [u16; 6] = [1_000, 1_005, 1_010, 1_015, 1_020, 1_000];
+    const ARMING_DELAY_MS: u32 = 10_000;
+    const STEP_DELAY_MS: u32 = 5_000;
+    // 1200 is 20% thrust, gave us a pretty calm spin.
+    const PULSE_SEQUENCE_US: [u16; 6] = [1_200, 1_200, 1_200, 1_200, 1_200, 1_200];
 
     #[shared]
     struct Shared {}
