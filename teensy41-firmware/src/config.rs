@@ -6,6 +6,8 @@ pub const COMMAND_BUFFER_BYTES: usize = 256;
 pub const TELEMETRY_BUFFER_BYTES: usize = 192;
 pub const ESC_LEFT_PWM_PIN: u8 = 2;
 pub const ESC_RIGHT_PWM_PIN: u8 = 3;
+pub const TVC_X_PWM_PIN: u8 = 8;
+pub const TVC_Y_PWM_PIN: u8 = 7;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
