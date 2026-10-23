@@ -1,17 +1,18 @@
 #![no_std]
 #![no_main]
 
+use cortex_m_rt::entry;
 use monoprop_teensy41_firmware::actuators::{ActuatorInterface, monoprop_esc_actuators};
 use monoprop_teensy41_firmware::config::{
-    COMMAND_BUFFER_BYTES, Esp32Uart, MAIN_LOOP_PERIOD_MS, TELEMETRY_BUFFER_BYTES,
-    TELEMETRY_FORMAT, TelemetryFormat as ConfigTelemetryFormat, UART_BAUD,
+    COMMAND_BUFFER_BYTES, Esp32Uart, MAIN_LOOP_PERIOD_MS, TELEMETRY_BUFFER_BYTES, TELEMETRY_FORMAT,
+    TelemetryFormat as ConfigTelemetryFormat, UART_BAUD,
 };
 use monoprop_teensy41_firmware::link::{CommandParser, TelemetryFormat, encode_telemetry};
 use monoprop_teensy41_firmware::runtime::Runtime;
 use monoprop_teensy41_firmware::sensors::{
-    MonopropSensors, SensorSuite, monoprop_bmi323_spi, monoprop_vl53l1_i2c,
+    Bmi323, Bmi323Config, MonopropSensors, SensorSuite, Vl53l1, Vl53l1Config, monoprop_bmi323_spi,
+    monoprop_vl53l1_i2c,
 };
-use cortex_m_rt::entry;
 use panic_halt as _;
 use teensy4_bsp as bsp;
 
@@ -42,7 +43,9 @@ fn main() -> ! {
     gpt1.set_clock_source(bsp::hal::gpt::ClockSource::PeripheralClock);
     let mut delay = bsp::hal::timer::Blocking::<_, 1_000_000>::from_gpt(gpt1);
 
-    let mut sensors = MonopropSensors::new(imu_spi, lidar_i2c);
+    let imu = Bmi323::new(imu_spi, Bmi323Config::default());
+    let lidar = Vl53l1::new(lidar_i2c, Vl53l1Config::default());
+    let mut sensors = MonopropSensors::from_drivers(imu, lidar);
     sensors.init();
     let mut actuators = monoprop_esc_actuators(flexpwm4, pins.p2, pins.p3);
     actuators.init();

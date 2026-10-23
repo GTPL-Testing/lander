@@ -18,7 +18,7 @@ mod app {
 
     const ARMING_DELAY_MS: u32 = 10_000;
     const STEP_DELAY_MS: u32 = 5_000;
-    // 1200 is 20% thrust, gave us a pretty calm spin.
+    // Remote test setting: 20% of the 1000-2000 us pulse span, not measured thrust.
     const PULSE_SEQUENCE_US: [u16; 6] = [1_200, 1_200, 1_200, 1_200, 1_200, 1_200];
 
     #[shared]
@@ -66,9 +66,9 @@ mod app {
             config.min_pulse_us,
             config.max_pulse_us
         );
-        log::info!("Skywalker 50A V2 expects a receiver-style throttle pulse, so this test holds idle for arming then walks a near-threshold pulse sequence");
-        log::info!("This is not exact RPM control. Without a tachometer or ESC telemetry, we can only command very small PWM steps near idle");
-        log::info!("INTENTIONALLY TINY TEST PULSES (us): {:?}", PULSE_SEQUENCE_US);
+        log::info!("After 10s at idle, both ESCs receive 1200us for six 5s intervals, then repeat");
+        log::info!("Pulse width is an open-loop command; RPM and thrust are not measured");
+        log::info!("COMMAND PULSES (us): {:?}", PULSE_SEQUENCE_US);
 
         run_sequence::spawn().unwrap();
 

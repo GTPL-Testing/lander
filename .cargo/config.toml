@@ -2,6 +2,7 @@
 build-teensy = "build -p monoprop-teensy41-firmware --target thumbv7em-none-eabihf"
 build-imu-test = "build -p monoprop-teensy41-firmware --bin imu-smoke --target thumbv7em-none-eabihf"
 build-lidar-test = "build -p monoprop-teensy41-firmware --bin lidar-smoke --target thumbv7em-none-eabihf"
+build-mag-test = "build -p monoprop-teensy41-firmware --bin mag-smoke --target thumbv7em-none-eabihf"
 build-esc-test = "build -p monoprop-teensy41-firmware --bin esc-smoke --target thumbv7em-none-eabihf"
 check-common = "check -p monoprop-common"
 
