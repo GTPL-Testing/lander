@@ -71,6 +71,14 @@ mod app {
             config.us_per_deg
         );
         log::info!(
+            "TVC geometry (mm): gimbal arm={:.1}; X/top/p8 horn={:.1} rod={:.1}; Y/bottom/p7 horn={:.1} rod={:.1}",
+            config.gimbal_arm_length_mm,
+            config.x_servo_horn_length_mm,
+            config.x_pushrod_length_mm,
+            config.y_servo_horn_length_mm,
+            config.y_pushrod_length_mm
+        );
+        log::info!(
             "Motion profile: smooth ramp at {:.1} deg/s, hold at endpoints {}ms",
             RAMP_RATE_DEG_PER_SEC,
             HOLD_DELAY_MS

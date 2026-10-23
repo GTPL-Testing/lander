@@ -6,28 +6,32 @@ Prototype embedded Rust workspace for the Monoprop flight computer.
 
 - `common/`: shared transport packet types used by onboard firmware and future ground tooling.
 - `flight-core/`: embedded control-loop core with `Lander`-style state, scheduler, navigator, and controller contracts.
-- `teensy41-firmware/`: first-pass Teensy 4.1 runtime scaffold with a fixed-rate loop, UART link, telemetry serialization, and estimator/control-loop boundaries.
+- `teensy41-firmware/`: Teensy 4.1 runtime with BMI323/VL53L1 readout, dual ESC/TVC outputs, UART telemetry/commands, and flight-state interlocks.
 
 ## Current goal
 
-This workspace is the minimum firmware layer needed to start running Rust on the Monoprop prototype:
+This workspace runs the integrated Monoprop prototype loop:
 
-1. boot a `no_std` Teensy 4.1 binary,
-2. establish the board timing loop,
-3. define the shared Rust data model the control loop will consume,
-4. provide a clean seam for future IMU, GPS, actuator, and ESP32 transport drivers.
+1. acquire fresh IMU/LiDAR samples on a monotonic microsecond clock,
+2. align and run the onboard ES-EKF,
+3. exchange navigation and MPC commands through the ESP32 bridge,
+4. gate and apply actuator outputs through the flight state machine.
 
 ## Build notes
 
-This repo currently targets the Teensy 4.1 first.
+This repo targets the Teensy 4.1. `cargo build-teensy` uses release optimization;
+the full debug flight binary exceeds the board's instruction-memory budget.
 
 ```bash
 cd monoprop-prototype-software
 cargo check-common
+cargo test -p monoprop-flight-core -p monoprop-common
+cargo test -p monoprop-teensy41-firmware --lib
 cargo build-teensy
 cargo build-imu-test
 cargo build-lidar-test
 cargo build-esc-test
+cargo build-tvc-test
 ```
 
 If the embedded target is not installed yet:
@@ -169,13 +173,109 @@ screen /dev/ttyACM0 115200
 
 The USB CDC link does not actually depend on baud rate, but terminal tools usually ask for one anyway. `115200` is fine.
 
+## Remaining thrust calibration TODO
+
+- GroundControl now sends normalized throttle using its configurable thrust
+  curve; the initial lightweight-UAV model and linear curve are assumed.
+  Replace that curve with measured dual-prop thrust versus ESC command and verify
+  mass, inertia, thrust limits and motor trim before free flight.
+  The onboard magnitude heuristic remains only for compatibility with older senders.
+
+## IMU freshness and altitude
+
+- Only new BMI323 samples with both accelerometer and gyroscope ready are sent to
+  the EKF. Failed reads, invalid words, and polls without new data produce no IMU
+  measurement; cached samples are never fused again with a new timestamp.
+- Active flight terminates with `MissingImu` after 50 ms without a fresh valid
+  sample (or immediately if none has ever arrived). Short polling gaps are allowed.
+- Position and velocity come from the EKF, including its launch origin and LiDAR
+  compensation. Raw LiDAR range does not overwrite estimated altitude.
+
 ## Architecture direction
 
-- Teensy 4.1 owns the hard real-time loop, sensor readout, onboard state estimation, actuator outputs, and failsafes.
-- The future ESP32 link handles WiFi transport and command/telemetry forwarding.
-- The current firmware routes the ESP32 UART over `LPUART2` on `p14/p15` so the BMI323 can keep exclusive ownership of `p0/p1/p26/p27`.
-- `flight-core/` mirrors the modular shape of `monoprop-flight-software/Lander` so we can port logic into an embeddable crate instead of duplicating state definitions in each firmware binary.
-- `teensy41-firmware/src/sensors.rs` now provides the first reusable BMI323 sensor seam for both the firmware runtime and the IMU smoke test.
-- That same sensor layer now includes a reusable `VL53L1` I2C seam and feeds `lidar_range_m` through the shared `SensorData` packet.
-- `teensy41-firmware/src/actuators.rs` now provides a reusable dual-ESC seam that maps the shared `ActuatorCommand.thrust_norm` onto two synchronized PWM outputs, preserving the flight-core interface instead of forking a separate actuator command stack.
-- The current estimator/controller are intentionally simple placeholders and act as a landing zone for the later Rust port of the Monoprop control loop and sensor-fusion logic.
+- Strictly `#![no_std]` across all workspace crates (`common`, `flight-core`, `teensy41-firmware`).
+- Teensy 4.1 owns the hard real-time loop, sensor readout (`BMI323` IMU on `LPSPI3`, `VL53L1` LiDAR on `LPI2C4` with `XSHUT` on `p22`), onboard `Navigator` seam, actuator safety/clamping, and link/flight failsafes.
+- The ESP32 link (`LPUART2` on `p14`/`p15` at `115200` baud) bridges telemetry (`TelemetryFrame` / `LegacyDroneTelemetry`) to the ground computer running MPC and streams 10-step MPC trajectories (`LegacyGroundCommand`), single-step commands (`ControlCommand`), and text commands (`go`, `land`, `kill`, `arm`, `disarm`, `launch`, `abort`) back to the Teensy.
+- `flight-core/` aligns with `monoprop-flight-software/Lander` and `Monoprop`:
+  - Full flight phase state machine (`Standby`, `Armed`, `Ascent`, `Hover`, `Descent`, `Landed`) with automatic altitude/touchdown transitions, operator overrides, and safety termination interlocks (`MissingImu`, `PositionTimeout`, `ExcessiveTilt`, `OperatorAbort`).
+  - `ActuatorController` enforcing phase gating, `Standby` `Jog` mode with a 0.5s deadman timeout, `+/- 15 deg` TVC gimbal clamping, `[0.0, 1.0]` normalized thrust clamping, slew-rate limiting, `NaN`/`Inf` sanitization, and smooth touchdown ramp-down.
+  - 10-step `MpcCommandSequence` horizon buffering that steps through subsequent horizon setpoints as time advances if wireless packets are delayed until link timeout.
+  - `MonopropNavigator` adapts the current `Monoprop/Drone` navigator and uses the `#![no_std]` `Estimation` 15-state ES-EKF at the same upstream revision, `7a956b612d71d02ea7ea9811ab0a9aafbddfb239`.
+- `teensy41-firmware/src/actuators.rs` provides `MonopropActuators`, combining the contra-rotating dual ESC PWM outputs (`FLEXPWM4` submodule 2 on `p2`/`p3` with configurable trim/differential mixing) and the 2-axis TVC gimbal servo PWM outputs (`FLEXPWM1` submodule 3 on `p8`/`p7` clamped to `+/- 15 deg`).
+
+TVC linkage dimensions live in `teensy41-firmware/src/config.rs`: the top servo is X (`p8`),
+and the bottom servo is Y (`p7`). Each axis uses its own horn radius and pushrod length;
+the gimbal arm length is shared. `tvc-smoke` logs the selected dimensions at startup.
+The planar linkage model assumes parallel horn/gimbal arms and a perpendicular pushrod
+at neutral. The different lengths give each servo its own inferred mounting position,
+but do not describe arbitrary pivot offsets or two-axis coupling.
+
+## Navigator integration
+
+The navigator, IMU pairing, timestamped input types and compile-time TOML loader
+are adapted from `Monoprop/Drone` at
+[`7a956b6`](https://github.com/Propulsive-Landers-GT/monoprop-flight-software/commit/7a956b612d71d02ea7ea9811ab0a9aafbddfb239).
+`Estimation` is pinned to that same revision. Adapted source files retain MPL-2.0
+notices; the license is in `licenses/MPL-2.0.txt`.
+
+`flight-core/config/monoprop.toml` is the source for navigation parameters, vehicle
+mass, loop/control/telemetry rates and the IMU timeout. It is compiled into
+`CONFIG`; there is no runtime file loading. Invalid configuration fails the build.
+The loader enforces the board driver's 100 Hz BMI323 configuration.
+
+| Interface | Prototype convention |
+| --- | --- |
+| IMU | One real BMI323 on input A, 100 Hz; input B is absent |
+| Time | Hardware `u64` microseconds through acquisition, navigator and legacy telemetry |
+| Body frame | x forward, y left, z up; IMU mounting rotation is configured in TOML |
+| Navigation frame | Launch-relative x/y and z up, origin at the IMU during alignment |
+| Quaternion | `[w,x,y,z]` internally; `[x,y,z,w]` in legacy ground telemetry |
+| Units | m, m/s, m/s², rad/s; LiDAR is range along the beam |
+| Transport | Postcard + COBS + `0x00`, 115200 baud; legacy navigation packet shape preserved |
+
+The upstream two-IMU averaging, mounting/centripetal correction, clock-offset and
+relative-bias handling are retained. The current driver only supplies A; it does
+not manufacture a second sample. Duplicate/invalid inputs do not train the pair.
+
+Startup needs 200 fresh stationary IMU samples (about 2 seconds) plus five valid
+pad LiDAR readings. Movement or a 50 ms IMU gap restarts the window. The navigator
+estimates tilt from averaged acceleration, initial gyro bias from averaged rates,
+and ground height from averaged range plus mounting geometry. A measured positive
+`pad.imu_height_above_pad` can supply the ground reference if pad ranging is
+unavailable; its default zero requires valid ranges. Position remains at the
+launch origin, and initial velocity uncertainty follows upstream's pad setting.
+
+With `mag.enabled=false`, `align.launch_yaw_rad` explicitly defines local heading;
+no synthetic magnetometer readings are used. Absolute compass heading is not
+observed. Ground guidance and any future GPS inputs must use this same frame.
+With a real magnetometer enabled, startup uses upstream TRIAD alignment and
+requires valid magnetic measurements in the body frame.
+
+The navigator returns no estimate and sends no navigation telemetry before
+alignment. Both text and binary commands must follow valid phase transitions;
+launch also requires aligned navigation and a fresh IMU. Jog mode cannot collect
+startup alignment. As upstream, there are no continuous zero-velocity/zero-rate
+pad updates and `kill` does not realign; reboot to establish a new launch origin.
+
+The legacy ESP32/ground packet layout and COBS framing remain supported. The default
+modern `TelemetryFrame` now carries `SensorData.timestamp_us` instead of the old
+floating-point seconds field; modern consumers must rebuild against `common`.
+Telemetry timestamps remain at the last actual IMU sample when no new sample
+arrives. The existing command-loss descent behavior and thrust-calibration TODO
+remain in place.
+
+## Ground station integration
+
+The adjacent flight-software repository now provides the ground application:
+[GroundControl runbook](../monoprop-flight-software/Monoprop/GroundControl/README.md).
+It imports this workspace's shared packet types and runs Lossless and MPC on the
+computer. It sends the existing ten-step normalized-throttle/radian horizon;
+navigation and actuator gating remain onboard.
+
+Modern telemetry is selected in `teensy41-firmware/src/config.rs` so the ground
+station can confirm phase transitions and inspect real sensor data. UART writes
+are incremental: a modern frame does not block a full sensor/navigation tick.
+Rebuild and flash the flight binary (`cargo build-teensy`) to use this format.
+The ESP32 remains a transparent COBS bridge and needs no new packet decoder.
+The prototype UART pins are TX 14 / RX 15, even though the older ESP32 wiring
+comment mentions pins 1 / 0.

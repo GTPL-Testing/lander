@@ -16,7 +16,7 @@ impl Scheduler {
 
     #[inline]
     fn due(last_s: f32, now_s: f32, rate_hz: f32) -> bool {
-        now_s - last_s >= (1.0 / rate_hz) - 1.0e-6
+        last_s <= 0.0 || now_s - last_s >= (1.0 / rate_hz) - 5.0e-4
     }
 
     pub fn sensor_due(&self, last_s: f32, now_s: f32) -> bool {

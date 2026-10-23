@@ -1,5 +1,5 @@
 [alias]
-build-teensy = "build -p monoprop-teensy41-firmware --target thumbv7em-none-eabihf"
+build-teensy = "build -p monoprop-teensy41-firmware --release --target thumbv7em-none-eabihf"
 build-imu-test = "build -p monoprop-teensy41-firmware --bin imu-smoke --target thumbv7em-none-eabihf"
 build-lidar-test = "build -p monoprop-teensy41-firmware --bin lidar-smoke --target thumbv7em-none-eabihf"
 build-esc-test = "build -p monoprop-teensy41-firmware --bin esc-smoke --target thumbv7em-none-eabihf"
@@ -10,6 +10,10 @@ check-common = "check -p monoprop-common"
 rustflags = [
     "-C", "link-arg=-Tt4link.x",
 ]
+
+[env]
+# 64 KiB DTCM stack for the 15x15 ES-EKF covariance update frames in `Estimation`.
+TEENSY4_STACK_SIZE = "64k"
 
 [term]
 verbose = true

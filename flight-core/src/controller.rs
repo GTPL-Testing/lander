@@ -11,6 +11,7 @@ impl Controller for SafetyController {
     fn update(&mut self, _state: &VehicleState, phase: FlightPhase, _dt_s: f32) -> ActuatorCommand {
         match phase {
             FlightPhase::Standby
+            | FlightPhase::Ready
             | FlightPhase::Armed
             | FlightPhase::Ascent
             | FlightPhase::Hover

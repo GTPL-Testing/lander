@@ -1,376 +1,400 @@
-#[cfg(feature = "external-navigation")]
-mod implementation {
-    use crate::state::{ImuData, SensorData, VehicleState};
-    use crate::traits::Navigator;
-    use ndarray::{Array2, arr1};
-    use rust_ekf::UpdateOutcome;
-    use rust_ekf::es_ekf::filter::ErrorStateKalmanFilter;
-    use rust_ekf::models::full_state_esekf::RocketState;
+// SPDX-License-Identifier: MPL-2.0
+// Adapted from monoprop-flight-software 7a956b6, Monoprop/Drone/src/navigator.rs.
+//! Upstream navigator flow adapted to the prototype: timestamped inputs,
+//! stationary startup averaging, EKF-owned state and no continuous pad updates.
+use crate::config::{CONFIG, Config};
+use crate::imu_pair::ImuPair;
+use crate::nav_inputs::{self, ImuSample};
+use crate::state::{SensorData, VehicleState};
+use crate::traits::Navigator;
+use Estimation::{
+    ComplexField, Esekf, GRAVITY, ImuSpec, LidarConfig, M3, Nominal, Quat, RealField, V3, align,
+    initial_covariance, lidar_ground_z, mag_reference,
+};
 
-    const ERROR_STATE_DIM: usize = 15;
-    const GRAVITY_MPS2: f64 = 9.80665;
-    const POSITION_GATE: f64 = 20.0;
-    const VELOCITY_GATE: f64 = 20.0;
-    const ATTITUDE_GATE: f64 = 12.0;
-    const DEFAULT_DT_S: f64 = 0.01;
+#[derive(Clone, Copy, Debug, Default)]
+struct Window {
+    accel: V3,
+    gyro: V3,
+    imu: u32,
+    start_us: Option<u64>,
+    mag: V3,
+    mags: u32,
+    range: f64,
+    ranges: u32,
+}
 
-    #[derive(Debug, Clone, Copy)]
-    pub struct MonopropNavigatorConfig {
-        pub gps_position_std_m: f64,
-        pub gps_velocity_std_mps: f64,
-        pub uwb_position_std_m: f64,
-        pub accel_tilt_std: f64,
-        pub accel_stationary_gate_mps2: f64,
-        pub gyro_stationary_gate_rps: f64,
-        pub mass_kg: f32,
-        pub dry_mass_kg: f32,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NavigationStatus {
+    pub aligned: bool,
+    pub alignment_samples: u32,
+    pub ground_measured: bool,
+    pub last_imu_us: Option<u64>,
+    pub imu_gaps: u32,
+}
+
+pub struct MonopropNavigator {
+    cfg: Config,
+    lidar: LidarConfig,
+    pair: ImuPair,
+    filter: Option<Esekf>,
+    window: Window,
+    gyro: V3,
+    last_imu: Option<u64>,
+    last_a: Option<u64>,
+    last_b: Option<u64>,
+    last_mag: Option<u64>,
+    last_lidar: Option<u64>,
+    last_gps: Option<u64>,
+    ground_measured: bool,
+    imu_gaps: u32,
+}
+
+fn v3(a: [f64; 3]) -> V3 {
+    V3::from(a)
+}
+
+fn newer(last: &mut Option<u64>, t: u64, now_us: u64) -> bool {
+    if t > now_us || last.is_some_and(|l| t <= l) {
+        return false;
+    }
+    *last = Some(t);
+    true
+}
+
+fn fresh_imu(
+    sample: Option<ImuSample>,
+    last: &mut Option<u64>,
+    now_us: u64,
+    max_age_us: u64,
+) -> Option<ImuSample> {
+    sample.filter(|s| {
+        s.accel.iter().chain(s.gyro.iter()).all(|v| v.is_finite())
+            && now_us.saturating_sub(s.t_us) < max_age_us
+            && newer(last, s.t_us, now_us)
+    })
+}
+
+impl Default for MonopropNavigator {
+    fn default() -> Self {
+        Self::new(CONFIG)
+    }
+}
+
+impl MonopropNavigator {
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            lidar: LidarConfig {
+                offset: v3(cfg.lidar_offset),
+                beam: v3(cfg.lidar_beam),
+                ground_z: -cfg.pad_imu_height_above_pad,
+                min_range: cfg.lidar_min_range,
+                max_range: cfg.lidar_max_range,
+                max_tilt: cfg.lidar_max_tilt,
+            },
+            pair: ImuPair::new(&cfg),
+            cfg,
+            filter: None,
+            window: Window::default(),
+            gyro: V3::zeros(),
+            last_imu: None,
+            last_a: None,
+            last_b: None,
+            last_mag: None,
+            last_lidar: None,
+            last_gps: None,
+            ground_measured: false,
+            imu_gaps: 0,
+        }
     }
 
-    impl Default for MonopropNavigatorConfig {
-        fn default() -> Self {
-            Self {
-                gps_position_std_m: 2.5,
-                gps_velocity_std_mps: 0.75,
-                uwb_position_std_m: 0.2,
-                accel_tilt_std: 0.08,
-                accel_stationary_gate_mps2: 0.75,
-                gyro_stationary_gate_rps: 0.35,
-                mass_kg: 0.7,
-                dry_mass_kg: 0.55,
+    pub fn config(&self) -> Config {
+        self.cfg
+    }
+    pub fn esekf(&self) -> Option<&Esekf> {
+        self.filter.as_ref()
+    }
+    pub fn is_aligned(&self) -> bool {
+        self.filter.is_some()
+    }
+    pub fn estimate_timestamp_us(&self) -> Option<u64> {
+        self.filter.as_ref().and(self.last_imu)
+    }
+    pub fn sigmas_f32(&self) -> Option<[f32; 15]> {
+        self.filter.as_ref().map(Esekf::sigmas_f32)
+    }
+    pub fn status(&self) -> NavigationStatus {
+        NavigationStatus {
+            aligned: self.is_aligned(),
+            alignment_samples: self.window.imu,
+            ground_measured: self.ground_measured,
+            last_imu_us: self.last_imu,
+            imu_gaps: self.imu_gaps,
+        }
+    }
+
+    /// Upstream timestamped sensor contract. The board supplies A only; B is for
+    /// a second physical IMU, never a duplicated A reading.
+    pub fn update_inputs(
+        &mut self,
+        data: &nav_inputs::SensorData,
+        now_us: u64,
+        in_prelaunch: bool,
+    ) -> Option<VehicleState> {
+        if self.filter.is_none()
+            && (!in_prelaunch
+                || self
+                    .last_imu
+                    .is_some_and(|t| now_us.saturating_sub(t) >= self.cfg.imu_max_gap_us))
+        {
+            self.window = Window::default();
+        }
+        let a = fresh_imu(
+            data.imu_a,
+            &mut self.last_a,
+            now_us,
+            self.cfg.imu_max_gap_us,
+        );
+        let b = fresh_imu(
+            data.imu_b,
+            &mut self.last_b,
+            now_us,
+            self.cfg.imu_max_gap_us,
+        );
+        if let Some(sample) = self.pair.combine(a.as_ref(), b.as_ref()) {
+            self.imu(&sample, in_prelaunch);
+        }
+        if self.cfg.mag_enabled {
+            if let Some(s) = data.mag.filter(|s| {
+                s.field.iter().all(|v| v.is_finite())
+                    && v3(s.field).norm() > 1e-9
+                    && newer(&mut self.last_mag, s.t_us, now_us)
+            }) {
+                match self.filter.as_mut() {
+                    Some(f) => {
+                        f.update_mag(&v3(s.field), &mag_reference(), self.cfg.mag_sigma);
+                    }
+                    None if in_prelaunch && self.window.imu > 0 => {
+                        self.window.mag += v3(s.field);
+                        self.window.mags += 1;
+                    }
+                    None => {}
+                }
             }
         }
-    }
-
-    pub struct MonopropNavigator {
-        pub ekf_es: ErrorStateKalmanFilter<RocketState>,
-        config: MonopropNavigatorConfig,
-        last_update_s: Option<f64>,
-        initialized_tilt: bool,
-    }
-
-    impl Default for MonopropNavigator {
-        fn default() -> Self {
-            Self::new(MonopropNavigatorConfig::default())
-        }
-    }
-
-    impl MonopropNavigator {
-        pub fn new(config: MonopropNavigatorConfig) -> Self {
-            let initial_nominal = arr1(&[
-                0.0, 0.0, 0.0, // position
-                0.0, 0.0, 0.0, // velocity
-                1.0, 0.0, 0.0, 0.0, // quaternion
-                0.0, 0.0, 0.0, // accel bias
-                0.0, 0.0, 0.0, // gyro bias
-            ]);
-            let initial_p = RocketState::initial_covariance();
-            let q = RocketState::process_noise(DEFAULT_DT_S);
-
-            Self {
-                ekf_es: ErrorStateKalmanFilter::new(initial_nominal, initial_p, q, RocketState),
-                config,
-                last_update_s: None,
-                initialized_tilt: false,
+        if let Some(s) = data.lidar.filter(|s| {
+            s.range.is_finite()
+                && s.range >= self.lidar.min_range
+                && s.range <= self.lidar.max_range
+                && newer(&mut self.last_lidar, s.t_us, now_us)
+        }) {
+            match self.filter.as_mut() {
+                Some(f) => {
+                    f.update_lidar(s.range, self.cfg.lidar_sigma, &self.lidar);
+                }
+                None if in_prelaunch && self.window.imu > 0 => {
+                    self.window.range += s.range;
+                    self.window.ranges += 1;
+                }
+                None => {}
             }
         }
-
-        pub fn filter(&self) -> &ErrorStateKalmanFilter<RocketState> {
-            &self.ekf_es
+        if let Some(s) = data.gps.filter(|s| {
+            s.position.iter().all(|v| v.is_finite())
+                && s.sigma.iter().all(|v| v.is_finite() && *v > 0.0)
+                && newer(&mut self.last_gps, s.t_us, now_us)
+        }) {
+            if let Some(f) = self.filter.as_mut() {
+                f.update_gps_offset(
+                    &v3(s.position),
+                    &v3(s.sigma),
+                    &v3(self.cfg.gps_antenna_offset),
+                );
+            }
         }
+        self.vehicle_state()
+    }
 
-        fn sync_process_noise(&mut self, dt_s: f64) {
-            self.ekf_es.process_noise = RocketState::process_noise(dt_s);
+    fn imu(&mut self, s: &ImuSample, in_prelaunch: bool) {
+        let dt_us = match self.last_imu {
+            Some(last) if s.t_us <= last => return,
+            Some(last) => Some(s.t_us - last),
+            None => None,
+        };
+        self.last_imu = Some(s.t_us);
+        let (accel, gyro) = (v3(s.accel), v3(s.gyro));
+        let gap = dt_us.is_some_and(|dt| dt >= self.cfg.imu_max_gap_us);
+        if gap {
+            self.imu_gaps = self.imu_gaps.saturating_add(1);
+            self.window = Window::default();
         }
+        match self.filter.as_mut() {
+            Some(f) => {
+                if !gap && dt_us.is_some_and(|dt| f.predict(&accel, &gyro, dt as f64 * 1e-6)) {
+                    self.gyro = gyro;
+                }
+            }
+            None if in_prelaunch => self.collect(accel, gyro, s.t_us),
+            None => {}
+        }
+    }
 
-        fn initialize_tilt_from_accel(&mut self, accel_mps2: [f32; 3]) {
-            let accel = [
-                accel_mps2[0] as f64,
-                accel_mps2[1] as f64,
-                accel_mps2[2] as f64,
-            ];
-            let gravity_body = normalize3(accel);
-            if gravity_body == [0.0, 0.0, 0.0] {
+    fn collect(&mut self, accel: V3, gyro: V3, t_us: u64) {
+        let c = &self.cfg;
+        if (accel.norm() - GRAVITY).abs() > c.align_accel_tol || gyro.norm() > c.align_gyro_max {
+            self.window = Window::default();
+            return;
+        }
+        let w = &mut self.window;
+        w.start_us.get_or_insert(t_us);
+        w.accel += accel;
+        w.gyro += gyro;
+        w.imu += 1;
+        let min_duration =
+            (c.align_window_samples.saturating_sub(1) as f64 * 1e6 / c.imu_rate_hz) as u64;
+        if w.imu < c.align_window_samples
+            || t_us.saturating_sub(w.start_us.unwrap_or(t_us)) < min_duration
+            || (c.mag_enabled && w.mags == 0)
+            || (w.ranges < c.pad_ground_samples && c.pad_imu_height_above_pad <= 0.0)
+        {
+            return;
+        }
+        let spec = ImuSpec::from_densities(
+            c.imu_accel_noise_density,
+            c.imu_gyro_noise_density,
+            c.imu_accel_bias_random_walk,
+            c.imu_gyro_bias_random_walk,
+            c.imu_rate_hz,
+        );
+        let mean_accel = w.accel / f64::from(w.imu);
+        let filter = if c.mag_enabled {
+            align(
+                &mean_accel,
+                &(w.mag / f64::from(w.mags)),
+                &V3::zeros(),
+                spec,
+                c.align_sigma_pos,
+            )
+        } else {
+            // Gravity + an explicit local heading. No artificial magnetic field.
+            let roll = RealField::atan2(mean_accel.y, mean_accel.z);
+            let pitch = RealField::atan2(
+                -mean_accel.x,
+                ComplexField::sqrt(mean_accel.y * mean_accel.y + mean_accel.z * mean_accel.z),
+            );
+            let x = Nominal {
+                p: V3::zeros(),
+                v: V3::zeros(),
+                q: Quat::from_euler_angles(roll, pitch, c.align_launch_yaw_rad),
+                ab: V3::zeros(),
+                wb: V3::zeros(),
+            };
+            let mut covariance = initial_covariance(c.align_sigma_pos);
+            covariance[(8, 8)] = c.align_yaw_sigma * c.align_yaw_sigma;
+            Some(Esekf::new(x, covariance, spec))
+        };
+        if let Some(mut f) = filter {
+            let var = c.align_velocity_sigma * c.align_velocity_sigma;
+            f.p.fixed_view_mut::<3, 15>(3, 0).fill(0.0);
+            f.p.fixed_view_mut::<15, 3>(0, 3).fill(0.0);
+            f.p.fixed_view_mut::<3, 3>(3, 3)
+                .copy_from(&(M3::identity() * var));
+            // One-time gyro bias from real still samples. No continuous pad updates.
+            f.x.wb = w.gyro / f64::from(w.imu);
+            if w.ranges >= c.pad_ground_samples {
+                if let Some(g) = lidar_ground_z(&f.x, w.range / f64::from(w.ranges), &self.lidar) {
+                    self.lidar.ground_z = g;
+                    self.ground_measured = true;
+                }
+            }
+            if !self.ground_measured && c.pad_imu_height_above_pad <= 0.0 {
+                self.window = Window::default();
                 return;
             }
-
-            let roll = gravity_body[1].atan2(gravity_body[2]);
-            let pitch = (-gravity_body[0]).atan2(
-                (gravity_body[1] * gravity_body[1] + gravity_body[2] * gravity_body[2]).sqrt(),
-            );
-            let quat = quaternion_from_euler(roll, pitch, 0.0);
-            self.ekf_es.nominal_state[6] = quat[0];
-            self.ekf_es.nominal_state[7] = quat[1];
-            self.ekf_es.nominal_state[8] = quat[2];
-            self.ekf_es.nominal_state[9] = quat[3];
+            self.gyro = gyro;
+            self.filter = Some(f);
         }
-
-        fn update_position(&mut self, position_m: [f32; 3], std_m: f64) -> UpdateOutcome {
-            let measurement = arr1(&[
-                position_m[0] as f64,
-                position_m[1] as f64,
-                position_m[2] as f64,
-            ]);
-            let prediction = arr1(&[
-                self.ekf_es.nominal_state[0],
-                self.ekf_es.nominal_state[1],
-                self.ekf_es.nominal_state[2],
-            ]);
-            let mut h = Array2::<f64>::zeros((3, ERROR_STATE_DIM));
-            h[[0, 0]] = 1.0;
-            h[[1, 1]] = 1.0;
-            h[[2, 2]] = 1.0;
-
-            self.ekf_es.update_gated(
-                &measurement,
-                &prediction,
-                &h,
-                &(Array2::eye(3) * std_m.powi(2)),
-                Some(POSITION_GATE),
-            )
-        }
-
-        fn update_velocity(&mut self, velocity_mps: [f32; 3]) -> UpdateOutcome {
-            let measurement = arr1(&[
-                velocity_mps[0] as f64,
-                velocity_mps[1] as f64,
-                velocity_mps[2] as f64,
-            ]);
-            let prediction = arr1(&[
-                self.ekf_es.nominal_state[3],
-                self.ekf_es.nominal_state[4],
-                self.ekf_es.nominal_state[5],
-            ]);
-            let mut h = Array2::<f64>::zeros((3, ERROR_STATE_DIM));
-            h[[0, 3]] = 1.0;
-            h[[1, 4]] = 1.0;
-            h[[2, 5]] = 1.0;
-
-            self.ekf_es.update_gated(
-                &measurement,
-                &prediction,
-                &h,
-                &(Array2::eye(3) * self.config.gps_velocity_std_mps.powi(2)),
-                Some(VELOCITY_GATE),
-            )
-        }
-
-        fn maybe_update_tilt(&mut self, imu: &ImuData) -> UpdateOutcome {
-            let accel = [
-                imu.accel_mps2[0] as f64,
-                imu.accel_mps2[1] as f64,
-                imu.accel_mps2[2] as f64,
-            ];
-            let gyro = [
-                imu.gyro_rps[0] as f64,
-                imu.gyro_rps[1] as f64,
-                imu.gyro_rps[2] as f64,
-            ];
-
-            if (norm3(accel) - GRAVITY_MPS2).abs() > self.config.accel_stationary_gate_mps2
-                || norm3(gyro) > self.config.gyro_stationary_gate_rps
-            {
-                return UpdateOutcome::RejectedGate { nis: f64::INFINITY };
-            }
-
-            let measurement = normalize3(accel);
-            if measurement == [0.0, 0.0, 0.0] {
-                return UpdateOutcome::RejectedNonFinite;
-            }
-
-            let quat = [
-                self.ekf_es.nominal_state[6],
-                self.ekf_es.nominal_state[7],
-                self.ekf_es.nominal_state[8],
-                self.ekf_es.nominal_state[9],
-            ];
-            let gravity_body = normalize3(rotate_world_to_body(quat, [0.0, 0.0, 1.0]));
-            let mut h = Array2::<f64>::zeros((3, ERROR_STATE_DIM));
-            let skew_g = skew(gravity_body);
-            for row in 0..3 {
-                for col in 0..3 {
-                    h[[row, 6 + col]] = skew_g[row][col];
-                }
-            }
-
-            self.ekf_es.update_gated(
-                &arr1(&measurement),
-                &arr1(&gravity_body),
-                &h,
-                &(Array2::eye(3) * self.config.accel_tilt_std.powi(2)),
-                Some(ATTITUDE_GATE),
-            )
-        }
-
-        fn into_vehicle_state(&self, sensor_data: &SensorData) -> VehicleState {
-            let state = &self.ekf_es.nominal_state;
-            let gyro_bias = [state[13] as f32, state[14] as f32, state[15] as f32];
-            let measured_gyro = sensor_data
-                .imu_data
-                .map(|imu| imu.gyro_rps)
-                .unwrap_or([0.0, 0.0, 0.0]);
-
-            VehicleState {
-                position_m: [state[0] as f32, state[1] as f32, state[2] as f32],
-                velocity_mps: [state[3] as f32, state[4] as f32, state[5] as f32],
-                attitude_quat: [
-                    state[6] as f32,
-                    state[7] as f32,
-                    state[8] as f32,
-                    state[9] as f32,
-                ],
-                angular_velocity_rps: [
-                    measured_gyro[0] - gyro_bias[0],
-                    measured_gyro[1] - gyro_bias[1],
-                    measured_gyro[2] - gyro_bias[2],
-                ],
-                mass_kg: self.config.mass_kg,
-                dry_mass_kg: self.config.dry_mass_kg,
-            }
-        }
+        self.window = Window::default();
     }
 
-    impl Navigator for MonopropNavigator {
-        fn update(
-            &mut self,
-            sensor_data: &SensorData,
-            dt_s: f32,
-            _in_prelaunch: bool,
-        ) -> Option<VehicleState> {
-            let now_s = sensor_data.timestamp_s as f64;
-            let dt_s = dt_s as f64;
-
-            if let Some(last_update_s) = self.last_update_s {
-                if now_s - last_update_s < dt_s - 1.0e-6 {
-                    return None;
-                }
-            }
-            self.last_update_s = Some(now_s);
-
-            let imu = sensor_data.imu_data?;
-
-            if !self.initialized_tilt {
-                self.initialize_tilt_from_accel(imu.accel_mps2);
-                self.initialized_tilt = true;
-            }
-
-            self.sync_process_noise(dt_s);
-
-            let imu_input = [
-                imu.accel_mps2[0] as f64,
-                imu.accel_mps2[1] as f64,
-                imu.accel_mps2[2] as f64,
-                imu.gyro_rps[0] as f64,
-                imu.gyro_rps[1] as f64,
-                imu.gyro_rps[2] as f64,
-            ];
-            if !self.ekf_es.predict(&imu_input, dt_s) {
-                return None;
-            }
-
-            if let Some(uwb_position) = sensor_data.uwb_data {
-                let _ = self.update_position(uwb_position, self.config.uwb_position_std_m);
-            } else if let Some(gps_position) = sensor_data.gps_data {
-                let _ = self.update_position(gps_position, self.config.gps_position_std_m);
-            }
-
-            if let Some(gps_velocity) = sensor_data.gps_velocity_mps {
-                let _ = self.update_velocity(gps_velocity);
-            }
-
-            let _ = self.maybe_update_tilt(&imu);
-
-            Some(self.into_vehicle_state(sensor_data))
-        }
-    }
-
-    fn norm3(v: [f64; 3]) -> f64 {
-        (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-    }
-
-    fn normalize3(v: [f64; 3]) -> [f64; 3] {
-        let norm = norm3(v);
-        if !norm.is_finite() || norm <= f64::EPSILON {
-            [0.0, 0.0, 0.0]
-        } else {
-            [v[0] / norm, v[1] / norm, v[2] / norm]
-        }
-    }
-
-    fn skew(v: [f64; 3]) -> [[f64; 3]; 3] {
-        [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-    }
-
-    fn quaternion_from_euler(roll: f64, pitch: f64, yaw: f64) -> [f64; 4] {
-        let (sr, cr) = (0.5 * roll).sin_cos();
-        let (sp, cp) = (0.5 * pitch).sin_cos();
-        let (sy, cy) = (0.5 * yaw).sin_cos();
-
-        [
-            cr * cp * cy + sr * sp * sy,
-            sr * cp * cy - cr * sp * sy,
-            cr * sp * cy + sr * cp * sy,
-            cr * cp * sy - sr * sp * cy,
-        ]
-    }
-
-    fn rotate_world_to_body(quat: [f64; 4], vector: [f64; 3]) -> [f64; 3] {
-        let conjugate = [quat[0], -quat[1], -quat[2], -quat[3]];
-        let vector_quat = [0.0, vector[0], vector[1], vector[2]];
-        let rotated = quaternion_multiply(quaternion_multiply(conjugate, vector_quat), quat);
-        [rotated[1], rotated[2], rotated[3]]
-    }
-
-    fn quaternion_multiply(lhs: [f64; 4], rhs: [f64; 4]) -> [f64; 4] {
-        [
-            lhs[0] * rhs[0] - lhs[1] * rhs[1] - lhs[2] * rhs[2] - lhs[3] * rhs[3],
-            lhs[0] * rhs[1] + lhs[1] * rhs[0] + lhs[2] * rhs[3] - lhs[3] * rhs[2],
-            lhs[0] * rhs[2] - lhs[1] * rhs[3] + lhs[2] * rhs[0] + lhs[3] * rhs[1],
-            lhs[0] * rhs[3] + lhs[1] * rhs[2] - lhs[2] * rhs[1] + lhs[3] * rhs[0],
-        ]
+    fn vehicle_state(&self) -> Option<VehicleState> {
+        let f = self.filter.as_ref()?;
+        let q = f.x.q.quaternion();
+        Some(VehicleState {
+            position_m: f.position_f32(),
+            velocity_mps: f.velocity_f32(),
+            attitude_quat: [q.w as f32, q.i as f32, q.j as f32, q.k as f32],
+            angular_velocity_rps: f.angular_velocity_f32(&self.gyro),
+            mass_kg: self.cfg.vehicle_mass_kg as f32,
+            dry_mass_kg: self.cfg.vehicle_dry_mass_kg as f32,
+        })
     }
 }
 
-#[cfg(not(feature = "external-navigation"))]
-mod implementation {
-    use crate::state::{SensorData, VehicleState};
-    use crate::traits::Navigator;
-
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct MonopropNavigatorConfig;
-
-    #[derive(Default)]
-    pub struct MonopropNavigator {
-        vehicle_state: VehicleState,
+impl Navigator for MonopropNavigator {
+    fn update(
+        &mut self,
+        data: &SensorData,
+        _dt_s: f32,
+        in_prelaunch: bool,
+    ) -> Option<VehicleState> {
+        let t_us = data.timestamp_us;
+        let inputs = nav_inputs::SensorData {
+            imu_a: data.imu_data.filter(|s| s.is_finite()).map(|s| ImuSample {
+                t_us,
+                accel: s.accel_mps2.map(f64::from),
+                gyro: s.gyro_rps.map(f64::from),
+            }),
+            imu_b: None,
+            mag: data.imu_data.map(|s| nav_inputs::MagSample {
+                t_us,
+                field: s.mag_ut.map(f64::from),
+            }),
+            lidar: data.lidar_range_m.map(|range| nav_inputs::LidarSample {
+                t_us,
+                range: range as f64,
+            }),
+            gps: data.gps_data.map(|p| nav_inputs::GpsSample {
+                t_us,
+                position: p.map(f64::from),
+                sigma: [self.cfg.gps_sigma_pos; 3],
+            }),
+        };
+        self.update_inputs(&inputs, t_us, in_prelaunch)
     }
 
-    impl MonopropNavigator {
-        pub fn new(_config: MonopropNavigatorConfig) -> Self {
-            Self::default()
-        }
+    fn is_ready(&self) -> bool {
+        self.is_aligned()
     }
 
-    impl Navigator for MonopropNavigator {
-        fn update(
-            &mut self,
-            sensor_data: &SensorData,
-            _dt_s: f32,
-            _in_prelaunch: bool,
-        ) -> Option<VehicleState> {
-            if let Some(position) = sensor_data.uwb_data.or(sensor_data.gps_data) {
-                self.vehicle_state.position_m = position;
-            }
+    fn get_state_vector(&self) -> Option<[f32; 16]> {
+        let f = self.filter.as_ref()?;
+        let q = f.x.q.quaternion();
+        Some([
+            f.x.p.x as f32,
+            f.x.p.y as f32,
+            f.x.p.z as f32,
+            f.x.v.x as f32,
+            f.x.v.y as f32,
+            f.x.v.z as f32,
+            q.w as f32,
+            q.i as f32,
+            q.j as f32,
+            q.k as f32,
+            f.x.ab.x as f32,
+            f.x.ab.y as f32,
+            f.x.ab.z as f32,
+            f.x.wb.x as f32,
+            f.x.wb.y as f32,
+            f.x.wb.z as f32,
+        ])
+    }
 
-            if let Some(velocity) = sensor_data.gps_velocity_mps {
-                self.vehicle_state.velocity_mps = velocity;
-            }
-
-            if let Some(imu) = sensor_data.imu_data {
-                self.vehicle_state.angular_velocity_rps = imu.gyro_rps;
-            }
-
-            Some(self.vehicle_state)
-        }
+    fn reset(&mut self) {
+        *self = Self::new(self.cfg);
     }
 }
 
-pub use implementation::{MonopropNavigator, MonopropNavigatorConfig};
+#[cfg(test)]
+#[path = "navigator_tests.rs"]
+mod tests;
