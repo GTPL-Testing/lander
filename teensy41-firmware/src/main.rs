@@ -10,7 +10,8 @@ use monoprop_teensy41_firmware::config::{
 use monoprop_teensy41_firmware::link::{CommandParser, TelemetryFormat, encode_telemetry};
 use monoprop_teensy41_firmware::runtime::Runtime;
 use monoprop_teensy41_firmware::sensors::{
-    MonopropSensors, SensorSuite, monoprop_bmi323_spi, monoprop_vl53l1_i2c, power_cycle_lidar_xshut,
+    Bmi323, Bmi323Config, MonopropSensors, SensorSuite, Vl53l1, Vl53l1Config, monoprop_bmi323_spi,
+    monoprop_vl53l1_i2c, power_cycle_lidar_xshut, recover_vl53l1_i2c,
 };
 use panic_halt as _;
 use teensy4_bsp as bsp;
@@ -106,7 +107,10 @@ fn main() -> ! {
 
     let mut clock = HardwareClock::new(gpt2);
 
-    let mut sensors = MonopropSensors::new(imu_spi, lidar_i2c);
+    let imu = Bmi323::new(imu_spi, Bmi323Config::default());
+    let lidar = Vl53l1::new(lidar_i2c, Vl53l1Config::default());
+    let mut sensors = MonopropSensors::from_drivers(imu, lidar);
+    sensors.set_lidar_recovery(|bus| recover_vl53l1_i2c(bus, board::Lpi2cClockSpeed::KHz100));
     sensors.init();
     let mut actuators = monoprop_actuators(flexpwm4, pins.p2, pins.p3, flexpwm1, pins.p8, pins.p7);
     actuators.init();

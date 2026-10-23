@@ -30,6 +30,7 @@ cargo test -p monoprop-teensy41-firmware --lib
 cargo build-teensy
 cargo build-imu-test
 cargo build-lidar-test
+cargo build-mag-test
 cargo build-esc-test
 cargo build-tvc-test
 ```
@@ -75,12 +76,159 @@ The test is now written against the Bosch `BMI323`. It will:
 These pins are muxed onto `LPI2C4`, not the board crate's default `LPI2C1` bus. The firmware now binds that peripheral explicitly so the test matches the actual monoprop wiring.
 Because `teensy4-bsp` does not pre-enable `LPI2C4` in its default board resource set, the firmware also turns on that clock gate explicitly before constructing the bus.
 
-The current lidar test will:
+The lidar test uses the shared board setup and driver, including the incoming
+pad-drive fixes and 88-byte configuration. It will:
 
-- scan the `LPI2C4` bus for any acknowledging devices at a conservative `100kHz`,
-- verify boot state and model ID,
-- attempt a minimal ranging start,
-- print raw range and converted meters over USB serial when data is ready.
+- probe `0x29`, then scan `0x08..0x77` for the matching model ID if needed,
+- pulse test-only XSHUT on p22 and retry failed initialization,
+- advance calibration one poll per task iteration, keeping USB/command scheduling available,
+- print calibration state, readiness, raw range status and distance,
+- expose meters only for a fresh, valid range; errors and not-ready polls carry no range.
+
+LPI2C4 timing, pad drive and the approximately 10 ms pin-low timeout are configured
+in `sensors/board.rs` for both the main firmware and smoke test. Timeout registers
+are written after the HAL reset and restored during bus recovery. Recovery borrows
+the existing bus owner instead of creating another peripheral singleton.
+
+`Vl53l1Config.calibration_max_polls` defaults to 50. This limits calibration
+attempts, not milliseconds: the calling task controls the poll interval.
+Initialization still performs blocking I2C configuration writes, and the HAL
+pin-low timeout is not a deadline for every possible bus failure.
+
+The driver's raw range status `9` corresponds to ST's valid API status `0`.
+Invalid samples retain raw values for diagnostics but are excluded from
+`SensorData.lidar_range_m`; cached ranges are not re-emitted as fresh observations.
+See [ST's range-status mapping](https://github.com/stm32duino/VL53L1X/blob/main/src/vl53l1x_class.cpp)
+and [ST's data-ready/read/clear sequence](https://www.st.com/resource/en/user_manual/um2510-a-guide-to-using-the-vl53l1x-ultra-lite-driver-stmicroelectronics.pdf).
+
+### AK09918C magnetometer bring-up
+
+`cargo build-mag-test` builds `mag-smoke`, a standalone USB-serial test. It does
+not start the flight runtime or drive either ESC.
+
+| Signal | Teensy 4.1 connection |
+| --- | --- |
+| SCL | p19, LPI2C1 clock |
+| SDA | p18, LPI2C1 data |
+| GND | Common ground |
+| Power | Follow the module's supply specification (see below) |
+
+The **bare AK09918C is a 1.8 V device** (1.65-1.95 V operating supply, 2.5 V
+absolute maximum at its signal pins). A bare chip needs a suitable supply and
+bidirectional I2C level translation to the Teensy's 3.3 V side. A breakout can
+provide these features, but verify its schematic. Do not connect bare-chip
+SDA/SCL pull-ups to 3.3 V. This firmware disables internal pull-ups; external
+pull-ups are required on the appropriate side of the level translator.
+See the [AKM datasheet, sections 6-8 and 12](https://www.mouser.com/datasheet/2/1431/ak09918c_en_datasheet-3010173.pdf).
+
+The test probes only address `0x0C` at 100 kHz, checks both identity bytes
+(`WIA1=0x48`, `WIA2=0x0C`), performs a software reset, and verifies continuous
+10 Hz mode. It polls data-ready every 20 ms and prints only fresh samples.
+Each measurement includes the trailing `ST2` register to release the data latch.
+Magnetic overflow is rejected; `overrun=true` means an earlier conversion was
+skipped, not that the current conversion overflowed.
+
+USB interrupts have higher priority than sampling. A roughly 10 ms hardware
+pin-low timeout is enabled, transport errors preserve the controller flags and
+register address, and failed transactions trigger controller recovery and a
+one-second retry delay. This is not a general software deadline around every
+HAL call. Bus recovery cannot repair an electrical fault.
+
+The `bus recovery v3` smoke test calls `clear_ak09918_i2c_bus` before each
+initialization attempt. With LPI2C1 disabled, it temporarily selects GPIO on
+p19/p18 with open-drain enabled and internal pull-ups disabled. Released lines
+use input direction; active outputs only pull low. If both lines are already
+high it sends no recovery clocks. If SDA is low and SCL can rise, it sends nine
+clocks with SDA released, then attempts STOP, allowing a target to release ACK
+on the ninth clock's falling edge. SCL is sampled
+after every release, with a bounded 1 ms wait; a stuck clock aborts recovery.
+The STOP setup has a separate SCL edge not included in the reported clock count.
+See [NXP UM10204, section 3.1.16](https://www.nxp.com/docs/en/user-guide/UM10204.pdf).
+
+Every outcome releases both GPIOs and restores the I2C mux, timing and pin-low
+timeout. Probing is skipped unless recovery succeeds (or the bus was already
+idle), both lines read high, and the controller is ready after reset. Failed
+attempts retry once per second. Outcomes are `AlreadyIdle`, `Cleared`,
+`SclHeldLow`, and `SdaHeldLow`. If a line remains low, fully power-cycle both
+sensor and Teensy and verify the electrical interface rather than repeatedly
+reflashing. Rebooting only the Teensy does not reset the external sensor.
+
+This helper is single-controller, bounded blocking startup/recovery code, not
+part of the steady-state sampling loop. Its explicit delays total at most about
+11.6 ms including board settling; interrupt preemption and execution overhead
+add wall time. The flight runtime does not invoke it automatically. The passive
+`diagnose_ak09918_i2c` helper remains available without recovery pulses.
+
+Example recovery output (success and clock count do not prove sensor identity):
+
+```text
+[INFO mag_smoke::app]: Before recovery: SCL(p19)=HIGH SDA(p18)=LOW
+[INFO mag_smoke::app]: Bus clear: Cleared; clocks=9 stop_sent=true
+[INFO mag_smoke::app]: After recovery: SCL(p19)=HIGH SDA(p18)=HIGH
+[INFO mag_smoke::app]: LPI2C1 status: before=BUS_BUSY | TRANSMIT_DATA after_reset=TRANSMIT_DATA
+```
+
+`BUS_BUSY | TRANSMIT_DATA` without `CONTROLLER_BUSY` causes the HAL to reject a
+transaction before sending its address. `TRANSMIT_DATA` means FIFO space is
+available, not that the sensor acknowledged. Absence of `PIN_LOW_TIMEOUT` does
+not prove the wiring is fixed. These GPIO readings are digital snapshots on the
+Teensy side, not voltage measurements: a low or unstable reading can also result
+from missing pull-ups or inadequate logic levels. Confirm the module's voltage
+interface, then measure idle SCL/SDA and sensor supply relative to common ground.
+Do not add 3.3 V pull-ups directly to the bare sensor. Both lines high does not
+prove the sensor is connected; successful identity reads are still required.
+
+Build and create the HEX in WSL (the `&&` prevents converting a stale build):
+
+```bash
+cd /home/brotherhobo/PropulsiveLanders/monoprop-prototype-software
+cargo build-mag-test && \
+  ~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy \
+  -O ihex target/thumbv7em-none-eabihf/debug/mag-smoke mag-smoke.hex
+```
+
+The generated HEX must contain data records, not just `:00000001FF`.
+For Windows flashing, run `explorer.exe .` from that WSL directory, open
+`mag-smoke.hex` in the Teensy Loader GUI, and press the Teensy's Program button
+to program it. Let the application reboot before opening its newly enumerated
+COM port in PuTTY or another serial terminal at 115200 baud, 8N1, no flow
+control. The baud selection does not determine the USB CDC transfer rate.
+Pressing Program again enters the bootloader and removes the serial port.
+
+Example output (field values depend on orientation and nearby magnetic material):
+
+```text
+[INFO mag_smoke::app]: mag-smoke start: AK09918C (bus recovery v3)
+[INFO mag_smoke::app]: SCL=p19 SDA=p18 on LPI2C1 at 100kHz; pin-low timeout about 10ms
+[INFO mag_smoke::app]: Bus clear: AlreadyIdle; clocks=0 stop_sent=false
+[INFO mag_smoke::app]: After recovery: SCL(p19)=HIGH SDA(p18)=HIGH
+[INFO mag_smoke::app]: AK09918C init ok: WIA1=0x48 WIA2=0x0C
+[INFO mag_smoke::app]: sample=1 raw=[100, -200, 300] mag_uT=[15.00, -30.00, 45.00] overrun=false
+```
+
+Rotate the sensor slowly and check that the axes change. These are uncalibrated
+magnetic-field readings, not a compass heading. Test away from motor magnets and
+high-current wiring. A terminal opened late may miss the startup banner but
+will still receive samples or repeated error messages.
+
+The reusable driver is `sensors::Ak09918<I2C>`; it has no RTIC or pin dependencies
+and supports 10/20/50/100 Hz. Construct its bus with `monoprop_ak09918_i2c`, pass an `Ak09918Config` to
+`Ak09918::new`, call `init` with a `DelayUs<u32>` provider, then call `sample`
+from the sensor task.
+`Ok(None)` means there is no fresh conversion; errors do not return stale data.
+After calibration and rotation into the same body frame as the IMU, the result
+fits the existing `monoprop_common::ImuData.mag_ut` field. There is no duplicate
+flight-state type or estimator implementation. The main runtime is not wired
+to the magnetometer yet, and the current prototype navigator does not fuse
+`mag_ut`; that integration needs calibration, mounting alignment, validity/freshness
+handling, and the existing Lander magnetic update. Lander's ESEKF magnetic model
+uses tesla, so convert microtesla by `1e-6` at that estimator boundary.
+
+Host-side mocked-I2C tests (no Teensy required):
+
+```bash
+cargo test -p monoprop-teensy41-firmware --lib
+```
 
 ### Dual-ESC bring-up
 
@@ -93,9 +241,13 @@ These pins are currently chosen as provisional test wiring because they share `F
 
 The current ESC test will:
 
-- hold both ESCs at a `1000us` idle pulse for `5s` so they can arm,
-- step through a conservative low-throttle sequence,
-- print the commanded normalized throttle and exact pulse widths over USB serial.
+- hold both ESCs at a `1000us` idle pulse for `10s`,
+- hold both outputs at `1200us` for six `5s` intervals, then repeat the cycle,
+- print the normalized pulse command and exact pulse widths over USB serial.
+
+This is the incoming remote test setting, replacing the earlier 1000-1020 us
+sequence. A 1200 us command is 20% of the configured pulse span; it does not
+specify RPM or measured thrust.
 
 Treat this as a restrained electrical and spin-direction test first. Because the CRM2413 plus the GWS 9050 contra-rotating pair can pull substantial current on 3S-4S, secure the rig and remove props if you only need to validate PWM signaling.
 
@@ -279,3 +431,60 @@ Rebuild and flash the flight binary (`cargo build-teensy`) to use this format.
 The ESP32 remains a transparent COBS bridge and needs no new packet decoder.
 The prototype UART pins are TX 14 / RX 15, even though the older ESP32 wiring
 comment mentions pins 1 / 0.
+
+## Sensor configuration and control-loop integration
+
+All three drivers use the same module layout and construction pattern:
+device constants, a typed configuration with defaults, sample and error types,
+then the bus-owning driver. Pins, peripheral registers and bus timing are kept
+separate from device settings.
+
+| Module under `teensy41-firmware/src/sensors/` | Responsibility |
+| --- | --- |
+| `bmi323.rs` | `Bmi323Config`, `Bmi323Sample`, `Bmi323Error`, SPI transactions |
+| `vl53l1.rs` | `Vl53l1Config`, `Vl53l1Sample`, `Vl53l1Error`, I2C transactions |
+| `ak09918.rs` | `Ak09918Config`, `Ak09918Sample`, `Ak09918Error`, I2C transactions |
+| `board.rs` | Teensy pin ownership, bus constructors, timing and recovery |
+| `suite.rs` | `SensorSuite` adapters and shared `SensorData` assembly |
+
+`sensors.rs` exposes the public API and retains the existing root import paths.
+The smoke tests and runtime use the same driver configuration types:
+
+```rust
+let imu = Bmi323::new(imu_spi, Bmi323Config::default());
+let lidar = Vl53l1::new(lidar_i2c, Vl53l1Config::default());
+let magnetometer = Ak09918::new(
+    magnetometer_i2c,
+    Ak09918Config { rate: Ak09918Rate::Hz10 },
+);
+```
+
+Each driver's `config()` returns a copy of its stored settings; changes to
+that copy do not program the device. `Vl53l1::set_address` selects an existing
+seven-bit device address and invalidates initialization; it does not reprogram
+the sensor's address. The BMI323 configuration
+retains the existing raw register settings; sample scaling still assumes the
+default accelerometer and gyro ranges.
+
+The current runtime uses
+`MonopropSensors::from_drivers(imu, lidar)` to assemble explicitly configured
+drivers. `SensorSuite::read(now_us: u64) -> SensorData` retains the prototype's
+microsecond timestamps. Both IMU readiness flags must be set and all axis words
+valid before publishing an IMU sample; faults and not-ready polls produce `None`.
+The BMI323 retains the prototype's 2 MHz SPI, 100 Hz high-performance mode,
+8 g accelerometer range, and 2000 deg/s gyro range. Scheduling and packet timestamps
+belong in the adapter, rather than in a device driver. A
+future RTIC task can own each driver and pass its typed samples to the adapter
+without copying sensor code into the external control loop.
+
+Initialization and readiness contracts remain sensor-specific: BMI323 retains
+its existing initialization and status-bearing samples; VL53L1 initialization
+starts calibration and subsequent sample calls advance it without a spin wait;
+AK09918 requires explicit timed initialization and returns `Ok(None)` when no
+new conversion is available. Lidar transport failures, calibration samples,
+not-ready polls and invalid ranges never become control-loop observations.
+The flight runtime retains the XSHUT startup cycle and installs the board's
+LiDAR controller-recovery callback. Cached ranges are available only for diagnostics,
+never as fresh EKF observations. The AK09918 driver and smoke test are available;
+magnetometer fusion remains disabled in the flight configuration pending integration
+and calibration. The onboard ES-EKF and alignment gates remain in place.
