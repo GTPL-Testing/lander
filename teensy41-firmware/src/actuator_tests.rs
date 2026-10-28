@@ -7,19 +7,19 @@ fn measured_linkages_preserve_pushrod_lengths_through_sweep() {
     let config = TvcServoConfig::default();
     assert_eq!(
         config.x_servo_horn_length_mm,
-        crate::config::TOP_TVC_SERVO_HORN_LENGTH_MM
-    );
-    assert_eq!(
-        config.x_pushrod_length_mm,
-        crate::config::TOP_TVC_PUSHROD_LENGTH_MM
-    );
-    assert_eq!(
-        config.y_servo_horn_length_mm,
         crate::config::BOTTOM_TVC_SERVO_HORN_LENGTH_MM
     );
     assert_eq!(
-        config.y_pushrod_length_mm,
+        config.x_pushrod_length_mm,
         crate::config::BOTTOM_TVC_PUSHROD_LENGTH_MM
+    );
+    assert_eq!(
+        config.y_servo_horn_length_mm,
+        crate::config::TOP_TVC_SERVO_HORN_LENGTH_MM
+    );
+    assert_eq!(
+        config.y_pushrod_length_mm,
+        crate::config::TOP_TVC_PUSHROD_LENGTH_MM
     );
     let neutral = config.gimbal_deg_to_servo_deg(TvcAnglesDeg::zero());
     assert!(neutral.x_deg.abs() < 0.01);

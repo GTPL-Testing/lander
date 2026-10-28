@@ -9,17 +9,101 @@ fn sensor(t_us: u64) -> SensorData {
             accel_mps2: [0.0, 0.0, 9.80665],
             ..ImuData::default()
         }),
-        lidar_range_m: Some(0.3),
+        lidar_range_m: CONFIG.lidar_enabled.then_some(0.3),
         ..SensorData::default()
     }
 }
 
 fn pad(runtime: &mut Runtime) {
     for tick in 1..=CONFIG.align_window_samples as u64 {
-        let step = runtime.step(sensor(tick * 10_000));
+        let mut data = sensor(tick * 10_000);
+        // These protocol/state-machine tests supply an already-local GPS fix.
+        data.gps_data = Some([0.0; 3]);
+        data.gps_velocity_mps = Some([0.0; 3]);
+        let step = runtime.step(data);
         assert_eq!(step.actuator_command.thrust_norm, 0.0);
     }
     assert!(runtime.core().navigator().is_aligned());
+}
+
+#[test]
+fn geodetic_gps_origin_launch_gate_velocity_and_telemetry_work_together() {
+    let mut runtime = Runtime::new();
+    // Real hardware path: GPS is required for launch, not for gravity alignment.
+    for tick in 1..=CONFIG.align_window_samples as u64 {
+        runtime.step_with_gps(&mut sensor(tick * 10_000), None);
+    }
+    runtime.apply_text_command(TextCommand::Ready, 2.001);
+    runtime.apply_text_command(TextCommand::Arm, 2.002);
+    assert_eq!(
+        runtime.core_mut().launch(2.003),
+        Err(FlightError::NavigationNotReady)
+    );
+    let mut fix = monoprop_flight_core::gps::GpsFix {
+        received_us: 2_005_000,
+        time_of_week_ms: 577_217_400,
+        latitude_deg: 33.8388043,
+        longitude_deg: -84.7396833,
+        ellipsoid_height_m: 263.383,
+        velocity_ned_mps: [0.009, 0.012, -0.008],
+        horizontal_accuracy_m: 0.561,
+        vertical_accuracy_m: 0.575,
+        speed_accuracy_mps: 0.124,
+    };
+    // The complete hardware path now waits for the configured stable GPS window.
+    let end_tick = 201 + CONFIG.gps_origin_window_us / 10_000;
+    for tick in 201..end_tick {
+        let mut data = sensor(tick * 10_000);
+        let fix = (tick % 20 == 1).then_some(monoprop_flight_core::gps::GpsFix {
+            received_us: tick * 10_000 - 5_000,
+            time_of_week_ms: 577_217_400 + ((tick - 201) * 10) as u32,
+            ..fix
+        });
+        runtime.step_with_gps(&mut data, fix);
+        assert!(!runtime.core().navigator().status().gps_origin_set);
+    }
+    let final_time = end_tick * 10_000;
+    fix.received_us = final_time - 5_000;
+    fix.time_of_week_ms += ((end_tick - 201) * 10) as u32;
+    let mut data = sensor(final_time);
+    let step = runtime.step_with_gps(&mut data, Some(fix));
+    assert!(data.gps_data.unwrap().iter().all(|x| x.abs() < 0.05));
+    let velocity = data.gps_velocity_mps.unwrap();
+    assert!((velocity[0] - 0.009).abs() < 1e-6);
+    assert!((velocity[1] + 0.012).abs() < 1e-6);
+    assert!((velocity[2] - 0.008).abs() < 1e-6);
+    let status = runtime.core().navigator().status();
+    assert!(status.gps_origin_set);
+    assert_eq!(status.gps_position_updates, 1);
+    assert_eq!(status.gps_velocity_updates, 1);
+    assert!(runtime.core().navigator().esekf().unwrap().x.v.y < 0.0);
+    assert!(step.state.position_m[2].abs() < 0.01); // no absolute 263 m altitude jump
+    let frame = runtime.telemetry(1, data, step.actuator_command).unwrap();
+    let mut bytes = [0; crate::config::TELEMETRY_BUFFER_BYTES];
+    let len = encode_telemetry(&frame, TelemetryFormat::Modern, &mut bytes).unwrap();
+    let decoded: monoprop_common::TelemetryFrame =
+        postcard::from_bytes_cobs(&mut bytes[..len]).unwrap();
+    assert_eq!(decoded.sensor_data.gps_data, data.gps_data);
+    assert!(
+        runtime
+            .core_mut()
+            .launch((final_time + 1000) as f32 * 1e-6)
+            .is_ok()
+    );
+    let mut duplicate_data = sensor(final_time + 10_000);
+    runtime.step_with_gps(
+        &mut duplicate_data,
+        Some(monoprop_flight_core::gps::GpsFix {
+            received_us: final_time + 5_000,
+            ..fix
+        }),
+    );
+    assert!(duplicate_data.gps_data.is_none());
+    assert_eq!(runtime.core().navigator().status().gps_position_updates, 1);
+    assert_eq!(
+        runtime.core().navigator().status().last_gps_fused_us,
+        Some(fix.received_us)
+    );
 }
 
 fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_s: f32) {
@@ -30,6 +114,7 @@ fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_s: f32) {
             target_phase: phase,
             actuator_command: ActuatorCommand {
                 thrust_norm: 0.4,
+                gimbal_rad: [0.1, -0.1],
                 ..ActuatorCommand::default()
             },
         },
@@ -45,6 +130,56 @@ fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_s: f32) {
         }
     }
     assert!(received);
+}
+
+#[test]
+fn ready_checkout_packets_move_only_tvc_and_expire_without_refresh() {
+    for legacy in [false, true] {
+        let mut runtime = Runtime::new();
+        send_control(&mut runtime, FlightPhase::Standby, 0.01);
+        assert_eq!(
+            runtime.step(sensor(20_000)).actuator_command,
+            ActuatorCommand::default()
+        );
+        runtime.apply_text_command(TextCommand::Ready, 0.03);
+        if legacy {
+            let command = LegacyGroundCommand {
+                thrust_seq: [1.0; MPC_HORIZON_STEPS],
+                gimbal_theta_seq: [0.1; MPC_HORIZON_STEPS],
+                gimbal_phi_seq: [-0.1; MPC_HORIZON_STEPS],
+                ..LegacyGroundCommand::default()
+            };
+            let mut buffer = [0; 256];
+            let bytes = postcard::to_slice_cobs(&command, &mut buffer).unwrap();
+            let mut parser = CommandParser::<256>::new();
+            let mut received = false;
+            for &byte in bytes.iter() {
+                if let Some(command) = parser.ingest(byte) {
+                    runtime.handle_link_command(command, 0.09);
+                    received = true;
+                }
+            }
+            assert!(received);
+        } else {
+            send_control(&mut runtime, FlightPhase::Ready, 0.09);
+        }
+        let ready = runtime.step(sensor(100_000));
+        assert_eq!(ready.phase, FlightPhase::Ready);
+        assert_eq!(ready.actuator_command.thrust_norm, 0.0);
+        assert_eq!(ready.actuator_command.body_rate_cmd_rps, [0.0; 3]);
+        assert_eq!(ready.actuator_command.gimbal_rad, [0.1, -0.1]);
+        // Text traffic must not refresh the age of an old TVC setpoint.
+        runtime.apply_text_command(TextCommand::Ready, 0.59);
+        assert_eq!(
+            runtime.step(sensor(610_000)).actuator_command,
+            ActuatorCommand::default()
+        );
+        runtime.apply_text_command(TextCommand::Arm, 0.62);
+        assert_eq!(
+            runtime.step(sensor(630_000)).actuator_command,
+            ActuatorCommand::default()
+        );
+    }
 }
 
 #[test]

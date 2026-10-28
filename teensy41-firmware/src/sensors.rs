@@ -7,6 +7,8 @@
 pub mod ak09918;
 pub mod bmi323;
 pub mod board;
+pub mod m10;
+pub mod gps;
 mod suite;
 pub mod vl53l1;
 

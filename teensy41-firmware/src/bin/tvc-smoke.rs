@@ -71,7 +71,7 @@ mod app {
             config.us_per_deg
         );
         log::info!(
-            "TVC geometry (mm): gimbal arm={:.1}; X/top/p8 horn={:.1} rod={:.1}; Y/bottom/p7 horn={:.1} rod={:.1}",
+            "TVC geometry (mm): gimbal arm={:.1}; X/bottom/p8 horn={:.1} rod={:.1}; Y/top/p7 horn={:.1} rod={:.1}",
             config.gimbal_arm_length_mm,
             config.x_servo_horn_length_mm,
             config.x_pushrod_length_mm,

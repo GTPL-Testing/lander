@@ -39,7 +39,8 @@ impl Default for ActuatorControllerConfig {
 /// Onboard actuator safety and conditioning layer (modeled after `Lander/src/fsm/actuator.rs`).
 ///
 /// Ensures that any command from ground MPC or onboard control is:
-/// 1. Gated by flight phase and termination state (`Standby`/`Armed`/`Landed` output zero unless jogging),
+/// 1. Gated by phase: Ready permits TVC only, Armed permits explicit motor jogging,
+///    and active flight permits control commands. Standby/Landed/termination output zero.
 /// 2. Protected against `NaN`/`Inf` values (falling back to the last valid command),
 /// 3. Clamped to physical TVC (`+/- 15 deg`) and normalized ESC (`[0.0, 1.0]`) limits,
 /// 4. Slew-rate limited per control step to protect TVC servos and contra-rotating ESCs.
@@ -82,23 +83,42 @@ impl ActuatorController {
             return state.last_command;
         }
 
-        // Standby ground checkout jog mode (with 0.5s deadman timeout)
-        if state.flight_phase == FlightPhase::Standby && state.control_mode == ControlMode::Jog {
+        // Ground checkout: Ready is TVC-only, Armed also allows motors (0.5s deadman).
+        if matches!(state.flight_phase, FlightPhase::Ready | FlightPhase::Armed)
+            && state.control_mode == ControlMode::Jog
+        {
+            let motors_armed = state.flight_phase == FlightPhase::Armed;
             self.landing_ramp_start_s = None;
             let cmd = match state.jog_setpoint {
                 Some(jog)
-                    if now_s >= jog.timestamp_s && (now_s - jog.timestamp_s) <= JOG_TIMEOUT_S =>
+                    if now_s >= jog.timestamp_s
+                        && (now_s - jog.timestamp_s) <= JOG_TIMEOUT_S
+                        && jog.gimbal_rad.iter().all(|v| v.is_finite())
+                        && jog.thrust_norm.is_finite()
+                        && jog.differential_norm.is_finite() =>
                 {
                     ActuatorCommand {
-                        thrust_norm: normalize_thrust_input(jog.thrust_norm)
-                            .clamp(self.config.min_thrust_norm, self.config.max_thrust_norm),
+                        thrust_norm: if motors_armed {
+                            normalize_thrust_input(jog.thrust_norm)
+                                .clamp(self.config.min_thrust_norm, self.config.max_thrust_norm)
+                        } else {
+                            0.0
+                        },
                         gimbal_rad: [
                             jog.gimbal_rad[0]
                                 .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad),
                             jog.gimbal_rad[1]
                                 .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad),
                         ],
-                        body_rate_cmd_rps: [0.0, 0.0, jog.differential_norm.clamp(-1.0, 1.0)],
+                        body_rate_cmd_rps: [
+                            0.0,
+                            0.0,
+                            if motors_armed {
+                                jog.differential_norm.clamp(-1.0, 1.0)
+                            } else {
+                                0.0
+                            },
+                        ],
                     }
                 }
                 _ => ActuatorCommand::default(),
@@ -107,7 +127,28 @@ impl ActuatorController {
             return cmd;
         }
 
-        // Non-flying phases (Standby in Auto, Armed, Landed) always command zero thrust & neutral gimbal
+        // Ready accepts TVC checkout packets, with an unconditional motor cutoff.
+        if state.flight_phase == FlightPhase::Ready {
+            self.landing_ramp_start_s = None;
+            let target = candidate_command
+                .filter(ActuatorCommand::is_finite)
+                .unwrap_or_default();
+            let mut command = ActuatorCommand::default();
+            for axis in 0..2 {
+                let angle = target.gimbal_rad[axis]
+                    .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad);
+                let delta = (angle - state.last_command.gimbal_rad[axis]).clamp(
+                    -self.config.max_gimbal_step_rad,
+                    self.config.max_gimbal_step_rad,
+                );
+                command.gimbal_rad[axis] = (state.last_command.gimbal_rad[axis] + delta)
+                    .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad);
+            }
+            state.last_command = command;
+            return command;
+        }
+
+        // Standby, Armed in Auto, and Landed are neutral. Armed motor checks require Jog.
         if !state.flight_phase.is_flying() {
             self.landing_ramp_start_s = None;
             state.last_command = ActuatorCommand::default();

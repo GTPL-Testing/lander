@@ -84,6 +84,43 @@ where
         &self.state
     }
 
+    /// Restart navigation on the pad without changing the mission, clock,
+    /// configuration, or flight termination latch. Never reset during flight.
+    pub fn reset_navigation(&mut self, now_s: f32) -> Result<(), FlightError> {
+        if !now_s.is_finite() || now_s < 0.0 {
+            return Err(FlightError::NonFiniteInput);
+        }
+        if self.state.flight_terminated {
+            return Err(FlightError::FlightTerminated);
+        }
+        if self.state.flight_phase != FlightPhase::Standby {
+            return Err(FlightError::InvalidPhaseTransition {
+                from: self.state.flight_phase,
+                to: FlightPhase::Standby,
+            });
+        }
+        if self.state.control_mode != ControlMode::Auto {
+            return Err(FlightError::InvalidControlMode);
+        }
+        self.navigator.reset();
+        self.state.sensor_fusion_state = None;
+        self.state.vehicle_state = VehicleState {
+            mass_kg: self.state.vehicle_state.mass_kg,
+            dry_mass_kg: self.state.vehicle_state.dry_mass_kg,
+            ..VehicleState::default()
+        };
+        self.state.last_navigation_update_s = 0.0;
+        self.state.last_position_update_s = 0.0;
+        self.last_imu_update_us = None;
+        self.mpc_sequence = None;
+        self.state.active_mpc_horizon_index = 0;
+        self.state.last_command = ActuatorCommand::default();
+        self.state.last_command_update_s = now_s;
+        self.state.jog_setpoint = None;
+        self.actuator_controller.reset();
+        Ok(())
+    }
+
     pub fn state_mut(&mut self) -> &mut ControlLoopState {
         &mut self.state
     }
@@ -157,11 +194,17 @@ where
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
-        if mode == ControlMode::Jog && self.state.flight_phase != FlightPhase::Standby {
+        if mode == ControlMode::Jog
+            && !matches!(
+                self.state.flight_phase,
+                FlightPhase::Ready | FlightPhase::Armed
+            )
+        {
             return Err(FlightError::InvalidControlMode);
         }
         self.state.control_mode = mode;
         self.state.jog_setpoint = None;
+        self.state.last_command = ActuatorCommand::default();
         Ok(())
     }
 
@@ -176,7 +219,10 @@ where
             return Err(FlightError::FlightTerminated);
         }
         if self.state.control_mode != ControlMode::Jog
-            || self.state.flight_phase != FlightPhase::Standby
+            || !matches!(
+                self.state.flight_phase,
+                FlightPhase::Ready | FlightPhase::Armed
+            )
         {
             return Err(FlightError::InvalidControlMode);
         }
@@ -194,16 +240,24 @@ where
                 gimbal_rad[0].clamp(-MAX_TVC_GIMBAL_RAD, MAX_TVC_GIMBAL_RAD),
                 gimbal_rad[1].clamp(-MAX_TVC_GIMBAL_RAD, MAX_TVC_GIMBAL_RAD),
             ],
-            thrust_norm: thrust_norm.clamp(0.0, 1.0),
-            differential_norm: differential_norm.clamp(-1.0, 1.0),
+            thrust_norm: if self.state.flight_phase == FlightPhase::Armed {
+                thrust_norm.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            differential_norm: if self.state.flight_phase == FlightPhase::Armed {
+                differential_norm.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
             timestamp_s: now_s,
         });
         Ok(())
     }
 
     /// Step 1 of the prelaunch sequence (`ready -> arm -> launch`):
-    /// Transitions from `Standby` (or `Landed`) to `Ready`, locking `ControlMode::Auto`
-    /// and clearing any jog setpoints prior to arming.
+    /// Transitions from `Standby` (or `Landed`) to `Ready`, starting in `Auto`.
+    /// TVC checkout is allowed in Ready; motor output requires Armed.
     pub fn ready(&mut self, now_s: f32) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
@@ -275,6 +329,9 @@ where
                 from: self.state.flight_phase,
                 to: target_phase,
             });
+        }
+        if self.state.control_mode != ControlMode::Auto {
+            return Err(FlightError::InvalidControlMode);
         }
         let now_us = (now_s as f64 * 1.0e6) as u64;
         if !now_s.is_finite()
@@ -441,6 +498,7 @@ where
         self.state.jog_setpoint = None;
         if !to.is_flying() {
             self.state.last_command = ActuatorCommand::default();
+            self.mpc_sequence = None;
             self.actuator_controller.reset();
         }
         self.controller.set_flight_phase(to);
@@ -553,6 +611,11 @@ where
         }
 
         let now_s = sensor_data.timestamp_s();
+        // Disabled GPS must not reach navigation or keep position-denial timers alive.
+        if !crate::config::CONFIG.gps_enabled {
+            sensor_data.gps_data = None;
+            sensor_data.gps_velocity_mps = None;
+        }
         sensor_data.imu_data = sensor_data.imu_data.filter(|imu| {
             imu.is_finite()
                 && self
@@ -620,11 +683,27 @@ where
         let control_due = self
             .scheduler
             .control_due(self.state.last_control_update_s, now_s);
-        let in_jog = self.state.flight_phase == FlightPhase::Standby
-            && self.state.control_mode == ControlMode::Jog;
+        let in_jog = matches!(
+            self.state.flight_phase,
+            FlightPhase::Ready | FlightPhase::Armed
+        ) && self.state.control_mode == ControlMode::Jog;
 
         if control_due || in_jog || !self.state.flight_phase.is_flying() {
-            let candidate_command = if !self.state.flight_phase.is_flying() {
+            let candidate_command = if self.state.flight_phase == FlightPhase::Ready {
+                // Ground packets can exercise TVC before arming. The actuator gate
+                // removes all motor commands and stale packets return TVC to neutral.
+                if self.control_authority == ControlAuthority::External {
+                    self.mpc_sequence
+                        .as_ref()
+                        .filter(|seq| {
+                            now_s >= seq.received_at_s
+                                && now_s - seq.received_at_s <= crate::state::JOG_TIMEOUT_S
+                        })
+                        .map(|seq| seq.command_at(now_s).1)
+                } else {
+                    None
+                }
+            } else if !self.state.flight_phase.is_flying() {
                 None
             } else {
                 match self.control_authority {
@@ -727,6 +806,27 @@ mod tests {
             chamber_pressure_pa: None,
             tank_pressure_pa: None,
         }
+    }
+
+    #[test]
+    fn gps_freshness_and_velocity_respect_compiled_enable_switch() {
+        let mut core = make_core();
+        core.step(nominal_sensor(1.0, 0.3));
+        let last_position = core.state().last_position_update_s;
+        let mut gps_only = nominal_sensor(1.01, 0.3);
+        gps_only.lidar_range_m = None;
+        gps_only.gps_data = Some([1.0, 2.0, 3.0]);
+        gps_only.gps_velocity_mps = Some([4.0, 5.0, 6.0]);
+        let out = core.step(gps_only);
+        if crate::config::CONFIG.gps_enabled {
+            assert!(core.state().last_position_update_s > last_position);
+            assert_eq!(out.state.velocity_mps, [4.0, 5.0, 6.0]);
+        } else {
+            assert_eq!(core.state().last_position_update_s, last_position);
+            assert_eq!(out.state.velocity_mps, [0.0; 3]);
+        }
+        core.step(nominal_sensor(1.02, 0.3));
+        assert!(core.state().last_position_update_s > last_position);
     }
 
     #[test]
@@ -912,20 +1012,111 @@ mod tests {
     }
 
     #[test]
-    fn standby_jog_mode_and_deadman_timeout() {
+    fn ready_jog_moves_tvc_but_cannot_spin_motors() {
         let mut core = make_core();
+        assert_eq!(
+            core.set_control_mode(ControlMode::Jog),
+            Err(FlightError::InvalidControlMode)
+        );
+        core.ready(0.9).unwrap();
         assert_eq!(core.set_control_mode(ControlMode::Jog), Ok(()));
-        assert_eq!(core.set_jog([0.2, -0.2], 0.35, 0.0, 1.0), Ok(()));
+        assert_eq!(core.set_jog([0.2, -0.2], 0.35, 0.8, 1.0), Ok(()));
 
         // Within 0.5s deadman window
         let out_active = core.step(nominal_sensor(1.2, 0.0));
-        assert!((out_active.actuator_command.thrust_norm - 0.35).abs() < 1.0e-5);
+        assert_eq!(out_active.actuator_command.thrust_norm, 0.0);
+        assert_eq!(out_active.actuator_command.body_rate_cmd_rps, [0.0; 3]);
         assert!((out_active.actuator_command.gimbal_rad[0] - 0.2).abs() < 1.0e-5);
 
         // Past 0.5s deadman window (t = 1.6s > 1.0 + 0.5)
         let out_expired = core.step(nominal_sensor(1.6, 0.0));
         assert_eq!(out_expired.actuator_command.thrust_norm, 0.0);
         assert_eq!(out_expired.actuator_command.gimbal_rad, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn motor_jog_requires_armed_and_disarm_kill_abort_cut_output() {
+        for stop in 0..3 {
+            let mut core = make_core();
+            core.ready(0.8).unwrap();
+            core.arm(0.9).unwrap();
+            core.set_control_mode(ControlMode::Jog).unwrap();
+            core.set_jog([0.1, -0.1], 0.35, 0.2, 1.0).unwrap();
+            assert_eq!(core.launch(1.01), Err(FlightError::InvalidControlMode));
+            let active = core.step(nominal_sensor(1.1, 0.3));
+            assert_eq!(active.actuator_command.thrust_norm, 0.35);
+            assert_eq!(
+                core.step(nominal_sensor(1.6, 0.3)).actuator_command,
+                ActuatorCommand::default()
+            );
+            core.set_jog([0.1, -0.1], 0.35, 0.2, 1.61).unwrap();
+            assert!(
+                core.step(nominal_sensor(1.62, 0.3))
+                    .actuator_command
+                    .thrust_norm
+                    > 0.0
+            );
+            match stop {
+                0 => core.disarm(1.63).unwrap(),
+                1 => core.kill(1.63),
+                _ => core.abort(1.63),
+            }
+            assert_eq!(
+                core.step(nominal_sensor(1.64, 0.3)).actuator_command,
+                ActuatorCommand::default()
+            );
+        }
+    }
+
+    #[test]
+    fn actuator_gate_blocks_unarmed_motor_commands_even_with_injected_jog_state() {
+        let mut controller = ActuatorController::new(ActuatorControllerConfig {
+            min_thrust_norm: 0.2,
+            ..ActuatorControllerConfig::default()
+        });
+        for phase in [
+            FlightPhase::Standby,
+            FlightPhase::Ready,
+            FlightPhase::Landed,
+        ] {
+            for mode in [ControlMode::Auto, ControlMode::Jog] {
+                let mut state = ControlLoopState {
+                    flight_phase: phase,
+                    control_mode: mode,
+                    last_command: ActuatorCommand {
+                        thrust_norm: 1.0,
+                        ..ActuatorCommand::default()
+                    },
+                    jog_setpoint: Some(JogSetpoint {
+                        gimbal_rad: [0.1, -0.1],
+                        thrust_norm: 1.0,
+                        differential_norm: 1.0,
+                        timestamp_s: 1.0,
+                    }),
+                    ..ControlLoopState::default()
+                };
+                let output = controller.update(
+                    &mut state,
+                    Some(ActuatorCommand {
+                        thrust_norm: 1.0,
+                        gimbal_rad: [0.1, -0.1],
+                        body_rate_cmd_rps: [1.0; 3],
+                    }),
+                    &FlightLimits::default(),
+                    1.1,
+                );
+                assert_eq!(output.thrust_norm, 0.0);
+                assert_eq!(output.body_rate_cmd_rps, [0.0; 3]);
+                assert_eq!(
+                    output.gimbal_rad,
+                    if phase == FlightPhase::Ready {
+                        [0.1, -0.1]
+                    } else {
+                        [0.0; 2]
+                    }
+                );
+            }
+        }
     }
 
     #[test]

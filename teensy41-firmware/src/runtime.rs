@@ -130,6 +130,23 @@ impl Runtime {
     }
 
     pub fn apply_text_command(&mut self, command: TextCommand, now_s: f32) {
+        if command == TextCommand::ResetEkf {
+            match self.core.reset_navigation(now_s) {
+                Ok(()) => {
+                    self.pending_command = None;
+                    self.active_is_mpc_horizon = false;
+                    self.has_received_command = false;
+                    self.has_received_flight_command = false;
+                    self.last_command_sequence = 0;
+                    self.core.set_link_ok(true);
+                    log::info!(
+                        "EKF reset accepted: Standby; collecting new alignment and GPS origin"
+                    );
+                }
+                Err(reason) => log::warn!("EKF reset rejected: {:?}", reason),
+            }
+            return;
+        }
         self.core.set_link_ok(true);
         if now_s.is_finite() && now_s > 0.0 {
             self.core.state_mut().last_command_update_s = now_s;
@@ -176,6 +193,7 @@ impl Runtime {
             TextCommand::MissionTetheredHover => {
                 let _ = self.core.set_mission_mode(MissionMode::TetheredHover);
             }
+            TextCommand::ResetEkf => unreachable!("handled before command freshness updates"),
         }
     }
 
@@ -255,6 +273,28 @@ impl Runtime {
         self.core.step(sensor_data)
     }
 
+    /// Flight hardware path. Preserve the existing telemetry schema while the
+    /// navigator receives the fix's own receipt time and accuracy estimates.
+    pub fn step_with_gps(
+        &mut self,
+        data: &mut SensorData,
+        fix: Option<monoprop_flight_core::gps::GpsFix>,
+    ) -> StepOutput {
+        data.gps_data = None;
+        data.gps_velocity_mps = None;
+        let prelaunch = self.core.state().flight_phase.is_prelaunch()
+            && self.core.state().control_mode == monoprop_common::ControlMode::Auto;
+        if let Some(local) = fix.and_then(|fix| {
+            self.core
+                .navigator_mut()
+                .prepare_gps_fix(fix, data.timestamp_us, prelaunch)
+        }) {
+            data.gps_data = Some(local.position.position.map(|v| v as f32));
+            data.gps_velocity_mps = Some(local.velocity.velocity.map(|v| v as f32));
+        }
+        self.step(*data)
+    }
+
     pub fn telemetry(
         &self,
         sequence: u32,
@@ -278,3 +318,7 @@ impl Runtime {
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "runtime_reset_tests.rs"]
+mod reset_tests;

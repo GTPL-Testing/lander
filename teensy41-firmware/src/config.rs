@@ -1,5 +1,4 @@
 use monoprop_common::MAX_TVC_GIMBAL_DEG;
-use teensy4_bsp::board;
 
 pub const MAIN_LOOP_PERIOD_MS: u32 =
     (1000.0 / monoprop_flight_core::config::CONFIG.imu_rate_hz) as u32;
@@ -35,13 +34,13 @@ pub const BOTTOM_TVC_PUSHROD_LENGTH_MM: f32 = 55.8;
 /// Set to `0.0` to use the parallel-pushrod approximation for this servo.
 pub const TOP_TVC_PUSHROD_LENGTH_MM: f32 = 73.1;
 
-// Physical wiring: top servo = X / pin 8; bottom servo = Y / pin 7.
+// Physical wiring: top servo (longer pushrod) = Y / pin 7; bottom servo = X / pin 8.
 // Both linkage solves assume parallel horn/gimbal arms and a perpendicular pushrod at neutral.
 // These lengths describe that layout; arbitrary servo mounting offsets need additional geometry.
-pub const TVC_X_SERVO_HORN_LENGTH_MM: f32 = TOP_TVC_SERVO_HORN_LENGTH_MM;
-pub const TVC_X_PUSHROD_LENGTH_MM: f32 = TOP_TVC_PUSHROD_LENGTH_MM;
-pub const TVC_Y_SERVO_HORN_LENGTH_MM: f32 = BOTTOM_TVC_SERVO_HORN_LENGTH_MM;
-pub const TVC_Y_PUSHROD_LENGTH_MM: f32 = BOTTOM_TVC_PUSHROD_LENGTH_MM;
+pub const TVC_X_SERVO_HORN_LENGTH_MM: f32 = BOTTOM_TVC_SERVO_HORN_LENGTH_MM;
+pub const TVC_X_PUSHROD_LENGTH_MM: f32 = BOTTOM_TVC_PUSHROD_LENGTH_MM;
+pub const TVC_Y_SERVO_HORN_LENGTH_MM: f32 = TOP_TVC_SERVO_HORN_LENGTH_MM;
+pub const TVC_Y_PUSHROD_LENGTH_MM: f32 = TOP_TVC_PUSHROD_LENGTH_MM;
 
 /// Maximum allowed TVC gimbal deflection angle (deg) from vertical on each axis (`+/- 15 deg`).
 pub const TVC_MAX_GIMBAL_ANGLE_DEG: f32 = MAX_TVC_GIMBAL_DEG;
@@ -85,8 +84,9 @@ pub enum TelemetryFormat {
 }
 
 // Verified against teensy4-bsp 0.5.2 and teensy4-pins 0.3.2:
-// - pin 14 -> GPIO_AD_B1_02 -> LPUART2_TX
-// - pin 15 -> GPIO_AD_B1_03 -> LPUART2_RX
+// - pin 20 -> GPIO_AD_B1_10 -> FlexIO3_D10 (TX to ESP32 header RX / GPIO16)
+// - pin 22 -> GPIO_AD_B1_08 -> FlexIO3_D8 (RX from ESP32 header TX / GPIO17)
+// - pin 21 is unused; LPUART8 is not enabled for this harness.
 // - pin 13 -> GPIO_B0_03 -> GPIO2_IO03 (on-board LED)
 //
 // We intentionally avoid p0 / p1 here because those pins are used by the BMI323 SPI bus:
@@ -96,7 +96,5 @@ pub enum TelemetryFormat {
 // Current ESC test wiring uses a shared FlexPWM4 submodule on:
 // - p2 -> FLEXPWM4_PWMA02 -> left / upper ESC PWM input
 // - p3 -> FLEXPWM4_PWMB02 -> right / lower ESC PWM input
-pub type Esp32Uart = board::Lpuart2;
-
 // Modern telemetry exposes phase, real sensor inputs, navigation and applied outputs to ground.
 pub const TELEMETRY_FORMAT: TelemetryFormat = TelemetryFormat::Modern;

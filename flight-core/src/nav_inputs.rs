@@ -30,6 +30,13 @@ pub struct GpsSample {
     pub sigma: [f64; 3],    // m, along the same navigation axes
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpsVelocitySample {
+    pub t_us: u64,
+    pub velocity: [f64; 3], // m/s, navigation frame, measured at the antenna
+    pub sigma: f64,         // m/s
+}
+
 /// The newest sample of each sensor, None if nothing new arrived.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SensorData {
@@ -38,4 +45,5 @@ pub struct SensorData {
     pub mag: Option<MagSample>,
     pub lidar: Option<LidarSample>,
     pub gps: Option<GpsSample>,
+    pub gps_velocity: Option<GpsVelocitySample>,
 }

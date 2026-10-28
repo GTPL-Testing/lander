@@ -127,3 +127,31 @@ fn flight_sensor_suite_does_not_replay_samples_after_faults_or_no_data() {
     sensors.init();
     assert_fresh_samples_only(&mut sensors);
 }
+
+struct DisabledLidar;
+impl I2cWrite for DisabledLidar {
+    type Error = ();
+    fn write(&mut self, _: u8, _: &[u8]) -> Result<(), Self::Error> {
+        panic!("disabled LiDAR must not write I2C");
+    }
+}
+impl WriteRead for DisabledLidar {
+    type Error = ();
+    fn write_read(&mut self, _: u8, _: &[u8], _: &mut [u8]) -> Result<(), Self::Error> {
+        panic!("disabled LiDAR must not read I2C");
+    }
+}
+
+#[test]
+fn disabled_lidar_never_accesses_bus_and_keeps_imu_running() {
+    let mut sensors = MonopropSensors::new(ScriptedSpi::outage_sequence(), DisabledLidar);
+    sensors.set_lidar_enabled(false);
+    sensors.set_lidar_recovery(|_| panic!("disabled LiDAR must not recover I2C"));
+    sensors.init();
+    for tick in 0..=7 {
+        let data = sensors.read(1_000_000 + tick * 10_000);
+        assert_eq!(data.imu_data.is_some(), tick == 0 || tick == 7);
+        assert_eq!(data.lidar_range_m, None);
+    }
+    assert_eq!(sensors.last_lidar_range_m(), None);
+}

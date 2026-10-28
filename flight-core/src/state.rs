@@ -78,8 +78,8 @@ pub enum MissionMode {
     TetheredHover,
 }
 
-/// Who drives the actuators in Standby. `Jog` (ground checkout of TVC gimbal / ESC throttle)
-/// is only reachable in `Standby`; any phase transition forces `Auto`.
+/// `Jog` permits TVC checkout in Ready and TVC/motor checkout in Armed.
+/// Any phase transition forces `Auto` and clears the jog setpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ControlMode {
     #[default]
@@ -150,7 +150,7 @@ impl FlightLimits {
     }
 }
 
-/// Ground jog setpoint for Standby checkout, clamped to physical limits.
+/// Ground jog setpoint for Ready/Armed checkout, clamped to physical limits.
 /// Ignored once older than `JOG_TIMEOUT_S` (deadman timer).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct JogSetpoint {

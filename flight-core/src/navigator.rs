@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 // Adapted from monoprop-flight-software 7a956b6, Monoprop/Drone/src/navigator.rs.
 //! Upstream navigator flow adapted to the prototype: timestamped inputs,
-//! stationary startup averaging, EKF-owned state and no continuous pad updates.
+//! stationary startup averaging, optional prelaunch ZUPT, and EKF-owned state.
 use crate::config::{CONFIG, Config};
+use crate::gps::{GpsFix, GpsReference, LocalGps};
 use crate::imu_pair::ImuPair;
 use crate::nav_inputs::{self, ImuSample};
 use crate::state::{SensorData, VehicleState};
+use crate::stationary::StationaryWindow;
 use crate::traits::Navigator;
 use Estimation::{
-    ComplexField, Esekf, GRAVITY, ImuSpec, LidarConfig, M3, Nominal, Quat, RealField, V3, align,
-    initial_covariance, lidar_ground_z, mag_reference,
+    ComplexField, Esekf, GATE_3DOF, GRAVITY, ImuSpec, LidarConfig, M3, Mat, Nominal, Quat,
+    RealField, V3, align, initial_covariance, lidar_ground_z, mag_reference, quat_to_rot, skew,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -31,6 +33,52 @@ pub struct NavigationStatus {
     pub ground_measured: bool,
     pub last_imu_us: Option<u64>,
     pub imu_gaps: u32,
+    pub gps_origin_set: bool,
+    pub last_gps_fused_us: Option<u64>,
+    pub gps_position_updates: u32,
+    pub gps_velocity_updates: u32,
+    pub gps_position_rejected: u32,
+    pub gps_velocity_rejected: u32,
+    pub last_gps_velocity_fused_us: Option<u64>,
+    pub stationary: bool,
+    pub stationary_samples: u32,
+    pub zupt_updates: u32,
+    pub zupt_rejected: u32,
+    pub gps_origin_samples: u32,
+    pub gps_origin_span_us: u64,
+    pub noise_learned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LearnedNoise {
+    pub samples: u32,
+    pub accel_std: [f64; 3],
+    pub gyro_std: [f64; 3],
+    pub sigma_a: f64,
+    pub sigma_g: f64,
+}
+
+/// Last attempted EKF update, retained for logging only. Innovation is measured
+/// minus predicted antenna position/velocity immediately before that update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpsUpdateDiagnostic {
+    pub t_us: u64,
+    pub measurement: [f64; 3],
+    pub innovation: [f64; 3],
+    pub sigma: [f64; 3],
+    pub accepted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavigationDiagnostics {
+    pub imu: Option<ImuSample>,
+    pub accel_norm_minus_g: Option<f64>,
+    /// Last mounted IMU sample, with current bias/attitude and gravity applied.
+    /// Recomputed at report time; not a new observation or a pad constraint.
+    pub acceleration_nav: Option<[f64; 3]>,
+    pub gps_position: Option<GpsUpdateDiagnostic>,
+    pub gps_velocity: Option<GpsUpdateDiagnostic>,
+    pub learned_noise: Option<LearnedNoise>,
 }
 
 pub struct MonopropNavigator {
@@ -46,8 +94,26 @@ pub struct MonopropNavigator {
     last_mag: Option<u64>,
     last_lidar: Option<u64>,
     last_gps: Option<u64>,
+    last_gps_velocity: Option<u64>,
+    last_gps_fused: Option<u64>,
+    now_us: u64,
+    gps_reference: GpsReference,
+    pending_gps: Option<LocalGps>,
+    gps_position_updates: u32,
+    gps_velocity_updates: u32,
+    gps_position_rejected: u32,
+    gps_velocity_rejected: u32,
+    last_gps_velocity_fused: Option<u64>,
+    last_imu_sample: Option<ImuSample>,
+    gps_position_diagnostic: Option<GpsUpdateDiagnostic>,
+    gps_velocity_diagnostic: Option<GpsUpdateDiagnostic>,
     ground_measured: bool,
     imu_gaps: u32,
+    stationary: StationaryWindow,
+    learned_noise: Option<LearnedNoise>,
+    last_zupt: Option<u64>,
+    zupt_updates: u32,
+    zupt_rejected: u32,
 }
 
 fn v3(a: [f64; 3]) -> V3 {
@@ -103,8 +169,26 @@ impl MonopropNavigator {
             last_mag: None,
             last_lidar: None,
             last_gps: None,
+            last_gps_velocity: None,
+            last_gps_fused: None,
+            now_us: 0,
+            gps_reference: GpsReference::default(),
+            pending_gps: None,
+            gps_position_updates: 0,
+            gps_velocity_updates: 0,
+            gps_position_rejected: 0,
+            gps_velocity_rejected: 0,
+            last_gps_velocity_fused: None,
+            last_imu_sample: None,
+            gps_position_diagnostic: None,
+            gps_velocity_diagnostic: None,
             ground_measured: false,
             imu_gaps: 0,
+            stationary: StationaryWindow::default(),
+            learned_noise: None,
+            last_zupt: None,
+            zupt_updates: 0,
+            zupt_rejected: 0,
         }
     }
 
@@ -124,13 +208,73 @@ impl MonopropNavigator {
         self.filter.as_ref().map(Esekf::sigmas_f32)
     }
     pub fn status(&self) -> NavigationStatus {
+        let (gps_origin_samples, gps_origin_span_us) = self.gps_reference.origin_progress();
         NavigationStatus {
             aligned: self.is_aligned(),
             alignment_samples: self.window.imu,
             ground_measured: self.ground_measured,
             last_imu_us: self.last_imu,
             imu_gaps: self.imu_gaps,
+            gps_origin_set: self.gps_reference.has_origin(),
+            last_gps_fused_us: self.last_gps_fused,
+            gps_position_updates: self.gps_position_updates,
+            gps_velocity_updates: self.gps_velocity_updates,
+            gps_position_rejected: self.gps_position_rejected,
+            gps_velocity_rejected: self.gps_velocity_rejected,
+            last_gps_velocity_fused_us: self.last_gps_velocity_fused,
+            stationary: self.pad_is_still(self.now_us),
+            stationary_samples: self.stationary.samples,
+            zupt_updates: self.zupt_updates,
+            zupt_rejected: self.zupt_rejected,
+            gps_origin_samples,
+            gps_origin_span_us,
+            noise_learned: self.learned_noise.is_some(),
         }
+    }
+
+    pub fn diagnostics(&self) -> NavigationDiagnostics {
+        NavigationDiagnostics {
+            imu: self.last_imu_sample,
+            accel_norm_minus_g: self.last_imu_sample.map(|s| v3(s.accel).norm() - GRAVITY),
+            acceleration_nav: self
+                .last_imu_sample
+                .zip(self.filter.as_ref())
+                .map(|(s, f)| (f.x.q * (v3(s.accel) - f.x.ab) + Estimation::g_inertial()).into()),
+            gps_position: self.gps_position_diagnostic,
+            gps_velocity: self.gps_velocity_diagnostic,
+            learned_noise: self.learned_noise,
+        }
+    }
+
+    fn pad_is_still(&self, now_us: u64) -> bool {
+        self.stationary
+            .enough(self.cfg.pad_still_window_samples, self.cfg.imu_rate_hz)
+            && self
+                .last_imu
+                .is_some_and(|t| now_us >= t && now_us - t < self.cfg.imu_max_gap_us)
+            && (!self.cfg.gps_enabled || !self.gps_reference.pad_motion_veto(now_us, &self.cfg))
+    }
+
+    /// Called once per newly received 3D fix. Keep timestamp/accuracy out of the
+    /// existing wire SensorData layout; queue the rich measurement for update().
+    pub fn prepare_gps_fix(
+        &mut self,
+        fix: GpsFix,
+        now_us: u64,
+        in_prelaunch: bool,
+    ) -> Option<LocalGps> {
+        let f = self.filter.as_ref()?;
+        let stationary = self.pad_is_still(now_us);
+        let antenna = f.x.p + f.x.q * v3(self.cfg.gps_antenna_offset);
+        let local = self.gps_reference.project(
+            fix,
+            now_us,
+            &self.cfg,
+            antenna,
+            in_prelaunch && stationary,
+        )?;
+        self.pending_gps = Some(local);
+        Some(local)
     }
 
     /// Upstream timestamped sensor contract. The board supplies A only; B is for
@@ -141,6 +285,16 @@ impl MonopropNavigator {
         now_us: u64,
         in_prelaunch: bool,
     ) -> Option<VehicleState> {
+        self.now_us = now_us;
+        let queued = self.pending_gps.take();
+        if !in_prelaunch
+            || self
+                .last_imu
+                .is_some_and(|t| now_us.saturating_sub(t) >= self.cfg.imu_max_gap_us)
+            || (self.cfg.gps_enabled && self.gps_reference.pad_motion_veto(now_us, &self.cfg))
+        {
+            self.stationary.clear();
+        }
         if self.filter.is_none()
             && (!in_prelaunch
                 || self
@@ -161,9 +315,18 @@ impl MonopropNavigator {
             now_us,
             self.cfg.imu_max_gap_us,
         );
-        if let Some(sample) = self.pair.combine(a.as_ref(), b.as_ref()) {
+        let sample = self.pair.combine(a.as_ref(), b.as_ref());
+        let previous_imu = self.last_imu;
+        if let Some(sample) = sample {
             self.imu(&sample, in_prelaunch);
         }
+        let new_imu = self.last_imu != previous_imu;
+        self.gps_reference.maintain_window(
+            in_prelaunch && self.pad_is_still(now_us),
+            now_us,
+            self.cfg.gps_max_age_us,
+        );
+        let mut gps_update_attempted = false;
         if self.cfg.mag_enabled {
             if let Some(s) = data.mag.filter(|s| {
                 s.field.iter().all(|v| v.is_finite())
@@ -182,12 +345,14 @@ impl MonopropNavigator {
                 }
             }
         }
-        if let Some(s) = data.lidar.filter(|s| {
-            s.range.is_finite()
-                && s.range >= self.lidar.min_range
-                && s.range <= self.lidar.max_range
-                && newer(&mut self.last_lidar, s.t_us, now_us)
-        }) {
+        if self.cfg.lidar_enabled
+            && let Some(s) = data.lidar.filter(|s| {
+                s.range.is_finite()
+                    && s.range >= self.lidar.min_range
+                    && s.range <= self.lidar.max_range
+                    && newer(&mut self.last_lidar, s.t_us, now_us)
+            })
+        {
             match self.filter.as_mut() {
                 Some(f) => {
                     f.update_lidar(s.range, self.cfg.lidar_sigma, &self.lidar);
@@ -199,17 +364,91 @@ impl MonopropNavigator {
                 None => {}
             }
         }
-        if let Some(s) = data.gps.filter(|s| {
-            s.position.iter().all(|v| v.is_finite())
-                && s.sigma.iter().all(|v| v.is_finite() && *v > 0.0)
-                && newer(&mut self.last_gps, s.t_us, now_us)
-        }) {
+        if self.cfg.gps_enabled
+            && let Some(s) = queued.map(|s| s.position).or(data.gps).filter(|s| {
+                s.position.iter().all(|v| v.is_finite())
+                    && s.sigma.iter().all(|v| v.is_finite() && *v > 0.0)
+                    && now_us.saturating_sub(s.t_us) <= self.cfg.gps_max_age_us
+                    && newer(&mut self.last_gps, s.t_us, now_us)
+            })
+        {
             if let Some(f) = self.filter.as_mut() {
-                f.update_gps_offset(
+                let innovation = v3(s.position) - (f.x.p + f.x.q * v3(self.cfg.gps_antenna_offset));
+                gps_update_attempted = true;
+                let accepted = f.update_gps_offset(
                     &v3(s.position),
                     &v3(s.sigma),
                     &v3(self.cfg.gps_antenna_offset),
                 );
+                self.gps_position_diagnostic = Some(GpsUpdateDiagnostic {
+                    t_us: s.t_us,
+                    measurement: s.position,
+                    innovation: innovation.into(),
+                    sigma: s.sigma,
+                    accepted,
+                });
+                if accepted {
+                    self.last_gps_fused = Some(s.t_us);
+                    self.gps_position_updates = self.gps_position_updates.saturating_add(1);
+                } else {
+                    self.gps_position_rejected = self.gps_position_rejected.saturating_add(1);
+                }
+            }
+        }
+        if self.cfg.gps_enabled
+            && let Some(s) = queued
+                .map(|s| s.velocity)
+                .or(data.gps_velocity)
+                .filter(|s| {
+                    s.velocity.iter().all(|v| v.is_finite())
+                        && s.sigma.is_finite()
+                        && s.sigma > 0.0
+                        && now_us.saturating_sub(s.t_us) <= self.cfg.gps_max_age_us
+                        && newer(&mut self.last_gps_velocity, s.t_us, now_us)
+                })
+            && let Some(f) = self.filter.as_mut()
+        {
+            let predicted =
+                f.x.v + f.x.q * (self.gyro - f.x.wb).cross(&v3(self.cfg.gps_antenna_offset));
+            gps_update_attempted = true;
+            let innovation = v3(s.velocity) - predicted;
+            let accepted = update_gps_velocity(
+                f,
+                &self.gyro,
+                &v3(self.cfg.gps_antenna_offset),
+                &v3(s.velocity),
+                s.sigma,
+            );
+            self.gps_velocity_diagnostic = Some(GpsUpdateDiagnostic {
+                t_us: s.t_us,
+                measurement: s.velocity,
+                innovation: innovation.into(),
+                sigma: [s.sigma; 3],
+                accepted,
+            });
+            if accepted {
+                self.gps_velocity_updates = self.gps_velocity_updates.saturating_add(1);
+                self.last_gps_velocity_fused = Some(s.t_us);
+            } else {
+                self.gps_velocity_rejected = self.gps_velocity_rejected.saturating_add(1);
+            }
+        }
+        // Stagger matrix updates away from GPS work to protect the 10 ms loop.
+        if self.cfg.pad_zupt_enabled
+            && in_prelaunch
+            && new_imu
+            && !gps_update_attempted
+            && self.pad_is_still(now_us)
+            && self
+                .last_zupt
+                .is_none_or(|t| now_us.saturating_sub(t) >= self.cfg.pad_zupt_period_us)
+            && let Some(f) = self.filter.as_mut()
+        {
+            self.last_zupt = Some(now_us);
+            if update_zero_velocity(f, self.cfg.pad_zupt_sigma_vel) {
+                self.zupt_updates = self.zupt_updates.saturating_add(1);
+            } else {
+                self.zupt_rejected = self.zupt_rejected.saturating_add(1);
             }
         }
         self.vehicle_state()
@@ -222,7 +461,37 @@ impl MonopropNavigator {
             None => None,
         };
         self.last_imu = Some(s.t_us);
+        self.last_imu_sample = Some(*s);
         let (accel, gyro) = (v3(s.accel), v3(s.gyro));
+        if in_prelaunch
+            && (!self.cfg.gps_enabled || !self.gps_reference.pad_motion_veto(s.t_us, &self.cfg))
+        {
+            let bias = self.filter.as_ref().map_or(V3::zeros(), |f| f.x.wb);
+            self.stationary.observe(s, bias, &self.cfg);
+            if self.cfg.imu_learn_noise
+                && self.learned_noise.is_none()
+                && self
+                    .stationary
+                    .enough(self.cfg.imu_noise_window_samples, self.cfg.imu_rate_hz)
+            {
+                let (a, g) = self.stationary.stddev();
+                let root_rate = ComplexField::sqrt(self.cfg.imu_rate_hz);
+                let noise = LearnedNoise {
+                    samples: self.stationary.samples,
+                    accel_std: a.into(),
+                    gyro_std: g.into(),
+                    sigma_a: a.amax().max(self.cfg.imu_accel_noise_density * root_rate),
+                    sigma_g: g.amax().max(self.cfg.imu_gyro_noise_density * root_rate),
+                };
+                if let Some(f) = self.filter.as_mut() {
+                    f.spec.sigma_a = noise.sigma_a;
+                    f.spec.sigma_g = noise.sigma_g;
+                }
+                self.learned_noise = Some(noise);
+            }
+        } else {
+            self.stationary.clear();
+        }
         let gap = dt_us.is_some_and(|dt| dt >= self.cfg.imu_max_gap_us);
         if gap {
             self.imu_gaps = self.imu_gaps.saturating_add(1);
@@ -255,17 +524,23 @@ impl MonopropNavigator {
         if w.imu < c.align_window_samples
             || t_us.saturating_sub(w.start_us.unwrap_or(t_us)) < min_duration
             || (c.mag_enabled && w.mags == 0)
-            || (w.ranges < c.pad_ground_samples && c.pad_imu_height_above_pad <= 0.0)
+            || (c.lidar_enabled
+                && w.ranges < c.pad_ground_samples
+                && c.pad_imu_height_above_pad <= 0.0)
         {
             return;
         }
-        let spec = ImuSpec::from_densities(
+        let mut spec = ImuSpec::from_densities(
             c.imu_accel_noise_density,
             c.imu_gyro_noise_density,
             c.imu_accel_bias_random_walk,
             c.imu_gyro_bias_random_walk,
             c.imu_rate_hz,
         );
+        if let Some(noise) = self.learned_noise {
+            spec.sigma_a = noise.sigma_a;
+            spec.sigma_g = noise.sigma_g;
+        }
         let mean_accel = w.accel / f64::from(w.imu);
         let filter = if c.mag_enabled {
             align(
@@ -299,15 +574,15 @@ impl MonopropNavigator {
             f.p.fixed_view_mut::<15, 3>(0, 3).fill(0.0);
             f.p.fixed_view_mut::<3, 3>(3, 3)
                 .copy_from(&(M3::identity() * var));
-            // One-time gyro bias from real still samples. No continuous pad updates.
+            // One-time gyro bias from real still samples; later ZUPT updates use covariance.
             f.x.wb = w.gyro / f64::from(w.imu);
-            if w.ranges >= c.pad_ground_samples {
+            if c.lidar_enabled && w.ranges >= c.pad_ground_samples {
                 if let Some(g) = lidar_ground_z(&f.x, w.range / f64::from(w.ranges), &self.lidar) {
                     self.lidar.ground_z = g;
                     self.ground_measured = true;
                 }
             }
-            if !self.ground_measured && c.pad_imu_height_above_pad <= 0.0 {
+            if c.lidar_enabled && !self.ground_measured && c.pad_imu_height_above_pad <= 0.0 {
                 self.window = Window::default();
                 return;
             }
@@ -359,12 +634,23 @@ impl Navigator for MonopropNavigator {
                 position: p.map(f64::from),
                 sigma: [self.cfg.gps_sigma_pos; 3],
             }),
+            gps_velocity: data
+                .gps_velocity_mps
+                .map(|v| nav_inputs::GpsVelocitySample {
+                    t_us,
+                    velocity: v.map(f64::from),
+                    sigma: self.cfg.gps_sigma_vel,
+                }),
         };
         self.update_inputs(&inputs, t_us, in_prelaunch)
     }
 
     fn is_ready(&self) -> bool {
         self.is_aligned()
+            && (!self.cfg.gps_enabled
+                || self
+                    .last_gps_fused
+                    .is_some_and(|t| self.now_us.saturating_sub(t) <= self.cfg.gps_max_age_us))
     }
 
     fn get_state_vector(&self) -> Option<[f32; 16]> {
@@ -393,6 +679,33 @@ impl Navigator for MonopropNavigator {
     fn reset(&mut self) {
         *self = Self::new(self.cfg);
     }
+}
+
+// Antenna velocity h = v + R ((gyro - gyro_bias) x antenna_offset).
+// Use the same right-multiplicative attitude error and gated Joseph update as
+// the upstream position model; do not overwrite nominal velocity directly.
+fn update_gps_velocity(f: &mut Esekf, gyro: &V3, offset: &V3, measured: &V3, sigma: f64) -> bool {
+    let rotation = quat_to_rot(&f.x.q);
+    let rotational_velocity = (gyro - f.x.wb).cross(offset);
+    let predicted = f.x.v + rotation * rotational_velocity;
+    let mut h = Mat::<3, 15>::zeros();
+    h.fixed_view_mut::<3, 3>(0, 3).copy_from(&M3::identity());
+    h.fixed_view_mut::<3, 3>(0, 6)
+        .copy_from(&(-rotation * skew(&rotational_velocity)));
+    h.fixed_view_mut::<3, 3>(0, 12)
+        .copy_from(&(rotation * skew(offset)));
+    f.update(
+        &(measured - predicted),
+        &h,
+        &(M3::identity() * sigma * sigma),
+        GATE_3DOF,
+    )
+}
+
+fn update_zero_velocity(f: &mut Esekf, sigma: f64) -> bool {
+    let mut h = Mat::<3, 15>::zeros();
+    h.fixed_view_mut::<3, 3>(0, 3).copy_from(&M3::identity());
+    f.update(&(-f.x.v), &h, &(M3::identity() * sigma * sigma), GATE_3DOF)
 }
 
 #[cfg(test)]

@@ -61,7 +61,7 @@ impl<const N: usize> CommandParser<N> {
     /// `ControlCommand`, `TextCommand`, and `&str`), while also supporting
     /// COBS-delimited or newline-delimited ASCII commands (`ready`, `arm`,
     /// `disarm`, `launch`, `hover`, `land`, `abort`, `kill`, `mission standard`,
-    /// `mission hover`).
+    /// `mission hover`, `ekf reset`).
     pub fn ingest(&mut self, byte: u8) -> Option<LinkCommand> {
         if self.discard_until_sentinel {
             if byte == COBS_SENTINEL_BYTE {
@@ -205,14 +205,13 @@ fn recognize_text_command(data: &[u8]) -> Option<TextCommand> {
         b"land" | b"descent" => Some(TextCommand::Land),
         b"abort" => Some(TextCommand::Abort),
         b"kill" => Some(TextCommand::Kill),
+        b"ekf reset" => Some(TextCommand::ResetEkf),
         b"mission standard" | b"mission_standard" | b"standard" | b"mission full" => {
             Some(TextCommand::MissionStandard)
         }
-        b"mission hover"
-        | b"mission_hover"
-        | b"tethered"
-        | b"hover_only"
-        | b"mission tethered" => Some(TextCommand::MissionTetheredHover),
+        b"mission hover" | b"mission_hover" | b"tethered" | b"hover_only" | b"mission tethered" => {
+            Some(TextCommand::MissionTetheredHover)
+        }
         _ => None,
     }
 }

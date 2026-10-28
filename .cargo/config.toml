@@ -3,6 +3,7 @@ build-teensy = "build -p monoprop-teensy41-firmware --release --target thumbv7em
 build-imu-test = "build -p monoprop-teensy41-firmware --bin imu-smoke --target thumbv7em-none-eabihf"
 build-lidar-test = "build -p monoprop-teensy41-firmware --bin lidar-smoke --target thumbv7em-none-eabihf"
 build-mag-test = "build -p monoprop-teensy41-firmware --bin mag-smoke --target thumbv7em-none-eabihf"
+build-gps-test = "build -p monoprop-teensy41-firmware --bin gps-smoke --target thumbv7em-none-eabihf"
 build-esc-test = "build -p monoprop-teensy41-firmware --bin esc-smoke --target thumbv7em-none-eabihf"
 build-tvc-test = "build -p monoprop-teensy41-firmware --bin tvc-smoke --target thumbv7em-none-eabihf"
 check-common = "check -p monoprop-common"
@@ -15,6 +16,8 @@ rustflags = [
 [env]
 # 64 KiB DTCM stack for the 15x15 ES-EKF covariance update frames in `Estimation`.
 TEENSY4_STACK_SIZE = "64k"
+# Full-vehicle EKF diagnostics must fit alongside periodic USB output.
+IMXRT_LOG_BUFFER_SIZE = "4096"
 
 [term]
 verbose = true

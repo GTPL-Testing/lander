@@ -69,6 +69,7 @@ where
 pub struct MonopropSensors<SPI, I2C> {
     imu: Bmi323<SPI>,
     lidar: Vl53l1<I2C>,
+    lidar_enabled: bool,
     last_lidar_range_m: Option<f32>,
     recover_lidar_bus: Option<fn(&mut I2C)>,
 }
@@ -90,6 +91,7 @@ where
         Self {
             imu,
             lidar,
+            lidar_enabled: true,
             last_lidar_range_m: None,
             recover_lidar_bus: None,
         }
@@ -98,6 +100,13 @@ where
     /// Select board-specific controller recovery without tying generic drivers to Teensy registers.
     pub fn set_lidar_recovery(&mut self, recover: fn(&mut I2C)) {
         self.recover_lidar_bus = Some(recover);
+    }
+
+    /// Configure before init; disabled LiDAR performs no bus transactions or recovery.
+    /// The board also holds XSHUT low while disabled.
+    pub fn set_lidar_enabled(&mut self, enabled: bool) {
+        self.lidar_enabled = enabled;
+        self.last_lidar_range_m = None;
     }
 
     /// Last valid range for diagnostics only; it is never replayed into SensorData.
@@ -119,7 +128,7 @@ where
 {
     fn init(&mut self) {
         let _ = self.imu.init();
-        if matches!(self.lidar.init(), Err(Vl53l1Error::Transport)) {
+        if self.lidar_enabled && matches!(self.lidar.init(), Err(Vl53l1Error::Transport)) {
             self.recover_lidar();
             let _ = self.lidar.init();
         }
@@ -134,18 +143,22 @@ where
             .map(|sample| sample.imu);
 
         // A repeated cached range would be fused again as a new observation.
-        let lidar_range_m = match self.lidar.sample() {
-            Ok(sample) => {
-                if let Some(distance_m) = sample.distance_m {
-                    self.last_lidar_range_m = Some(distance_m);
+        let lidar_range_m = if !self.lidar_enabled {
+            None
+        } else {
+            match self.lidar.sample() {
+                Ok(sample) => {
+                    if let Some(distance_m) = sample.distance_m {
+                        self.last_lidar_range_m = Some(distance_m);
+                    }
+                    sample.distance_m
                 }
-                sample.distance_m
+                Err(Vl53l1Error::Transport) => {
+                    self.recover_lidar();
+                    None
+                }
+                Err(_) => None,
             }
-            Err(Vl53l1Error::Transport) => {
-                self.recover_lidar();
-                None
-            }
-            Err(_) => None,
         };
 
         SensorData {

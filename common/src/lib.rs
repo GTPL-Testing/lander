@@ -21,6 +21,8 @@ pub enum TextCommand {
     Kill,
     MissionStandard,
     MissionTetheredHover,
+    // Append variants to preserve existing Postcard command discriminants.
+    ResetEkf,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]

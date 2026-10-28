@@ -5,9 +5,10 @@
 # mag.enabled=false; otherwise east/north/up. Origin is the IMU at alignment.
 
 [vehicle]
-# TODO: measure actual prototype mass; also update the ground model.
-mass_kg = 0.7
-dry_mass_kg = 0.55
+# User-reported approximate flight mass; keep GroundControl/ground.toml in sync.
+# Electric propulsion consumes no propellant, so total and dry mass are equal.
+mass_kg = 1.05
+dry_mass_kg = 1.05
 
 [imu]
 # Matches the existing BMI323 smoke-test register setup. Build rejects a mismatch.
@@ -17,10 +18,14 @@ stale_timeout_us = 50000               # active-flight MissingImu timeout
 accel_noise_density = 1.765197e-3      # m/s^2/sqrt(Hz)
 # BMI323 datasheet, typical, high-performance mode: 0.007 deg/s/sqrt(Hz) = 0.007 * pi/180.
 gyro_noise_density = 1.2217305e-4      # rad/s/sqrt(Hz)
-# TODO: from an Allan variance test; the BMI323 datasheet gives none. VN-200 value, probably too small.
-accel_bias_random_walk = 3.92266e-5    # m/s^2/sqrt(s)
-# TODO: from an Allan variance test; the BMI323 datasheet gives none. VN-200 value, probably too small.
-gyro_bias_random_walk = 4.8481368e-6   # rad/s/sqrt(s)
+# Trial bias-wander allowances, NOT measured Allan calibration. Over 60 s these
+# permit about 0.023 m/s^2 accel and 0.00077 rad/s gyro bias standard deviation.
+accel_bias_random_walk = 0.003        # m/s^2/sqrt(s); validate with long stationary logs
+gyro_bias_random_walk = 0.0001        # rad/s/sqrt(s); validate with long stationary logs
+# Raise per-sample white-noise sigmas to measured stationary scatter once per boot.
+# Never lower the datasheet floors; this is not a scale/offset or vibration calibration.
+learn_noise = true
+noise_window_samples = 1000          # about 10 s of continuous fresh stationary samples
 # A longer gap clears alignment / resynchronizes prediction.
 max_gap_us = 50000                     # us
 
@@ -41,12 +46,15 @@ diff_window = 1000                     # pairs in the running mean of the A-B di
 diff_min_pairs = 100                   # pairs before a single IMU is corrected by the difference
 
 [mag]
-# Current board driver supplies one BMI323 and no magnetometer. No synthetic field.
+# Disabled by default until the magnetometer is calibrated and its body-frame mounting is verified.
+# This disables magnetic startup alignment and EKF updates; heading starts at align.launch_yaw_rad.
 enabled = false
 # TODO: measure on the real magnetometer with the motor running; the main driver of the yaw error.
 sigma = 0.02                           # per axis, of the unit field direction (unitless)
 
 [lidar]
+# Disables hardware ranging, EKF range updates, and the pad-range alignment requirement.
+enabled = false
 # TODO: from the ST VL53L1X datasheet or bench data (depends on distance mode, ambient light, target);
 # conservative placeholder.
 sigma = 0.05                           # m
@@ -62,7 +70,19 @@ offset = [0.0, 0.0, 0.0]               # m, sensor position in the body frame
 beam = [0.0, 0.0, -1.0]                # unit vector, body frame
 
 [gps]
-sigma_pos = 0.5                       # m, used until fixes carry their own sigma
+# Holybro M10 on GPS TX -> Teensy p28, GPS RX <- p29 (LPUART7).
+enabled = true
+sigma_pos = 0.5                       # m, floor for receiver position accuracy
+sigma_vel = 0.1                       # m/s, floor for receiver speed accuracy
+max_age_us = 1500000                  # receipt-age limit, including launch readiness
+origin_window_us = 15000000          # stable window before fixing the local GPS reference
+origin_min_fixes = 15                # distinct receiver epochs (not repeated polls)
+origin_max_horizontal_span = 1.0     # m, full horizontal displacement span during window
+origin_max_vertical_span = 1.5       # m, full altitude span during window
+# User-selected initial body +X true heading, clockwise from north. With mag off
+# and align.launch_yaw_rad=0 this makes navigation +X north, +Y west, +Z up.
+# This is an initial orientation assumption, not a heading measurement or yaw hold.
+launch_heading_deg = 0.0
 # TODO: measured antenna position.
 antenna_offset = [0.0, 0.0, 0.0]       # m, body frame
 
@@ -72,7 +92,18 @@ antenna_offset = [0.0, 0.0, 0.0]       # m, body frame
 imu_height_above_pad = 0.0             # m
 # TODO: tune. Valid lidar readings in the alignment window needed to measure the ground (at most about 50
 # fit in 1 s at 50 Hz).
-ground_samples = 5                     # fresh valid readings required before launch
+ground_samples = 5                     # fresh valid readings required when lidar.enabled=true
+# Known-supported prelaunch only. Auto mode excludes motor jogging; active flight
+# disables these constraints. IMU alone cannot distinguish rest from constant speed.
+zupt_enabled = true
+still_window_samples = 200           # about 2 s before the first zero-velocity update
+zupt_period_us = 200000              # at most 5 Hz; staggered away from GPS update ticks
+zupt_sigma_vel = 0.05                # m/s, uncertainty of the stationary velocity constraint
+gyro_max = 0.035                     # rad/s, after current gyro bias subtraction
+accel_delta_max = 0.6                # m/s^2, maximum change from the held-window reference
+accel_std_max = 0.20                 # m/s^2 per axis
+gyro_std_max = 0.01                  # rad/s per axis
+gps_speed_max = 0.25                # m/s; recent GPS motion vetoes stationary updates/origin
 
 [align]
 # Two seconds of real stationary samples at 100 Hz; gaps/motion restart the window.
