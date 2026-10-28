@@ -1,21 +1,20 @@
 //! Sensor-suite adapters that assemble the existing control-loop SensorData.
 //!
-//! Drivers own their buses; scheduling and sample retention stay in this layer.
+//! Drivers own their buses; this layer timestamps only fresh observations.
 
 use embedded_hal::blocking::i2c::{Write as I2cWrite, WriteRead};
 use embedded_hal::blocking::spi::{Transfer, Write as SpiWrite};
 use monoprop_common::{ImuData, SensorData};
 
-use super::{Bmi323, Bmi323Config, Bmi323Sample, Vl53l1, Vl53l1Config};
+use super::{Bmi323, Bmi323Config, Bmi323Sample, Vl53l1, Vl53l1Config, Vl53l1Error};
 
 pub trait SensorSuite {
     fn init(&mut self) {}
-    fn read(&mut self, now_s: f32) -> SensorData;
+    fn read(&mut self, now_us: u64) -> SensorData;
 }
 
 pub struct Bmi323Sensors<SPI> {
     imu: Bmi323<SPI>,
-    last_imu: Option<ImuData>,
     last_sample: Option<Bmi323Sample>,
 }
 
@@ -31,7 +30,6 @@ where
     pub fn from_driver(imu: Bmi323<SPI>) -> Self {
         Self {
             imu,
-            last_imu: None,
             last_sample: None,
         }
     }
@@ -46,29 +44,22 @@ where
     SPI: Transfer<u8, Error = E> + SpiWrite<u8, Error = E>,
 {
     fn init(&mut self) {
-        if let Ok(sample) = self.imu.sample() {
-            self.last_imu = Some(sample.imu);
-            self.last_sample = Some(sample);
-        }
+        let _ = self.imu.init();
     }
 
-    fn read(&mut self, now_s: f32) -> SensorData {
-        let imu_data = match self.imu.sample() {
-            Ok(sample) => {
-                self.last_imu = Some(sample.imu);
-                self.last_sample = Some(sample);
-                Some(sample.imu)
-            }
-            Err(_) => self.last_imu,
-        };
+    fn read(&mut self, now_us: u64) -> SensorData {
+        self.last_sample = self.imu.sample().ok();
+        let imu_data = self
+            .last_sample
+            .filter(|sample| sample.ready)
+            .map(|sample| sample.imu);
 
         SensorData {
-            timestamp_s: now_s,
+            timestamp_us: now_us,
             imu_data,
             gps_data: None,
             gps_velocity_mps: None,
             lidar_range_m: None,
-            uwb_data: None,
             chamber_pressure_pa: None,
             tank_pressure_pa: None,
         }
@@ -78,7 +69,9 @@ where
 pub struct MonopropSensors<SPI, I2C> {
     imu: Bmi323<SPI>,
     lidar: Vl53l1<I2C>,
-    last_imu: Option<ImuData>,
+    lidar_enabled: bool,
+    last_lidar_range_m: Option<f32>,
+    recover_lidar_bus: Option<fn(&mut I2C)>,
 }
 
 impl<SPI, I2C, ESpi, EI2c> MonopropSensors<SPI, I2C>
@@ -98,7 +91,32 @@ where
         Self {
             imu,
             lidar,
-            last_imu: None,
+            lidar_enabled: true,
+            last_lidar_range_m: None,
+            recover_lidar_bus: None,
+        }
+    }
+
+    /// Select board-specific controller recovery without tying generic drivers to Teensy registers.
+    pub fn set_lidar_recovery(&mut self, recover: fn(&mut I2C)) {
+        self.recover_lidar_bus = Some(recover);
+    }
+
+    /// Configure before init; disabled LiDAR performs no bus transactions or recovery.
+    /// The board also holds XSHUT low while disabled.
+    pub fn set_lidar_enabled(&mut self, enabled: bool) {
+        self.lidar_enabled = enabled;
+        self.last_lidar_range_m = None;
+    }
+
+    /// Last valid range for diagnostics only; it is never replayed into SensorData.
+    pub fn last_lidar_range_m(&self) -> Option<f32> {
+        self.last_lidar_range_m
+    }
+
+    fn recover_lidar(&mut self) {
+        if let Some(recover) = self.recover_lidar_bus {
+            recover(self.lidar.bus_mut());
         }
     }
 }
@@ -109,35 +127,46 @@ where
     I2C: I2cWrite<Error = EI2c> + WriteRead<Error = EI2c>,
 {
     fn init(&mut self) {
-        if let Ok(sample) = self.imu.sample() {
-            self.last_imu = Some(sample.imu);
+        let _ = self.imu.init();
+        if self.lidar_enabled && matches!(self.lidar.init(), Err(Vl53l1Error::Transport)) {
+            self.recover_lidar();
+            let _ = self.lidar.init();
         }
-        let _ = self.lidar.init();
     }
 
-    fn read(&mut self, now_s: f32) -> SensorData {
-        let imu_data = match self.imu.sample() {
-            Ok(sample) => {
-                self.last_imu = Some(sample.imu);
-                Some(sample.imu)
-            }
-            Err(_) => self.last_imu,
-        };
-
-        // A repeated cached range would be fused again as a new observation.
-        let lidar_range_m = self
-            .lidar
+    fn read(&mut self, now_us: u64) -> SensorData {
+        let imu_data = self
+            .imu
             .sample()
             .ok()
-            .and_then(|sample| sample.distance_m);
+            .filter(|sample| sample.ready)
+            .map(|sample| sample.imu);
+
+        // A repeated cached range would be fused again as a new observation.
+        let lidar_range_m = if !self.lidar_enabled {
+            None
+        } else {
+            match self.lidar.sample() {
+                Ok(sample) => {
+                    if let Some(distance_m) = sample.distance_m {
+                        self.last_lidar_range_m = Some(distance_m);
+                    }
+                    sample.distance_m
+                }
+                Err(Vl53l1Error::Transport) => {
+                    self.recover_lidar();
+                    None
+                }
+                Err(_) => None,
+            }
+        };
 
         SensorData {
-            timestamp_s: now_s,
+            timestamp_us: now_us,
             imu_data,
             gps_data: None,
             gps_velocity_mps: None,
             lidar_range_m,
-            uwb_data: None,
             chamber_pressure_pa: None,
             tank_pressure_pa: None,
         }
@@ -150,12 +179,12 @@ pub struct NullSensors {
 }
 
 impl SensorSuite for NullSensors {
-    fn read(&mut self, now_s: f32) -> SensorData {
+    fn read(&mut self, now_us: u64) -> SensorData {
         self.ticks = self.ticks.wrapping_add(1);
         let gps_due = self.ticks.is_multiple_of(20);
 
         SensorData {
-            timestamp_s: now_s,
+            timestamp_us: now_us,
             imu_data: Some(ImuData {
                 accel_mps2: [0.0, 0.0, 9.80665],
                 gyro_rps: [0.0, 0.0, 0.0],
@@ -164,9 +193,12 @@ impl SensorSuite for NullSensors {
             gps_data: gps_due.then_some([0.0, 0.0, 0.0]),
             gps_velocity_mps: gps_due.then_some([0.0, 0.0, 0.0]),
             lidar_range_m: Some(0.0),
-            uwb_data: None,
             chamber_pressure_pa: None,
             tank_pressure_pa: None,
         }
     }
 }
+
+#[cfg(test)]
+#[path = "suite_tests.rs"]
+mod tests;

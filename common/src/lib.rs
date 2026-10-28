@@ -3,8 +3,27 @@
 use serde::{Deserialize, Serialize};
 
 pub use monoprop_flight_core::state::{
-    ActuatorCommand, ControlLoopState, FlightPhase, ImuData, SensorData, VehicleState,
+    ActuatorCommand, ControlLoopState, ControlMode, DEFAULT_MPC_STEP_DT_S, FlightError,
+    FlightLimits, FlightPhase, ImuData, JOG_TIMEOUT_S, JogSetpoint, MAX_TVC_GIMBAL_DEG,
+    MAX_TVC_GIMBAL_RAD, MPC_HORIZON_STEPS, MissionMode, MpcCommandSequence, SensorData,
+    TerminationReason, VehicleState,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextCommand {
+    Ready,
+    Arm,
+    Disarm,
+    Launch,
+    Hover,
+    Land,
+    Abort,
+    Kill,
+    MissionStandard,
+    MissionTetheredHover,
+    // Append variants to preserve existing Postcard command discriminants.
+    ResetEkf,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 pub struct TelemetryFrame {
@@ -33,6 +52,22 @@ impl Default for ControlCommand {
     }
 }
 
+impl ControlCommand {
+    pub fn is_valid(&self) -> bool {
+        self.actuator_command.thrust_norm.is_finite()
+            && self
+                .actuator_command
+                .gimbal_rad
+                .iter()
+                .all(|v| v.is_finite())
+            && self
+                .actuator_command
+                .body_rate_cmd_rps
+                .iter()
+                .all(|v| v.is_finite())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 pub struct LegacyDroneTelemetry {
     pub timestamp_us: u64,
@@ -45,23 +80,29 @@ pub struct LegacyDroneTelemetry {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct LegacyGroundCommand {
     pub seq_id: u32,
-    pub thrust_seq: [f32; 10],
-    pub gimbal_theta_seq: [f32; 10],
-    pub gimbal_phi_seq: [f32; 10],
+    pub thrust_seq: [f32; MPC_HORIZON_STEPS],
+    pub gimbal_theta_seq: [f32; MPC_HORIZON_STEPS],
+    pub gimbal_phi_seq: [f32; MPC_HORIZON_STEPS],
 }
 
 impl Default for LegacyGroundCommand {
     fn default() -> Self {
         Self {
             seq_id: 0,
-            thrust_seq: [0.0; 10],
-            gimbal_theta_seq: [0.0; 10],
-            gimbal_phi_seq: [0.0; 10],
+            thrust_seq: [0.0; MPC_HORIZON_STEPS],
+            gimbal_theta_seq: [0.0; MPC_HORIZON_STEPS],
+            gimbal_phi_seq: [0.0; MPC_HORIZON_STEPS],
         }
     }
 }
 
 impl LegacyGroundCommand {
+    pub fn is_valid(&self) -> bool {
+        self.thrust_seq.iter().all(|v| v.is_finite())
+            && self.gimbal_theta_seq.iter().all(|v| v.is_finite())
+            && self.gimbal_phi_seq.iter().all(|v| v.is_finite())
+    }
+
     pub fn first_actuator_command(&self) -> ActuatorCommand {
         ActuatorCommand {
             thrust_norm: self.thrust_seq[0],
@@ -69,12 +110,31 @@ impl LegacyGroundCommand {
             body_rate_cmd_rps: [0.0; 3],
         }
     }
+
+    pub fn to_mpc_sequence(&self, received_at_s: f32, step_dt_s: f32) -> MpcCommandSequence {
+        MpcCommandSequence {
+            seq_id: self.seq_id,
+            received_at_s,
+            step_dt_s: if step_dt_s.is_finite() && step_dt_s > 0.0 {
+                step_dt_s
+            } else {
+                DEFAULT_MPC_STEP_DT_S
+            },
+            thrust_seq: self.thrust_seq,
+            gimbal_theta_seq: self.gimbal_theta_seq,
+            gimbal_phi_seq: self.gimbal_phi_seq,
+        }
+    }
+
+    pub fn to_default_mpc_sequence(&self, received_at_s: f32) -> MpcCommandSequence {
+        self.to_mpc_sequence(received_at_s, DEFAULT_MPC_STEP_DT_S)
+    }
 }
 
 impl TelemetryFrame {
     pub fn as_legacy(&self) -> LegacyDroneTelemetry {
         LegacyDroneTelemetry {
-            timestamp_us: (self.sensor_data.timestamp_s * 1.0e6) as u64,
+            timestamp_us: self.sensor_data.timestamp_us,
             orientation: [
                 self.vehicle_state.attitude_quat[1],
                 self.vehicle_state.attitude_quat[2],
@@ -85,5 +145,41 @@ impl TelemetryFrame {
             velocity: self.vehicle_state.velocity_mps,
             angular_vel: self.vehicle_state.angular_velocity_rps,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_ground_command_to_mpc_sequence() {
+        let mut cmd = LegacyGroundCommand {
+            seq_id: 7,
+            thrust_seq: [0.5; MPC_HORIZON_STEPS],
+            gimbal_theta_seq: [0.05; MPC_HORIZON_STEPS],
+            gimbal_phi_seq: [-0.05; MPC_HORIZON_STEPS],
+        };
+        cmd.thrust_seq[4] = 0.75;
+        assert!(cmd.is_valid());
+
+        let seq = cmd.to_default_mpc_sequence(2.0);
+        let (idx, act) = seq.command_at(2.42);
+        assert_eq!(idx, 4);
+        assert!((act.thrust_norm - 0.75).abs() < 1.0e-6);
+        assert!((act.gimbal_rad[0] - 0.05).abs() < 1.0e-6);
+        assert!((act.gimbal_rad[1] + 0.05).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn telemetry_frame_as_legacy_quaternion_order() {
+        let mut frame = TelemetryFrame::default();
+        frame.sensor_data.timestamp_us = 1_500_000;
+        // VehicleState stores [w, x, y, z]; LegacyDroneTelemetry expects [qx, qy, qz, qw]
+        frame.vehicle_state.attitude_quat = [1.0, 0.1, 0.2, 0.3];
+
+        let legacy = frame.as_legacy();
+        assert_eq!(legacy.timestamp_us, 1_500_000);
+        assert_eq!(legacy.orientation, [0.1, 0.2, 0.3, 1.0]);
     }
 }

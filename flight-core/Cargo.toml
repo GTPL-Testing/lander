@@ -1,15 +1,13 @@
 [package]
 name = "monoprop-flight-core"
 edition.workspace = true
-license.workspace = true
+license = "MIT AND MPL-2.0"
 version.workspace = true
-
-[features]
-default = ["std", "external-navigation"]
-std = []
-external-navigation = ["std", "dep:ndarray", "dep:rust-ekf"]
 
 [dependencies]
 serde.workspace = true
-ndarray = { version = "0.15", optional = true }
-rust-ekf = { git = "https://github.com/Propulsive-Landers-GT/navigation", branch = "main", optional = true }
+# Matches the upstream revision used for our navigator/configuration adaptation.
+Estimation.workspace = true
+
+[build-dependencies]
+toml = "0.8"

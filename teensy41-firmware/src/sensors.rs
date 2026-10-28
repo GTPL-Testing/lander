@@ -7,6 +7,8 @@
 pub mod ak09918;
 pub mod bmi323;
 pub mod board;
+pub mod m10;
+pub mod gps;
 mod suite;
 pub mod vl53l1;
 
@@ -24,7 +26,8 @@ pub use board::{
     Ak09918I2cDiagnostics, I2cBusClearOutcome, I2cBusClearReport, MONOPROP_IMU_SPI_BAUD_HZ,
     MonopropImuSpi, MonopropLidarI2c, MonopropMagnetometerI2c, clear_ak09918_i2c_bus,
     diagnose_ak09918_i2c, monoprop_ak09918_i2c, monoprop_bmi323_spi, monoprop_vl53l1_i2c,
-    monoprop_vl53l1_i2c_with_speed, recover_ak09918_i2c, recover_vl53l1_i2c,
+    monoprop_vl53l1_i2c_with_speed, power_cycle_lidar_xshut, recover_ak09918_i2c,
+    recover_vl53l1_i2c,
 };
 pub use suite::{Bmi323Sensors, MonopropSensors, NullSensors, SensorSuite};
 pub use vl53l1::VL53L1_I2C_ADDRESS as MONOPROP_LIDAR_I2C_ADDRESS;

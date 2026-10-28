@@ -268,7 +268,7 @@ fn control_loop_packet_contains_each_range_only_when_fresh() {
     steps.push(Step::ReadError(0x010F));
     let imu = Bmi323::new(DisconnectedImu, Bmi323Config::default());
     let mut suite = MonopropSensors::from_drivers(imu, ranging(steps));
-    assert_eq!(suite.read(0.0).lidar_range_m, Some(2.0));
-    assert_eq!(suite.read(0.01).lidar_range_m, None);
-    assert_eq!(suite.read(0.02).lidar_range_m, None);
+    assert_eq!(suite.read(0).lidar_range_m, Some(2.0));
+    assert_eq!(suite.read(10_000).lidar_range_m, None);
+    assert_eq!(suite.read(20_000).lidar_range_m, None);
 }

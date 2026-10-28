@@ -14,6 +14,13 @@ version = "0.1.0"
 [profile.dev]
 panic = "abort"
 
+# Reduce ES-EKF debug code size. Flight firmware uses release optimization to fit ITCM.
+[profile.dev.package.Estimation]
+opt-level = "z"
+
+[profile.dev.package.nalgebra]
+opt-level = "z"
+
 [profile.release]
 panic = "abort"
 lto = true
@@ -25,3 +32,5 @@ postcard = { version = "1.1", default-features = false }
 cortex-m-rt = "0.7"
 panic-halt = "1.0"
 teensy4-bsp = { version = "0.5", features = ["rt"] }
+# Navigator/configuration adapted from Monoprop/Drone at this same revision.
+Estimation = { git = "https://github.com/Propulsive-Landers-GT/monoprop-flight-software.git", rev = "7a956b612d71d02ea7ea9811ab0a9aafbddfb239" }

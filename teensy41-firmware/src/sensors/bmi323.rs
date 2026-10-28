@@ -1,5 +1,6 @@
 //! BMI323 SPI driver. Configuration and samples are independent of Teensy wiring.
 
+use super::board::delay_approx_us;
 use embedded_hal::blocking::spi::{Transfer, Write};
 use monoprop_common::ImuData;
 
@@ -13,21 +14,30 @@ pub const BMI323_GYRO_CONF_REG: u8 = 0x21;
 pub const BMI323_CHIP_ID: u8 = 0x43;
 pub const BMI323_SPI_READ_BIT: u8 = 0x80;
 
-const BMI323_MODE_CONTINUOUS: u16 = 0x4;
+const BMI323_MODE_HIGH_PERF: u16 = 0x7;
+const BMI323_BW_ODR_QUARTER: u16 = 1 << 7;
+const BMI323_ACCEL_RANGE_8G_BITS: u16 = 0x2 << 4;
+const BMI323_GYRO_RANGE_2000DPS_BITS: u16 = 0x4 << 4;
 const BMI323_ODR_100_HZ: u16 = 0x8;
 const BMI323_CONF_MODE_SHIFT: u16 = 12;
-const BMI323_ACCEL_CONF_DEFAULT: u16 =
-    (BMI323_MODE_CONTINUOUS << BMI323_CONF_MODE_SHIFT) | BMI323_ODR_100_HZ;
-const BMI323_GYRO_CONF_DEFAULT: u16 =
-    (BMI323_MODE_CONTINUOUS << BMI323_CONF_MODE_SHIFT) | BMI323_ODR_100_HZ;
+const BMI323_ACCEL_CONF_DEFAULT: u16 = (BMI323_MODE_HIGH_PERF << BMI323_CONF_MODE_SHIFT)
+    | BMI323_BW_ODR_QUARTER
+    | BMI323_ACCEL_RANGE_8G_BITS
+    | BMI323_ODR_100_HZ;
+const BMI323_GYRO_CONF_DEFAULT: u16 = (BMI323_MODE_HIGH_PERF << BMI323_CONF_MODE_SHIFT)
+    | BMI323_BW_ODR_QUARTER
+    | BMI323_GYRO_RANGE_2000DPS_BITS
+    | BMI323_ODR_100_HZ;
 
 const STD_GRAVITY_MPS2: f32 = 9.80665;
-const BMI323_ACCEL_RANGE_G: f32 = 2.0;
-const BMI323_GYRO_RANGE_DPS: f32 = 125.0;
+const BMI323_ACCEL_RANGE_G: f32 = 8.0;
+const BMI323_GYRO_RANGE_DPS: f32 = 2000.0;
 const ACCEL_LSB_TO_MPS2: f32 = (BMI323_ACCEL_RANGE_G * STD_GRAVITY_MPS2) / 32768.0;
 const GYRO_LSB_TO_RPS: f32 = (BMI323_GYRO_RANGE_DPS * core::f32::consts::PI / 180.0) / 32768.0;
 const TEMP_LSB_TO_C: f32 = 1.0 / 512.0;
 const TEMP_OFFSET_C: f32 = 23.0;
+const BMI323_INVALID_DATA_WORD: i16 = i16::MIN;
+const BMI323_IMU_READY_MASK: u16 = (1 << 7) | (1 << 6);
 
 /// Device register settings. The current sample scaling assumes the default ranges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +92,9 @@ where
     }
 
     pub fn init(&mut self) -> Result<u16, Bmi323Error> {
+        // Allow the dummy read to switch the device from I2C/I3C to SPI.
         let _ = self.read_word(BMI323_CHIP_ID_REG);
+        delay_approx_us(250);
         let chip_id_word = self
             .read_word(BMI323_CHIP_ID_REG)
             .map_err(|_| Bmi323Error::Transport)?;
@@ -93,8 +105,10 @@ where
 
         self.write_word(BMI323_ACC_CONF_REG, self.config.accel_conf)
             .map_err(|_| Bmi323Error::Transport)?;
+        delay_approx_us(500);
         self.write_word(BMI323_GYRO_CONF_REG, self.config.gyro_conf)
             .map_err(|_| Bmi323Error::Transport)?;
+        delay_approx_us(500);
         self.initialized = true;
         Ok(chip_id_word)
     }
@@ -107,9 +121,23 @@ where
         let chip_id_word = self
             .read_word(BMI323_CHIP_ID_REG)
             .map_err(|_| Bmi323Error::Transport)?;
+        if (chip_id_word & 0x00FF) != BMI323_CHIP_ID as u16 {
+            return Err(Bmi323Error::UnexpectedChipId(chip_id_word));
+        }
         let status = self
             .read_word(BMI323_STATUS_REG)
             .map_err(|_| Bmi323Error::Transport)?;
+        if status & BMI323_IMU_READY_MASK != BMI323_IMU_READY_MASK {
+            // Axis reads clear readiness: wait for both halves of a fresh IMU sample.
+            return Ok(Bmi323Sample {
+                status,
+                chip_id_word,
+                raw_accel: [BMI323_INVALID_DATA_WORD; 3],
+                raw_gyro: [BMI323_INVALID_DATA_WORD; 3],
+                ready: false,
+                ..Bmi323Sample::default()
+            });
+        }
         let raw_accel = [
             self.read_word(BMI323_ACCEL_X_REG)
                 .map_err(|_| Bmi323Error::Transport)? as i16,
@@ -141,7 +169,10 @@ where
             raw_temp,
             status,
             chip_id_word,
-            ready: status & 0x0003 != 0,
+            ready: raw_accel
+                .iter()
+                .chain(raw_gyro.iter())
+                .all(|&w| w != BMI323_INVALID_DATA_WORD),
             temperature_c: raw_temp as f32 * TEMP_LSB_TO_C + TEMP_OFFSET_C,
         })
     }

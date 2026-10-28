@@ -6,29 +6,34 @@ Prototype embedded Rust workspace for the Monoprop flight computer.
 
 - `common/`: shared transport packet types used by onboard firmware and future ground tooling.
 - `flight-core/`: embedded control-loop core with `Lander`-style state, scheduler, navigator, and controller contracts.
-- `teensy41-firmware/`: first-pass Teensy 4.1 runtime scaffold with a fixed-rate loop, UART link, telemetry serialization, and estimator/control-loop boundaries.
+- `teensy41-firmware/`: Teensy 4.1 runtime with BMI323/VL53L1 readout, dual ESC/TVC outputs, UART telemetry/commands, and flight-state interlocks.
 
 ## Current goal
 
-This workspace is the minimum firmware layer needed to start running Rust on the Monoprop prototype:
+This workspace runs the integrated Monoprop prototype loop:
 
-1. boot a `no_std` Teensy 4.1 binary,
-2. establish the board timing loop,
-3. define the shared Rust data model the control loop will consume,
-4. provide a clean seam for future IMU, GPS, actuator, and ESP32 transport drivers.
+1. acquire fresh IMU/LiDAR samples on a monotonic microsecond clock,
+2. align and run the onboard ES-EKF,
+3. exchange navigation and MPC commands through the ESP32 bridge,
+4. gate and apply actuator outputs through the flight state machine.
 
 ## Build notes
 
-This repo currently targets the Teensy 4.1 first.
+This repo targets the Teensy 4.1. `cargo build-teensy` uses release optimization;
+the full debug flight binary exceeds the board's instruction-memory budget.
 
 ```bash
 cd monoprop-prototype-software
 cargo check-common
+cargo test -p monoprop-flight-core -p monoprop-common
+cargo test -p monoprop-teensy41-firmware --lib
 cargo build-teensy
 cargo build-imu-test
 cargo build-lidar-test
 cargo build-mag-test
+cargo build-gps-test
 cargo build-esc-test
+cargo build-tvc-test
 ```
 
 If the embedded target is not installed yet:
@@ -51,8 +56,8 @@ Flashing is intentionally left outside Cargo because teams usually differ on loa
 - `p17` = INT2 (reserved for later)
 - `p24` = lidar I2C SCL
 - `p25` = lidar I2C SDA
-- `p14` = ESP32 UART TX
-- `p15` = ESP32 UART RX
+- `p20` = UART TX through FlexIO3 -> ESP32 header RX, GPIO16 (full flight binary)
+- `p22` = UART RX through FlexIO3 <- ESP32 header TX, GPIO17 (full flight binary)
 
 The current test now streams IMU samples over the Teensy's USB serial connection so you can read them directly in a terminal on your computer. The interrupt pins are left unused for this first smoke test.
 
@@ -96,6 +101,187 @@ Invalid samples retain raw values for diagnostics but are excluded from
 `SensorData.lidar_range_m`; cached ranges are not re-emitted as fresh observations.
 See [ST's range-status mapping](https://github.com/stm32duino/VL53L1X/blob/main/src/vl53l1x_class.cpp)
 and [ST's data-ready/read/clear sequence](https://www.st.com/resource/en/user_manual/um2510-a-guide-to-using-the-vl53l1x-ultra-lite-driver-stmicroelectronics.pdf).
+
+### Holybro M10 GPS bring-up
+
+`cargo build-gps-test` builds `gps-smoke`, a standalone USB-serial test. It
+initializes only GPS UART, USB logging, the timer, and the status LED. It does not
+start the flight runtime or initialize the ESC/TVC outputs. The full vehicle
+firmware enables GPS fusion with `gps.enabled=true`.
+
+| GPS signal (named from the receiver's perspective) | Connection |
+| --- | --- |
+| TX, data out | Teensy p28, LPUART7 RX |
+| RX, data in | Teensy p29, LPUART7 TX |
+| GND | Common ground with Teensy |
+| VCC | Regulated 5 V supply (module specification: 4.7–5.2 V) |
+| SDA / SCL | Not used by this GPS test; these belong to the onboard compass |
+
+These connections match the working smoke test: **GPS TX -> Teensy 28; GPS RX <-
+Teensy 29**. Both binaries use hardware LPUART7 at 115200 baud, 8N1. Reception is
+interrupt driven, including the last byte of each packet; hardware overruns reset
+the partial parser frame. Pins 9/10 and FlexIO are no longer used for GPS.
+
+The **Holybro M10** defaults to **115200 baud, 8N1**; a receiver previously
+configured by another flight controller may differ. Both the standard M10 and
+Micro M10 use this baud rate. See the [standard M10 specifications](https://holybro.com/collections/gps/products/m10-gps)
+and [Micro M10 specifications](https://docs.holybro.com/gps-and-rtk-system/m8n-m9n-m10-gps/micro-m10-m9n-gps/overview).
+Use the connector signal names to cross TX/RX correctly. The 5 V connection is
+module power, not permission to apply 5 V to Teensy UART pins.
+
+The test polls UBX-NAV-PVT about once a second without changing or saving any
+receiver settings. UART reception runs in an interrupt, independently of USB
+formatting. The driver validates UBX and NMEA checksums, rejects malformed or
+oversized frames, and abandons partial frames after a 250 ms interbyte gap. The
+layout follows the [u-blox M10 SPG 5.10 protocol description, sections 3.5.2 and 3.15.11](https://content.u-blox.com/sites/default/files/u-blox-M10-SPG-5.10_InterfaceDescription_UBX-21035062.pdf).
+M10 uses the same NAV-PVT message ID, 92-byte payload, and decoded field offsets
+as the earlier M9N test, so correcting the model does not change the wire format.
+
+The USB log includes:
+
+- Byte/packet counts, checksum/framing/UART errors, and age of the last UART byte.
+- Receive interrupt count, bytes queued for transmission, receive-active and
+  transmit-empty indications, and the raw LPUART status.
+- Receiver fix type, fix-valid flag, satellites **used**, pDOP, and solution age.
+- Valid latitude/longitude in WGS84 degrees, horizontal accuracy in meters.
+- For a valid 3D solution: ellipsoid and mean-sea-level altitudes, vertical accuracy,
+  north/east/**down** velocity, ground speed, and speed accuracy in SI units.
+- Receiver UTC when its date/time are valid and fully resolved, plus a raw
+  checksum-validated NMEA sentence (preferably GGA) for serial-link diagnostics.
+
+A received packet is not proof of a position fix. Type `0` means no fix, `2`
+means 2D, and `3` means 3D; `fix_ok` must also be true and LLH valid. Repeated
+NAV-PVT packets with the same receiver time-of-week do not refresh solution age.
+After 2.5 seconds without a new epoch, the log marks the solution stale and stops
+printing its coordinates as current readings. The standalone test does not run
+the EKF; the full vehicle converts these measurements before fusion (below).
+
+Build a HEX for the existing Teensy Loader app:
+
+```powershell
+cargo build-gps-test
+rust-objcopy -O ihex target/thumbv7em-none-eabihf/debug/gps-smoke target/gps-smoke.hex
+```
+
+Open `target/gps-smoke.hex` in Teensy Loader, enable Automatic mode, and press the
+Teensy's Program button once. Open its USB serial port at 115200 in a terminal
+with DTR enabled; USB serial line speed does not set the separate GPS UART baud.
+Logs repeat every second, so opening the terminal after startup is fine.
+
+Check the module's 5 V supply and common ground as well as GPS TX to p28. Bytes with
+checksum or UART errors suggest baud/wiring problems; the baud constant lives in
+`teensy41-firmware/src/sensors/m10.rs`. If NMEA is valid but no NAV-PVT arrives,
+check p29 to GPS RX and that the receiver accepts UBX requests. If packets are
+valid but there is no fix, give the antenna an unobstructed sky view and allow
+acquisition time. The compass is independent of GNSS and is not required here.
+
+### Full vehicle EKF bench logging
+
+Build the complete vehicle, including actuators, ESP32 transport, IMU,
+GPS and EKF. LiDAR is currently disabled through `lidar.enabled=false` in
+`flight-core/config/monoprop.toml` (the dedicated LiDAR smoke test still works):
+
+```powershell
+cargo build-teensy --offline
+rust-objcopy -O ihex target/thumbv7em-none-eabihf/release/monoprop-teensy41-firmware target/monoprop-flight.hex
+rust-objcopy -O binary target/thumbv7em-none-eabihf/release/monoprop-teensy41-firmware target/monoprop-flight.bin
+```
+
+Flash `target/monoprop-flight.hex` with Teensy Loader. Open USB serial with DTR
+enabled; logs repeat once per second even if the terminal opens after startup.
+Leave the vehicle stationary in Standby for the bench check. Logging starts
+automatically; no arm/launch command is needed. Existing motor gating applies.
+
+- `EKF aligning: stationary IMU samples=.../200`: collecting the stationary IMU window.
+  LiDAR is disabled, so no pad ranges are required.
+- After alignment, the state line contains `EKF position_m=[x,y,z]`,
+  `velocity_mps=[vx,vy,vz]`, and `tilt_deg(roll,pitch)=[roll,pitch]`.
+  Position is relative to the alignment origin; velocity should remain near zero
+  while still. Watch drift over time rather than expecting exact zero from noisy
+  measurements. The filter is not clamped to stationary.
+- Tilt is the EKF's roll/pitch in degrees; a level upright vehicle should be near
+  `[0,0]`. With the configured launch heading, position/velocity axes are north,
+  west, up. Output is available before a GPS fix; it does not imply launch readiness.
+
+Drift diagnostics accompany the state once per second (build banner: `drift diagnostics v3 (pad ZUPT + averaged GPS origin)`):
+
+- `NAV`: uptime, phase, alignment, navigation readiness, GPS origin, IMU age/gaps,
+  maximum loop work time over the previous report interval and cumulative 10 ms overruns.
+- `PAD`: stationary-window samples, whether the pad conditions pass, accepted/rejected
+  zero-velocity updates (ZUPT), and whether startup noise learning has completed.
+- `GPS origin window`: distinct eligible fixes and elapsed time toward the startup
+  reference. Both the fix count and duration must pass; a reset indicates loss of
+  stillness, stale GPS, excessive GPS speed, or excessive position spread.
+- `IMU noise`: measured per-axis stationary scatter and the frozen per-sample
+  acceleration/rate sigmas used by prediction. These are not measured bias offsets.
+- `GPS link`: cumulative bytes, decoded NAV-PVT/NMEA packets, eligible fixes,
+  invalid/stale discarded fixes, and UART/parser errors. Eligible counts are before
+  navigator epoch/origin checks; repeated polls of one GPS epoch can increment them.
+- `GPS fix`: latest drained packet's receipt age, iTOW, fix validity, satellites,
+  quality check, and receiver accuracy. `quality_ok` does not include freshness or
+  EKF acceptance. Raw NED velocity and ellipsoid/MSL altitude are also shown;
+  these absolute altitudes are not the EKF's local Z.
+- `GPS hw`: actual STAT/FIFO registers, separate hardware overrun/data-error
+  counters, and the last error's STAT/DATA flags. The GPS driver works around
+  imxrt-hal 0.5.14's unmasked FIFO-to-Status merge: TX FIFO empty previously
+  appeared as RX overrun, continuously resetting the parser. RX FIFO empty also
+  aliased the noise flag. Only actual FIFO error bits are now merged into Status;
+  GPS main and smoke firmware share this correction.
+- `GPS fusion`: cumulative accepted and rejected position/velocity updates and
+  ages of the last accepted measurements. Rejected counts mean an EKF update
+  returned false (innovation gate or numerical failure), not invalid receiver fixes.
+- `GPS position_m` / `velocity_mps`: latest attempted local measurement, innovation
+  (measurement minus predicted antenna state before the update), configured sigma,
+  acceptance and receipt age. Cached diagnostics never become new observations.
+- `IMU`: latest mounted body-frame acceleration/rates and acceleration magnitude
+  minus the filter's gravity. `EKF accel_nav_mps2` applies current estimated bias,
+  attitude and gravity to that sample; it should be near zero while stationary.
+  Its age is the reported IMU age. Accel/gyro biases and position/velocity sigmas
+  help distinguish residual acceleration from measurement uncertainty.
+
+For a drift investigation, capture 30-60 seconds while stationary. No increasing
+PVT count indicates a receiver/transport issue; increasing eligible fixes with
+no origin/attempts indicates a navigator prerequisite or epoch issue. Accepted
+fusion counts should keep increasing and accepted ages stay low. Increasing
+rejections with large innovations points to disagreement with the predicted state.
+Diagnostics do not change filter tuning, alignment or motor gating.
+
+Launch additionally requires a GPS position update accepted within the last
+1.5 s; the launch command also checks IMU freshness and flight state.
+
+The full vehicle polls NAV-PVT at 5 Hz without changing saved receiver settings;
+the receiver's own navigation rate still limits unique fixes. Only valid 3D
+fixes with hAcc <= 5 m, vAcc <= 10 m and sAcc <= 2 m/s are eligible. NMEA is
+diagnostic only. Duplicate/backward iTOW epochs, invalid coordinates and stale
+mailbox entries are discarded. No cached measurement is replayed at IMU rate.
+
+After alignment, the navigator averages eligible WGS84/ECEF fixes over a continuous
+15-second stationary prelaunch window, with at least 15 distinct receiver epochs.
+Both receipt time and receiver time must span the window. Horizontal position span
+must stay within 1 m, vertical span within 1.5 m, and GPS speed within 0.25 m/s;
+motion or a stale stream restarts the unfinished window. At 5 Hz, this normally
+means about 76 fixes and earliest GPS readiness about 17 seconds after startup.
+It takes longer if the receiver is still settling. The frozen origin is never
+rebased in flight or on reacquisition.
+Ellipsoid height is used consistently. Position is shifted to the EKF's IMU
+origin with the configured antenna offset. Velocity is converted from NED into
+the same navigation frame, with rotational antenna velocity in the EKF model.
+Both updates use the filter's innovation gate and covariance update. Receiver
+accuracy estimates set observation noise, with configured floors; position
+noise also includes the largest reported uncertainty in the origin window. It is
+not divided by sqrt(N), because successive GPS errors are correlated. Averaging
+reduces sensitivity to a single startup fix; it cannot eliminate later GPS wander.
+
+`gps.launch_heading_deg=0` is the agreed **initial body +X points true north**
+assumption. With magnetometer disabled and initial local yaw zero, navigation
+axes are **north, west, up**. Gyro yaw continues to evolve; cylindrical shape
+does not remove the need to rotate body-fixed TVC axes into this frame.
+
+GPS timestamps are packet-completion times from the flight clock. There is no
+PPS clock synchronization or historical EKF replay: receiver solution/transport
+latency is not compensated. This limitation still needs hardware timing validation.
+Telemetry retains its existing packet layout; GPS fields contain new local
+measurements only, and `vehicle_state` contains the fused EKF estimate.
 
 ### AK09918C magnetometer bring-up
 
@@ -321,6 +507,198 @@ screen /dev/ttyACM0 115200
 
 The USB CDC link does not actually depend on baud rate, but terminal tools usually ask for one anyway. `115200` is fine.
 
+## Remaining thrust calibration TODO
+
+- GroundControl now sends normalized throttle using its configurable thrust
+  curve; its `GroundControl/ground.toml` now uses a user-estimated **16 N combined
+  maximum** for the stacked propellers, with an assumed linear 0–16 N curve.
+  This is a ground-side runtime setting; changing it needs a ground application
+  restart, not a Teensy reflash. Onboard and ground mass are both set to the
+  reported approximate 1.05 kg, with dry mass equal to total mass for this electric
+  vehicle. Hover requires about 10.3 N, or 64% throttle under the assumed curve.
+  Replace that curve with measured dual-prop thrust versus ESC command and verify
+  mass, inertia, thrust limits and motor trim before free flight.
+  The onboard magnitude heuristic remains only for compatibility with older senders.
+
+## IMU freshness and altitude
+
+- Only new BMI323 samples with both accelerometer and gyroscope ready are sent to
+  the EKF. Failed reads, invalid words, and polls without new data produce no IMU
+  measurement; cached samples are never fused again with a new timestamp.
+- Active flight terminates with `MissingImu` after 50 ms without a fresh valid
+  sample (or immediately if none has ever arrived). Short polling gaps are allowed.
+- Position and velocity come from the EKF, including its launch origin and LiDAR
+  compensation. Raw LiDAR range does not overwrite estimated altitude.
+
+## Architecture direction
+
+- Strictly `#![no_std]` across all workspace crates (`common`, `flight-core`, `teensy41-firmware`).
+- Teensy 4.1 owns the hard real-time loop, sensor readout (`BMI323` IMU on `LPSPI3`, disabled `VL53L1` LiDAR on `LPI2C4`), onboard `Navigator` seam, actuator safety/clamping, and link/flight failsafes. The full flight binary reserves `p22` for ESP32 RX; LiDAR XSHUT must move before LiDAR can be enabled.
+- The ESP32 link (FlexIO3 RX on `p22`, TX on `p20`, `115200` baud) bridges telemetry (`TelemetryFrame` / `LegacyDroneTelemetry`) to the ground computer running MPC and streams 10-step MPC trajectories (`LegacyGroundCommand`), single-step commands (`ControlCommand`), and text commands (`go`, `land`, `kill`, `arm`, `disarm`, `launch`, `abort`) back to the Teensy.
+- `flight-core/` aligns with `monoprop-flight-software/Lander` and `Monoprop`:
+  - Full flight phase state machine (`Standby`, `Armed`, `Ascent`, `Hover`, `Descent`, `Landed`) with automatic altitude/touchdown transitions, operator overrides, and safety termination interlocks (`MissingImu`, `PositionTimeout`, `ExcessiveTilt`, `OperatorAbort`).
+  - `ActuatorController` enforcing phase gating, Ready/Armed checkout with a 0.5s deadman timeout, `+/- 15 deg` TVC gimbal clamping, `[0.0, 1.0]` normalized thrust clamping, slew-rate limiting, `NaN`/`Inf` sanitization, and smooth touchdown ramp-down.
+  - 10-step `MpcCommandSequence` horizon buffering that steps through subsequent horizon setpoints as time advances if wireless packets are delayed until link timeout.
+  - `MonopropNavigator` adapts the current `Monoprop/Drone` navigator and uses the `#![no_std]` `Estimation` 15-state ES-EKF at the same upstream revision, `7a956b612d71d02ea7ea9811ab0a9aafbddfb239`.
+- `teensy41-firmware/src/actuators.rs` provides `MonopropActuators`, combining the contra-rotating dual ESC PWM outputs (`FLEXPWM4` submodule 2 on `p2`/`p3` with configurable trim/differential mixing) and the 2-axis TVC gimbal servo PWM outputs (`FLEXPWM1` submodule 3 on `p8`/`p7` clamped to `+/- 15 deg`).
+
+TVC linkage dimensions live in `teensy41-firmware/src/config.rs`: the top servo with the
+longer 73.1 mm pushrod is Y (`p7`), and the bottom servo with the 55.8 mm pushrod is X (`p8`).
+Each axis uses its own horn radius and pushrod length;
+the gimbal arm length is shared. `tvc-smoke` logs the selected dimensions at startup.
+The planar linkage model assumes parallel horn/gimbal arms and a perpendicular pushrod
+at neutral. The different lengths give each servo its own inferred mounting position,
+but do not describe arbitrary pivot offsets or two-axis coupling.
+
+In the flight firmware, Standby and Landed hold both motors off and TVC neutral.
+Ready allows TVC checkout through existing ground-control packets or the Jog API;
+throttle and differential motor commands are always forced to zero. Ready packet
+checkout returns to neutral after 0.5 seconds without a new actuator packet.
+Armed permits explicit motor/TVC Jog commands, with the same 0.5-second deadman.
+Armed in Auto holds outputs neutral until `launch`; switch back to Auto before
+arming or launching from Jog. Every phase transition clears Jog, and transitions
+to a non-flying phase also clear buffered control sequences. Active flight still
+requires the existing `ready -> arm -> launch` sequence and navigation readiness.
+
+## Navigator integration
+
+The navigator, IMU pairing, timestamped input types and compile-time TOML loader
+are adapted from `Monoprop/Drone` at
+[`7a956b6`](https://github.com/Propulsive-Landers-GT/monoprop-flight-software/commit/7a956b612d71d02ea7ea9811ab0a9aafbddfb239).
+`Estimation` is pinned to that same revision. Adapted source files retain MPL-2.0
+notices; the license is in `licenses/MPL-2.0.txt`.
+
+`flight-core/config/monoprop.toml` is the source for navigation parameters, vehicle
+mass, loop/control/telemetry rates and the IMU timeout. It is compiled into
+`CONFIG`; there is no runtime file loading. Invalid configuration fails the build.
+The loader enforces the board driver's 100 Hz BMI323 configuration.
+
+| Interface | Prototype convention |
+| --- | --- |
+| IMU | One real BMI323 on input A, 100 Hz; input B is absent |
+| Time | Hardware `u64` microseconds through acquisition, navigator and legacy telemetry |
+| Body frame | x forward, y left, z up; IMU mounting rotation is configured in TOML |
+| Navigation frame | Launch-relative x/y and z up, origin at the IMU during alignment |
+| Quaternion | `[w,x,y,z]` internally; `[x,y,z,w]` in legacy ground telemetry |
+| Units | m, m/s, m/s², rad/s; LiDAR is range along the beam |
+| Transport | Postcard + COBS + `0x00`, 115200 baud; legacy navigation packet shape preserved |
+
+The upstream two-IMU averaging, mounting/centripetal correction, clock-offset and
+relative-bias handling are retained. The current driver only supplies A; it does
+not manufacture a second sample. Duplicate/invalid inputs do not train the pair.
+
+Startup needs 200 fresh stationary IMU samples (about 2 seconds). Movement or a
+50 ms IMU gap restarts the window. The navigator estimates tilt from averaged
+acceleration and initial gyro bias from averaged rates. Position starts at the
+launch origin, and initial velocity uncertainty follows upstream's pad setting.
+
+LiDAR is disabled by default (`lidar.enabled=false`): the main firmware uses
+p22 as the FlexIO3 ESP32 receiver, skips LiDAR initialization, polling and recovery, and the navigator
+ignores all range observations. No pad ranges or measured pad height are needed
+for alignment. Vertical position is estimated from IMU prediction and GPS fusion,
+relative to the launch origin; it is not a measurement of clearance above ground.
+Enabling LiDAR in the full binary first requires moving XSHUT off p22 and updating
+its pin assignment; a compile-time check prevents the current wiring conflict.
+With that change, startup additionally requires five valid pad readings to
+estimate ground height from range and mounting geometry. A measured positive
+`pad.imu_height_above_pad` can replace those ranges; its default zero cannot.
+
+With `mag.enabled=false`, `align.launch_yaw_rad` explicitly defines local heading;
+no synthetic magnetometer readings are used. Absolute compass heading is not
+observed. Ground guidance and any future GPS inputs must use this same frame.
+With a real magnetometer enabled, startup uses upstream TRIAD alignment and
+requires valid magnetic measurements in the body frame.
+
+GPS is enabled by default. The full vehicle uses LPUART7 on p28/p29 and supplies
+validated local position and velocity with their receipt time and accuracy to
+the navigator. Setting `gps.enabled=false` disables both GPS fusion paths and
+prevents GPS from refreshing position-denial timers. See the bench section above
+for frame assumptions and launch readiness.
+
+The navigator returns no estimate and sends no navigation telemetry before
+alignment. Both text and binary commands must follow valid phase transitions;
+launch also requires aligned navigation, a fresh IMU, and (when enabled) a recent
+accepted GPS position. Jog mode cannot collect startup alignment or pad updates.
+`kill` does not realign. Send `ekf reset` from the updated GroundControl to restart
+alignment without rebooting, or power-cycle the Teensy. The reset is accepted
+only in Standby/Auto with no latched termination, and clears the EKF, learned
+biases/noise, GPS origin, pending commands and active MPC horizon. Mission choice,
+navigation configuration and the hardware clock are preserved. GroundControl
+disables MPC/Lossless and clears cached work before sending. USB reports
+`EKF reset accepted` or `EKF reset rejected`; UDP send alone does not acknowledge
+execution. Keep stationary for fresh alignment and GPS-origin initialization;
+navigation telemetry pauses until alignment completes. Reset does not relax the
+stationary checks. Rebuild both Teensy and GroundControl for this command; ESP32
+continues forwarding the same COBS framing and needs no update.
+
+On a known stationary support in Auto prelaunch (Standby/Ready/Armed), the navigator
+now applies a zero-velocity measurement at most 5 Hz, after 200 fresh stationary
+IMU samples spanning about 2 seconds. This uses the EKF innovation gate and
+covariance update, so it can correct velocity and observable bias errors without
+overwriting position or altitude. Updates are deferred off GPS fusion ticks to
+avoid adding another matrix update to that tick. Motion, a 50 ms IMU gap, stale
+GPS after reception has begun, excessive GPS speed, Jog, or flight disables the
+constraint and requires another stillness window. Before any eligible GPS fix,
+the known-supported-pad assumption permits stationary updates using the IMU gate.
+**Keep the vehicle supported and still during this procedure:** an IMU alone
+cannot distinguish rest from constant-speed translation.
+
+After 1,000 continuous stationary IMU samples (about 10 seconds), the largest
+per-axis measured standard deviation raises each prediction white-noise sigma
+above its datasheet floor if necessary. The result freezes once per boot; it does
+not adapt to flight dynamics. Accel/gyro bias random-walk allowances are trial
+values of 0.003 m/s^2/sqrt(s) and 0.0001 rad/s/sqrt(s), respectively, pending longer
+logs. This requires no vehicle rotation, but a single resting orientation cannot
+identify the full accelerometer offset/scale calibration or motor vibration noise.
+No zero-rate measurement or hard position/altitude clamp is added.
+
+The legacy ESP32/ground packet layout and COBS framing remain supported. The default
+modern `TelemetryFrame` now carries `SensorData.timestamp_us` instead of the old
+floating-point seconds field; modern consumers must rebuild against `common`.
+Telemetry timestamps remain at the last actual IMU sample when no new sample
+arrives. The existing command-loss descent behavior and thrust-calibration TODO
+remain in place.
+
+## Ground station integration
+
+The adjacent flight-software repository now provides the ground application:
+[GroundControl runbook](../monoprop-flight-software/Monoprop/GroundControl/README.md).
+It imports this workspace's shared packet types and runs Lossless and MPC on the
+computer. It sends the existing ten-step normalized-throttle/radian horizon;
+navigation and actuator gating remain onboard.
+
+Modern telemetry is selected in `teensy41-firmware/src/config.rs` so the ground
+station can confirm phase transitions and inspect real sensor data. UART writes
+are incremental: a modern frame does not block a full sensor/navigation tick.
+Rebuild and flash the flight binary (`cargo build-teensy`) to use this format.
+The ESP32 remains a transparent COBS bridge and needs no new packet decoder.
+The prototype UART uses Teensy TX **20** -> ESP32 header **RX (GPIO16)**, and ESP32
+header **TX (GPIO17)** -> Teensy RX **22**,
+with a shared ground and 3.3 V logic at 115200 baud (8N1). The full flight binary
+uses separate FlexIO3 shifters/timers for both directions. LPUART8 is unused;
+p20 is an output and p22 is an input. Select the new `monoprop-flight-rx22-tx20.hex`
+image in its timestamped `target/prepared/` directory; the previous `rx20-tx22`
+image uses the opposite roles.
+LiDAR must remain disabled with this harness. Flash the updated ESP32 RX16/TX17
+build to use its labeled RX/TX header pads; the earlier GPIO14/15 build uses
+different pins. An existing RX22/TX20 Teensy build needs no reflash for this change,
+although its startup message may still name the old ESP GPIO14/15 wiring. The
+packet format is unchanged. Use ESP32 `featheresp32`; `featheresp32-echo` does not forward UART.
+
+After building and flashing the full Teensy binary, its USB `ESP link` line reports
+`rx_pin=22 tx_pin=20`, `rx_bytes`, `decoded_commands`, `rx_errors`, `rx_overflows`,
+`tx_bytes`, `tx_loaded`, `tx_pending`, and `tx_frames_queued` once per second.
+GroundControl's delimiter heartbeat should
+increase `rx_bytes` without decoding a command. Decoded counts indicate parsing,
+not flight-state acceptance. `tx_bytes` counts bytes accepted into the software
+queue, `tx_loaded` counts bytes written into the hardware transmitter, and
+`tx_pending` is the remaining software queue depth. None acknowledges remote receipt.
+The 1024-byte RX buffer keeps command parsing outside the ISR; a 512-byte TX
+buffer drains through interrupts while navigation runs. On receive data loss,
+the partial command is discarded through the next zero delimiter. FlexIO2 is also
+reserved because it shares the FlexIO3 clock root. This driver has build and host
+test coverage; its timing and wiring still need verification on the actual boards.
+
 ## Sensor configuration and control-loop integration
 
 All three drivers use the same module layout and construction pattern:
@@ -357,9 +735,12 @@ default accelerometer and gyro ranges.
 
 The current runtime uses
 `MonopropSensors::from_drivers(imu, lidar)` to assemble explicitly configured
-drivers. Its existing `SensorSuite::read(now_s) -> SensorData` interface and
-`monoprop_common` data types stay unchanged. Scheduling, packet timestamps and
-sample retention belong in that adapter, rather than in a device driver. A
+drivers. `SensorSuite::read(now_us: u64) -> SensorData` retains the prototype's
+microsecond timestamps. Both IMU readiness flags must be set and all axis words
+valid before publishing an IMU sample; faults and not-ready polls produce `None`.
+The BMI323 retains the prototype's 2 MHz SPI, 100 Hz high-performance mode,
+8 g accelerometer range, and 2000 deg/s gyro range. Scheduling and packet timestamps
+belong in the adapter, rather than in a device driver. A
 future RTIC task can own each driver and pass its typed samples to the adapter
 without copying sensor code into the external control loop.
 
@@ -369,37 +750,9 @@ starts calibration and subsequent sample calls advance it without a spin wait;
 AK09918 requires explicit timed initialization and returns `Ok(None)` when no
 new conversion is available. Lidar transport failures, calibration samples,
 not-ready polls and invalid ranges never become control-loop observations.
-The existing IMU caching policy remains unchanged and magnetometer fusion is
-not enabled by this merge.
-
-### External navigation boundary
-
-The incoming `rust-ekf` dependency now references the external navigation Git
-repository on `main`, rather than relying on a sibling checkout. Dependency
-resolution used navigation commit `34bac3ce` during this integration.
-Fetching it requires GitHub access; the repository's own remote URL was not
-changed. The existing SSH key was used for this merge because cached HTTPS
-credentials were rejected.
-
-The host `monoprop-flight-core` default features build against that external
-ESEKF implementation. The Teensy package deliberately uses
-`default-features = false`: `external-navigation` currently requires `std`
-and allocation, so the MCU still uses the lightweight navigator fallback.
-Successful Teensy compilation does not mean the real ESEKF is running onboard.
-That requires a separate embedded port of the external library, not a copied
-filter implementation in this firmware.
-
-Sensor acquisition and the packet adapter remain onboard; actuator commands
-still come through the ESP32 link with the existing timeout behavior. No
-onboard position-hold or guidance controller was introduced.
-
-## Architecture direction
-
-- Teensy 4.1 owns the hard real-time loop, sensor readout, onboard state estimation, actuator outputs, and failsafes.
-- The future ESP32 link handles WiFi transport and command/telemetry forwarding.
-- The current firmware routes the ESP32 UART over `LPUART2` on `p14/p15` so the BMI323 can keep exclusive ownership of `p0/p1/p26/p27`.
-- `flight-core/` mirrors the modular shape of `monoprop-flight-software/Lander` so we can port logic into an embeddable crate instead of duplicating state definitions in each firmware binary.
-- `teensy41-firmware/src/sensors.rs` exposes reusable sensor modules; device configuration is shared by the runtime and smoke tests.
-- That same sensor layer now includes a reusable `VL53L1` I2C seam and feeds `lidar_range_m` through the shared `SensorData` packet.
-- `teensy41-firmware/src/actuators.rs` now provides a reusable dual-ESC seam that maps the shared `ActuatorCommand.thrust_norm` onto two synchronized PWM outputs, preserving the flight-core interface instead of forking a separate actuator command stack.
-- The current estimator/controller are intentionally simple placeholders and act as a landing zone for the later Rust port of the Monoprop control loop and sensor-fusion logic.
+The LiDAR smoke test retains its p22 XSHUT startup cycle. The full flight binary
+requires a separate XSHUT pin assignment before LiDAR can be enabled alongside
+ESP32 RX on p22. Cached ranges are available only for diagnostics,
+never as fresh EKF observations. The AK09918 driver and smoke test are available;
+magnetometer fusion remains disabled in the flight configuration pending integration
+and calibration. The onboard ES-EKF and alignment gates remain in place.

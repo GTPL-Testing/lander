@@ -7,18 +7,44 @@ use teensy4_bsp as bsp;
 
 use bsp::board;
 use bsp::hal::{lpi2c::ControllerStatus, lpspi::SamplePoint};
-use bsp::pins::common::{P0, P1, P18, P19, P24, P25, P26, P27};
+use bsp::pins::common::{P0, P1, P18, P19, P22, P24, P25, P26, P27};
 
 mod i2c_recovery;
+mod gps_uart;
+pub use gps_uart::{GpsUartRxError, MonopropGpsUart};
 use i2c_recovery::BusClearPins;
 pub use i2c_recovery::{I2cBusClearOutcome, I2cBusClearReport};
 
-pub const MONOPROP_IMU_SPI_BAUD_HZ: u32 = 100_000;
+pub const MONOPROP_IMU_SPI_BAUD_HZ: u32 = 2_000_000;
+
+#[inline]
+pub(super) fn delay_approx_us(us: u32) {
+    let iterations_per_us = (board::ARM_FREQUENCY / 8_000_000).max(1);
+    for _ in 0..iterations_per_us.saturating_mul(us) {
+        core::hint::spin_loop();
+    }
+}
+
+pub fn power_cycle_lidar_xshut(xshut: &mut bsp::hal::gpio::Output<P22>) {
+    xshut.clear();
+    delay_approx_us(20_000);
+    xshut.set();
+    delay_approx_us(50_000);
+}
 
 pub type MonopropImuSpi = board::Lpspi3<P1, P0>;
 pub type MonopropLidarI2c = bsp::hal::lpi2c::Lpi2c<bsp::hal::lpi2c::Pins<P24, P25>, 4>;
 
 pub type MonopropMagnetometerI2c = board::Lpi2c1;
+
+/// GPS TX -> Teensy p28 (RX7); GPS RX <- Teensy p29 (TX7). Hardware LPUART7, 8N1.
+pub fn monoprop_m10_uart(
+    lpuart7: bsp::ral::lpuart::LPUART7,
+    p29: bsp::pins::common::P29,
+    p28: bsp::pins::common::P28,
+) -> MonopropGpsUart {
+    MonopropGpsUart::new(lpuart7, p29, p28, super::m10::HOLYBRO_M10_BAUD)
+}
 
 /// AK09918C on SCL=p19 / SDA=p18. External pull-ups and appropriate voltage
 /// translation are required; the bare sensor is a 1.8 V part.
