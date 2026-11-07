@@ -236,10 +236,7 @@ where
         }
 
         self.state.jog_setpoint = Some(JogSetpoint {
-            gimbal_rad: [
-                gimbal_rad[0].clamp(-MAX_TVC_GIMBAL_RAD, MAX_TVC_GIMBAL_RAD),
-                gimbal_rad[1].clamp(-MAX_TVC_GIMBAL_RAD, MAX_TVC_GIMBAL_RAD),
-            ],
+            gimbal_rad: crate::gimbal::limit_radius(gimbal_rad, MAX_TVC_GIMBAL_RAD),
             thrust_norm: if self.state.flight_phase == FlightPhase::Armed {
                 thrust_norm.clamp(0.0, 1.0)
             } else {
@@ -1002,8 +999,10 @@ mod tests {
         let out3 = core.step(nominal_sensor(1.35, 1.5));
         assert_eq!(core.state().active_mpc_horizon_index, 3);
         assert!((out3.actuator_command.thrust_norm - 0.4).abs() < 1.0e-5);
-        assert!((out3.actuator_command.gimbal_rad[0] - 0.06).abs() < 1.0e-5);
-        assert!((out3.actuator_command.gimbal_rad[1] + MAX_TVC_GIMBAL_RAD).abs() < 1.0e-5);
+        let gimbal = out3.actuator_command.gimbal_rad;
+        assert!((gimbal[0] / gimbal[1] - 0.06 / -0.5).abs() < 1.0e-5);
+        let radius = libm::sqrtf(gimbal[0]*gimbal[0] + gimbal[1]*gimbal[1]);
+        assert!((radius - MAX_TVC_GIMBAL_RAD).abs() < 1.0e-5);
 
         // Beyond horizon (t=2.5s) clamps to final step k=9
         let out9 = core.step(nominal_sensor(2.50, 1.5));
@@ -1026,7 +1025,9 @@ mod tests {
         let out_active = core.step(nominal_sensor(1.2, 0.0));
         assert_eq!(out_active.actuator_command.thrust_norm, 0.0);
         assert_eq!(out_active.actuator_command.body_rate_cmd_rps, [0.0; 3]);
-        assert!((out_active.actuator_command.gimbal_rad[0] - 0.2).abs() < 1.0e-5);
+        let diagonal = MAX_TVC_GIMBAL_RAD / core::f32::consts::SQRT_2;
+        assert!((out_active.actuator_command.gimbal_rad[0] - diagonal).abs() < 1.0e-5);
+        assert!((out_active.actuator_command.gimbal_rad[1] + diagonal).abs() < 1.0e-5);
 
         // Past 0.5s deadman window (t = 1.6s > 1.0 + 0.5)
         let out_expired = core.step(nominal_sensor(1.6, 0.0));

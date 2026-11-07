@@ -402,8 +402,21 @@ impl Default for TvcServoConfig {
 }
 
 impl TvcServoConfig {
+    /// Calibrated electrical zero, including the same offsets used in flight.
+    pub fn neutral_pulses(&self) -> TvcPulsePair {
+        let pulse = |trim: i16| {
+            (i32::from(self.neutral_pulse_us) + i32::from(trim))
+                .clamp(i32::from(self.min_pulse_us), i32::from(self.max_pulse_us)) as u16
+        };
+        TvcPulsePair {
+            x_us: pulse(self.x_trim_us),
+            y_us: pulse(self.y_trim_us),
+        }
+    }
+
     /// Map desired X/Y gimbal angles to servo horn angles, using each servo's own linkage.
     pub fn gimbal_deg_to_servo_deg(&self, gimbal_deg: TvcAnglesDeg) -> TvcAnglesDeg {
+        let gimbal_deg = self.limit_angles(gimbal_deg);
         TvcAnglesDeg {
             x_deg: self.linkage_gimbal_deg_to_servo_deg(
                 gimbal_deg.x_deg,
@@ -415,6 +428,33 @@ impl TvcServoConfig {
                 self.y_servo_horn_length_mm,
                 self.y_pushrod_length_mm,
             ),
+        }
+    }
+
+    /// Polar command envelope about the calibrated zero, shared with flight-core.
+    pub fn limit_angles(&self, angles: TvcAnglesDeg) -> TvcAnglesDeg {
+        let [x_deg, y_deg] = monoprop_flight_core::gimbal::limit_radius(
+            [angles.x_deg, angles.y_deg], self.max_angle_deg);
+        TvcAnglesDeg { x_deg, y_deg }
+    }
+
+    /// Pure version of the flight driver's angle-to-PWM mapping for bench analysis.
+    /// Includes linkage geometry, direction, saved zero trims, rounding and pulse limits.
+    pub fn gimbal_deg_to_pulses(&self, angles: TvcAnglesDeg) -> TvcPulsePair {
+        self.servo_deg_to_pulses(self.gimbal_deg_to_servo_deg(angles))
+    }
+
+    fn servo_deg_to_pulses(&self, angles: TvcAnglesDeg) -> TvcPulsePair {
+        let pulse = |angle: f32, trim: i16, inverted: bool| {
+            let direction = if inverted { -1.0 } else { 1.0 };
+            let width = self.neutral_pulse_us as f32
+                + trim as f32
+                + direction * angle * self.us_per_deg;
+            ((width.max(0.0) + 0.5) as u16).clamp(self.min_pulse_us, self.max_pulse_us)
+        };
+        TvcPulsePair {
+            x_us: pulse(angles.x_deg, self.x_trim_us, self.x_inverted),
+            y_us: pulse(angles.y_deg, self.y_trim_us, self.y_inverted),
         }
     }
 
@@ -430,7 +470,7 @@ impl TvcServoConfig {
         servo_horn_length_mm: f32,
         pushrod_length_mm: f32,
     ) -> f32 {
-        if !gimbal_deg.is_finite() {
+        if !gimbal_deg.is_finite() || gimbal_deg == 0.0 {
             return 0.0;
         }
         let clamped_gimbal_deg = gimbal_deg.clamp(-self.max_angle_deg, self.max_angle_deg);
@@ -534,7 +574,8 @@ where
         config: TvcServoConfig,
     ) -> Self {
         let cycle_counts = servo_counts_per_cycle(config);
-        let last_pulses = TvcPulsePair::neutral(config.neutral_pulse_us);
+        // Start at calibrated zero too: avoid an untrimmed pulse during startup.
+        let last_pulses = config.neutral_pulses();
         let mut this = Self {
             pwm,
             submodule,
@@ -577,18 +618,7 @@ where
     }
 
     pub fn set_angles_deg(&mut self, angles: TvcAnglesDeg) {
-        let raw_x = if angles.x_deg.is_finite() {
-            angles.x_deg
-        } else {
-            0.0
-        };
-        let raw_y = if angles.y_deg.is_finite() {
-            angles.y_deg
-        } else {
-            0.0
-        };
-        let clamped_x = raw_x.clamp(-self.config.max_angle_deg, self.config.max_angle_deg);
-        let clamped_y = raw_y.clamp(-self.config.max_angle_deg, self.config.max_angle_deg);
+        let TvcAnglesDeg { x_deg: clamped_x, y_deg: clamped_y } = self.config.limit_angles(angles);
 
         // Solve TVC linkage inverse kinematics: gimbal angle (deg) -> servo horn angle (deg)
         let servo_angles = self.config.gimbal_deg_to_servo_deg(TvcAnglesDeg {
@@ -596,28 +626,7 @@ where
             y_deg: clamped_y,
         });
 
-        let x_dir = if self.config.x_inverted {
-            -1.0
-        } else {
-            1.0
-        };
-        let y_dir = if self.config.y_inverted {
-            -1.0
-        } else {
-            1.0
-        };
-
-        let x_pulse = (self.config.neutral_pulse_us as f32)
-            + (self.config.x_trim_us as f32)
-            + x_dir * servo_angles.x_deg * self.config.us_per_deg;
-        let y_pulse = (self.config.neutral_pulse_us as f32)
-            + (self.config.y_trim_us as f32)
-            + y_dir * servo_angles.y_deg * self.config.us_per_deg;
-
-        let pulses = TvcPulsePair {
-            x_us: (x_pulse.max(0.0) + 0.5) as u16,
-            y_us: (y_pulse.max(0.0) + 0.5) as u16,
-        };
+        let pulses = self.config.servo_deg_to_pulses(servo_angles);
 
         self.set_pulses(pulses);
         self.last_angles = TvcAnglesDeg {

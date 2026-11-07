@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod esc_test;
+pub use esc_test::{EscTestPhase, EscTestTelemetry};
+
 pub use monoprop_flight_core::state::{
     ActuatorCommand, ControlLoopState, ControlMode, DEFAULT_MPC_STEP_DT_S, FlightError,
     FlightLimits, FlightPhase, ImuData, JOG_TIMEOUT_S, JogSetpoint, MAX_TVC_GIMBAL_DEG,

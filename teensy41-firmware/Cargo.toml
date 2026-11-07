@@ -18,3 +18,5 @@ log = { version = "0.4", default-features = false }
 rtic = { version = "2", features = ["thumbv7-backend"] }
 rtic-monotonics = { version = "1", default-features = false, features = ["cortex-m-systick"] }
 teensy4-panic = { version = "0.2", features = ["log"] }
+usb-device = "0.2.9"
+usbd-serial = "0.1.1"

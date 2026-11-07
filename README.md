@@ -34,6 +34,7 @@ cargo build-mag-test
 cargo build-gps-test
 cargo build-esc-test
 cargo build-tvc-test
+cargo build-tvc-zero-test
 ```
 
 If the embedded target is not installed yet:
@@ -43,6 +44,96 @@ rustup target add thumbv7em-none-eabihf
 ```
 
 Flashing is intentionally left outside Cargo because teams usually differ on loader setup. Once a `.elf` or `.hex` flow is chosen, we can add a project-local `flash` alias.
+
+### TVC zero tuning over USB
+
+The separate `tvc-smoke` test (`cargo build-tvc-test`) sweeps X then Y through
+the configured +/-15 degree limits, then traces a 15 degree polar-radius circle
+over 10 seconds and returns to calibrated zero. The full sequence repeats.
+All flight angle paths and this test share the `sqrt(X²+Y²) <= 15°` limit;
+diagonal commands are scaled radially before linkage conversion and trim.
+
+For linkage equations, the D625MW gain, numerical validation and a physical
+angle-check procedure, see [TVC kinematics validation](docs/tvc-kinematics.md).
+Use `tools/tvc_tune.py --port /dev/ttyACM1 --no-save` for temporary angle checks
+without overwriting the saved zero trims.
+
+`tvc-zero-test` boots at the compiled calibrated zero and accepts X/Y trim changes
+over USB serial. It uses the same PWM driver and trim constants as the flight
+runtime: **X/bottom = p8**, **Y/top = p7**, at 50 Hz. Numbers are **absolute signed
+offsets in microseconds** from `TVC_SERVO_NEUTRAL_PULSE_US` (currently 1500 us),
+not degrees or increments. For example, X=20 means a 1520 us X pulse. Positive
+means a longer pulse; physical left/right depends on servo mounting.
+
+Disconnect motor/ESC power and keep the mechanism clear. Servos move to compiled
+zero immediately at boot. Start with changes of 5–10 us and stop before mechanical
+binding. The electrical limits (currently 900..2100 us, or trims -600..600 us) do
+not establish safe linkage travel. This binary initializes only TVC and USB;
+there is no ESC output, flight loop, sensor processing, or position feedback.
+Power servos from their external supply with common ground.
+
+```bash
+cargo build-tvc-zero-test
+rust-objcopy -O ihex target/thumbv7em-none-eabihf/debug/tvc-zero-test tvc-zero-test.hex
+```
+
+Flash **tvc-zero-test.hex**, not `tvc-smoke.hex` (which sweeps). Close PuTTY or
+other monitors before running the tuning terminal; only one program can own the
+serial port. In WSL, after attaching the USB device:
+
+```bash
+# This computer already has pyserial in its PlatformIO Python environment:
+~/.local/share/pipx/venvs/platformio/bin/python tools/tvc_tune.py --port /dev/ttyACM0
+# With another Python environment, install pyserial there and run:
+# python3 -m pip install pyserial
+# python3 tools/tvc_tune.py --port /dev/ttyACM0
+```
+
+On Windows, with the device detached from WSL and visible as COM7:
+
+```powershell
+py -m pip install pyserial
+py tools/tvc_tune.py --port COM7
+```
+
+At `trim>` enter:
+
+```text
+x 10       # set X trim to +10 us; retain Y
+y -15      # set Y trim to -15 us; retain X
+20 -10     # set both X and Y offsets
+status     # read applied trims/pulses without moving or saving
+save       # read back and save the currently applied trims
+quit       # close terminal; servos keep holding their last position
+```
+
+Enter the command only, without the explanatory `#` comment. Each successful
+change automatically and atomically replaces **tvc-trim.txt** at the repository
+root with the latest confirmed pair (no history). `--save PATH` selects another
+file. Starting the tool does not load or overwrite a previous calibration;
+`--status-only` just queries the firmware. On a timeout, the tool stops without
+retrying movement or overwriting the file: the command might have applied, so
+reconnect, inspect `status`, and use `save` if appropriate.
+
+The file contains ready-to-copy constants such as:
+
+```rust
+pub const TVC_X_TRIM_US: i16 = 20;
+pub const TVC_Y_TRIM_US: i16 = -10;
+```
+
+Replace those two constants in **teensy41-firmware/src/config.rs**, then rebuild
+and flash the desired firmware (`cargo build-teensy` for the flight build).
+They apply to every default TVC actuator instance, including flight commands,
+neutral/disarm, startup, and TVC tests; no changes to the external control loop
+are needed. Runtime tuning is volatile: resetting restores the compiled constants.
+The text file is a host-side record, not automatic flash storage. Trim shifts the
+available travel before pulse saturation; recheck usable travel after calibration.
+
+For direct serial diagnostics, the bench-only ASCII protocol is `GET <u32-id>`
+or `SET <u32-id> <x-trim-us> <y-trim-us>`, newline terminated, DTR asserted.
+Replies are `TVC1 <id> OK <x> <y> <x-pulse> <y-pulse> <neutral> <min> <max>`
+or `TVC1 <id> ERR <reason>`. This does not change ESP32/flight wire protocols.
 
 ### IMU bring-up
 
@@ -423,13 +514,50 @@ These pins are currently chosen as provisional test wiring because they share `F
 
 The current ESC test will:
 
+- wait at idle for a ground `Arm` or USB serial `arm` command (no motor start on boot),
 - hold both ESCs at a `1000us` idle pulse for `10s`,
-- hold both outputs at `1200us` for six `5s` intervals, then repeat the cycle,
+- command both outputs at 2%, 5%, 10%, 15%, 20%, 25%, then 30% of the PWM span
+  (`1020us` through `1300us` with the default configuration), each for `2s`,
+- return to idle for `3s` after each step, then remain at idle indefinitely,
 - print the normalized pulse command and exact pulse widths over USB serial.
 
-This is the incoming remote test setting, replacing the earlier 1000-1020 us
-sequence. A 1200 us command is 20% of the configured pulse span; it does not
-specify RPM or measured thrust.
+The test caps commands at 30% and runs only once per boot. Resetting returns it
+to `Waiting`; another explicit `Arm` is required. It reuses the main firmware's
+normalized dual-ESC driver, ESP32 UART, command parser and shared Postcard types.
+These percentages do not specify RPM or measured thrust; a low command may not
+start a motor. Keep an accessible ESC power cutoff. Flashing this binary replaces
+the main flight/navigation program; it does not run sensor fusion or TVC control.
+
+Status is sent at 10 Hz over p20 TX -> ESP32 GPIO16, with p22 RX <- ESP32 GPIO17
+at 115200 baud and a common ground. The normal ESP32 bridge forwards it to the
+configured ground computer on UDP 9999. Rebuild the Windows monitor using
+`monoprop-firmware/esp32Firmware/tools/build-monitor.ps1`, then run
+`tools/monitor-udp.ps1 -Schema esc`. This is a dedicated `EscTestTelemetry`
+schema, not flight navigation telemetry. It reports `Waiting`, `IdleHold`,
+`Running`, `Rest`, `Complete`, or `Stopped`, step number, remaining milliseconds,
+commanded throttle, actual configured PWM widths, and UART counters. There is
+no measured current, RPM, thrust or confirmation of physical motor motion.
+
+In the existing ground command console, addressed to the ESP32's current IP:
+
+```text
+send {"kind":"text","command":"Arm"}
+```
+
+`Disarm`, `Abort`, or `Kill` immediately latch idle when received (normally within
+one 10 ms service tick). Other commands are ignored. A stop cannot be cleared
+by a delayed `Arm`; reset the Teensy to run again. This is a finite local schedule,
+not a link-loss deadman: lost Wi-Fi does not cancel it, and remote stop delivery
+is not guaranteed. Verify `Waiting` telemetry before starting the test.
+
+The ESC test also exposes a two-way USB CDC console (115200, 8N1, no flow
+control). Open its Windows COM port in PuTTY. Type lowercase `arm` and Enter
+to start, or `disarm`, `abort`, or `kill` and Enter to latch idle. The USB
+console continuously prints the same status as the Wi-Fi telemetry, and stays
+responsive even if the host is not reading status. It does not use the
+output-only USB logger from the sensor smoke tests. USB disconnect does not
+cancel an already running sequence. Reset returns to Waiting, never automatic
+restart. Stop delivery is reported by `phase=Stopped` and idle PWM widths.
 
 Treat this as a restrained electrical and spin-direction test first. Because the CRM2413 plus the GWS 9050 contra-rotating pair can pull substantial current on 3S-4S, secure the rig and remove props if you only need to validate PWM signaling.
 
@@ -537,10 +665,10 @@ The USB CDC link does not actually depend on baud rate, but terminal tools usual
 - The ESP32 link (FlexIO3 RX on `p22`, TX on `p20`, `115200` baud) bridges telemetry (`TelemetryFrame` / `LegacyDroneTelemetry`) to the ground computer running MPC and streams 10-step MPC trajectories (`LegacyGroundCommand`), single-step commands (`ControlCommand`), and text commands (`go`, `land`, `kill`, `arm`, `disarm`, `launch`, `abort`) back to the Teensy.
 - `flight-core/` aligns with `monoprop-flight-software/Lander` and `Monoprop`:
   - Full flight phase state machine (`Standby`, `Armed`, `Ascent`, `Hover`, `Descent`, `Landed`) with automatic altitude/touchdown transitions, operator overrides, and safety termination interlocks (`MissingImu`, `PositionTimeout`, `ExcessiveTilt`, `OperatorAbort`).
-  - `ActuatorController` enforcing phase gating, Ready/Armed checkout with a 0.5s deadman timeout, `+/- 15 deg` TVC gimbal clamping, `[0.0, 1.0]` normalized thrust clamping, slew-rate limiting, `NaN`/`Inf` sanitization, and smooth touchdown ramp-down.
+  - `ActuatorController` enforcing phase gating, Ready/Armed checkout with a 0.5s deadman timeout, a 15 degree polar TVC command limit, `[0.0, 1.0]` normalized thrust clamping, radial gimbal slew-rate limiting, `NaN`/`Inf` sanitization, and smooth touchdown ramp-down.
   - 10-step `MpcCommandSequence` horizon buffering that steps through subsequent horizon setpoints as time advances if wireless packets are delayed until link timeout.
   - `MonopropNavigator` adapts the current `Monoprop/Drone` navigator and uses the `#![no_std]` `Estimation` 15-state ES-EKF at the same upstream revision, `7a956b612d71d02ea7ea9811ab0a9aafbddfb239`.
-- `teensy41-firmware/src/actuators.rs` provides `MonopropActuators`, combining the contra-rotating dual ESC PWM outputs (`FLEXPWM4` submodule 2 on `p2`/`p3` with configurable trim/differential mixing) and the 2-axis TVC gimbal servo PWM outputs (`FLEXPWM1` submodule 3 on `p8`/`p7` clamped to `+/- 15 deg`).
+- `teensy41-firmware/src/actuators.rs` provides `MonopropActuators`, combining the contra-rotating dual ESC PWM outputs (`FLEXPWM4` submodule 2 on `p2`/`p3` with configurable trim/differential mixing) and the 2-axis TVC gimbal servo PWM outputs (`FLEXPWM1` submodule 3 on `p8`/`p7`, limited to a 15 degree command-vector radius).
 
 TVC linkage dimensions live in `teensy41-firmware/src/config.rs`: the top servo with the
 longer 73.1 mm pushrod is Y (`p7`), and the bottom servo with the 55.8 mm pushrod is X (`p8`).

@@ -6,6 +6,7 @@ version.workspace = true
 
 [dependencies]
 serde.workspace = true
+libm = "0.2"
 # Matches the upstream revision used for our navigator/configuration adaptation.
 Estimation.workspace = true
 
