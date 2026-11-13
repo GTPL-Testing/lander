@@ -22,8 +22,8 @@ constexpr char WIFI_PASSWORD[] = "pancakes";
 constexpr char MDNS_HOSTNAME[] = "monoprop-bridge";
 
 // ESP32 network configuration (true = DHCP, false = static IP)
-// Match Monoprop/GroundControl's current ESP32 destination
-constexpr bool USE_ESP_DHCP = ECHO_TEST;
+// Use the current Wi-Fi network's addressing; read the assigned ESP IP over USB.
+constexpr bool USE_ESP_DHCP = true;
 const IPAddress ESP_STATIC_IP(192, 168, 1, 50);
 // verify gateway and subnet against the field router.
 const IPAddress ROUTER_GATEWAY(192, 168, 1, 1);
@@ -33,7 +33,7 @@ const IPAddress ROUTER_SUBNET(255, 255, 255, 0);
 // false = fixed IP, true = learn IP from incoming UDP packets
 // use the ground laptop's actual address
 constexpr bool USE_DYNAMIC_GROUND_IP = false;
-const IPAddress GROUND_STATIC_IP(192, 168, 1, 100);
+const IPAddress GROUND_STATIC_IP(10, 51, 128, 157);
 
 // UDP ports matching the current Monoprop/GroundControl defaults
 constexpr uint16_t ESP_LISTEN_PORT = 8888;
@@ -41,7 +41,7 @@ constexpr uint16_t GROUND_TARGET_PORT = 9999;
 
 // Teensy UART configuration (3.3V logic, crossed TX/RX, common GND)
 // Baud matches Monoprop/Drone.
-// Teensy TX pin 1 -> ESP RX GPIO16; ESP TX GPIO17 -> Teensy RX pin 0.
+// Teensy TX pin 20 -> ESP RX GPIO16; ESP TX GPIO17 -> Teensy RX pin 22.
 constexpr uint32_t UART_BAUD_RATE = 115200;
 constexpr int8_t ESP_RX_PIN = 16;
 constexpr int8_t ESP_TX_PIN = 17;

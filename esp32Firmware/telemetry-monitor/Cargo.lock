@@ -314,6 +314,7 @@ name = "monoprop-flight-core"
 version = "0.1.0"
 dependencies = [
  "Estimation",
+ "libm",
  "serde",
  "toml",
 ]
