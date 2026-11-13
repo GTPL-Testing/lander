@@ -1,5 +1,5 @@
 venv/
-/.venv
+.venv/
 /.idea
 **/.DS_Store/
 Sensing&Controls/AttitudeEstimation/Fouratis.exe
@@ -35,3 +35,4 @@ Algorithms/MOC/Cargo.lock
 *.lock
 *.pyc
 *.mcap
+CLAUDE.md
