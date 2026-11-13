@@ -26,7 +26,12 @@ enum PendingCommand {
     Mpc(LegacyGroundCommand),
 }
 
+// Maximum age when a GPS event is queued for transmission, measured from receiver receipt.
+// Single-use events preserve the existing Postcard schema without making cached fixes fresh.
+const GPS_TELEMETRY_MAX_AGE_US: u64 = 100_000;
+
 pub struct Runtime {
+    pending_gps: Option<monoprop_flight_core::gps::LocalGps>,
     core: FlightCore<MonopropNavigator, NoGuidance, SafetyController>,
     last_command_sequence: u32,
     has_received_command: bool,
@@ -60,6 +65,7 @@ impl Runtime {
         core.set_guidance_authority(GuidanceAuthority::External);
 
         Self {
+            pending_gps: None,
             core,
             last_command_sequence: 0,
             has_received_command: false,
@@ -133,6 +139,7 @@ impl Runtime {
         if command == TextCommand::ResetEkf {
             match self.core.reset_navigation(now_s) {
                 Ok(()) => {
+                    self.pending_gps = None;
                     self.pending_command = None;
                     self.active_is_mpc_horizon = false;
                     self.has_received_command = false;
@@ -289,10 +296,16 @@ impl Runtime {
                 .navigator_mut()
                 .prepare_gps_fix(fix, data.timestamp_us, prelaunch)
         }) {
+            self.pending_gps = Some(local);
             data.gps_data = Some(local.position.position.map(|v| v as f32));
             data.gps_velocity_mps = Some(local.velocity.velocity.map(|v| v as f32));
         }
         self.step(*data)
+    }
+
+    /// Call only after serialization succeeds and the complete frame is queued.
+    pub fn telemetry_queued(&mut self) {
+        self.pending_gps = None;
     }
 
     pub fn telemetry(
@@ -301,6 +314,13 @@ impl Runtime {
         mut sensor_data: SensorData,
         actuator_command: ActuatorCommand,
     ) -> Option<TelemetryFrame> {
+        if let Some(gps) = self.pending_gps {
+            // The cache is telemetry-only; never feed it back into the EKF.
+            let age = sensor_data.timestamp_us.checked_sub(gps.position.t_us);
+            let fresh = age.is_some_and(|age| age <= GPS_TELEMETRY_MAX_AGE_US);
+            sensor_data.gps_data = fresh.then_some(gps.position.position.map(|v| v as f32));
+            sensor_data.gps_velocity_mps = fresh.then_some(gps.velocity.velocity.map(|v| v as f32));
+        }
         // No fabricated navigation packet before alignment. Timestamp the state
         // at its last IMU sample, not the time a cached estimate is transmitted.
         sensor_data.timestamp_us = self.core.navigator().estimate_timestamp_us()?;

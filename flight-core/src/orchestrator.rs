@@ -597,16 +597,6 @@ where
     }
 
     pub fn step(&mut self, mut sensor_data: SensorData) -> StepOutput {
-        if self.state.flight_terminated {
-            return StepOutput {
-                state: self.state.vehicle_state,
-                phase: self.state.flight_phase,
-                actuator_command: ActuatorCommand::default(),
-                terminated: true,
-                termination_reason: self.state.termination_reason,
-            };
-        }
-
         let now_s = sensor_data.timestamp_s();
         // Disabled GPS must not reach navigation or keep position-denial timers alive.
         if !crate::config::CONFIG.gps_enabled {
@@ -647,6 +637,18 @@ where
             }
 
             self.state.last_sensor_update_s = now_s;
+        }
+
+        // Termination cuts actuation, not sensing. Keep the estimator and its
+        // measurement timestamp advancing so ground receives fresh state feedback.
+        if self.state.flight_terminated {
+            return StepOutput {
+                state: self.state.vehicle_state,
+                phase: self.state.flight_phase,
+                actuator_command: ActuatorCommand::default(),
+                terminated: true,
+                termination_reason: self.state.termination_reason,
+            };
         }
 
         if let Some(reason) = self.check_flight_termination(&sensor_data, now_s) {

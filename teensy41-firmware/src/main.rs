@@ -312,7 +312,7 @@ fn main() -> ! {
         flexio2,
         flexio3,
         flexpwm1,
-        flexpwm4,
+        flexpwm2,
         pins,
         lpuart7,
         lpspi3,
@@ -370,11 +370,13 @@ fn main() -> ! {
     sensors.set_lidar_enabled(CONFIG.lidar_enabled);
     sensors.set_lidar_recovery(|bus| recover_vl53l1_i2c(bus, board::Lpi2cClockSpeed::KHz100));
     sensors.init();
-    let mut actuators = monoprop_actuators(flexpwm4, pins.p2, pins.p3, flexpwm1, pins.p8, pins.p7);
+    let mut actuators =
+        monoprop_actuators(flexpwm2, pins.p36, pins.p37, flexpwm1, pins.p8, pins.p7);
     actuators.init();
     let mut runtime = Runtime::new();
     let mut parser = CommandParser::<COMMAND_BUFFER_BYTES>::new();
     let mut frame_count = 0_u32;
+    log::info!("Navigation launch gate: alignment + fresh IMU; GPS telemetry event cache <=100ms");
     let mut telemetry_sequence = 0_u32;
     let mut decoded_commands = 0_u32;
     let mut tx_bytes = 0_u32;
@@ -429,6 +431,7 @@ fn main() -> ! {
                 tx_packet[..packet_len].copy_from_slice(&packet[..packet_len]);
                 tx_len = packet_len;
                 tx_offset = 0;
+                runtime.telemetry_queued();
                 telemetry_sequence = telemetry_sequence.wrapping_add(1);
             } else {
                 encode_errors = encode_errors.wrapping_add(1);

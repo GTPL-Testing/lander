@@ -7,7 +7,6 @@ use teensy4_bsp::hal::usbd::{BusAdapter, gpt::Instance::Gpt0};
 use usb_device::device::{UsbDevice, UsbDeviceState};
 use usbd_serial::SerialPort;
 
-pub const ARM: u8 = 1;
 pub const STOP: u8 = 2;
 
 pub struct UsbMailbox {
@@ -98,7 +97,7 @@ impl EscUsb {
             self.output = Output::new();
             let _ = writeln!(
                 self.output,
-                "ESC USB console v5. Commands: arm, disarm, abort, kill + Enter.\r\nArm starts 10s idle then 2/5/10/15/20/25/30% PWM once; stop latches until reset. No RPM/current sensing.\r"
+                "ESC USB console v9. Lower=p36 upper=p37. Automatic 15/17.5/20% PWM loop; 5s idle between cycles.\r\nStop: disarm, abort, kill + Enter. Reset restarts the test. No RPM/current sensing.\r"
             );
         }
         // Always drain commands, even if the host isn't reading status replies.
@@ -107,7 +106,6 @@ impl EscUsb {
             for &byte in &input[..len] {
                 if let Some(LinkCommand::Text(command)) = self.parser.ingest(byte) {
                     match command {
-                        TextCommand::Arm => mailbox.commands |= ARM,
                         TextCommand::Disarm | TextCommand::Abort | TextCommand::Kill => {
                             mailbox.commands |= STOP
                         }
@@ -125,7 +123,7 @@ impl EscUsb {
             if let Some(s) = mailbox.status.take() {
                 let _ = writeln!(
                     self.output,
-                    "ESC phase={:?} step={}/{} throttle={:.0}% PWM=[{},{}]us remaining={}ms stop={} UART_RX={} TX={}\r",
+                    "ESC phase={:?} step={}/{} throttle={:.1}% PWM_lower36_upper37=[{},{}]us remaining={}ms stop={} UART_RX={} TX={}\r",
                     s.phase,
                     s.step,
                     s.steps_total,

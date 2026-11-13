@@ -7,12 +7,10 @@ use teensy4_panic as _;
 mod app {
     use monoprop_common::{EscTestPhase, EscTestTelemetry, TextCommand};
     use monoprop_teensy41_firmware::{
-        actuators::{
-            ActuatorInterface, EscPairCommand, MonopropEscActuators, monoprop_esc_actuators,
-        },
+        actuators::{ActuatorInterface, MonopropEscActuators, monoprop_esc_actuators},
         config::{COMMAND_BUFFER_BYTES, UART_BAUD},
         esc_test::{EscTest, THROTTLE_STEPS},
-        esc_usb::{ARM, EscUsb, STOP, UsbMailbox},
+        esc_usb::{EscUsb, STOP, UsbMailbox},
         esp32_uart::{Esp32Uart, RxEvent},
         link::{CommandParser, LinkCommand},
     };
@@ -51,7 +49,7 @@ mod app {
         let board::Resources {
             usb,
             pins,
-            flexpwm4,
+            flexpwm2,
             flexio2,
             flexio3,
             mut ccm,
@@ -76,7 +74,7 @@ mod app {
             .max_packet_size_0(64)
             .build();
         let console = EscUsb::new(serial, device);
-        let mut escs = monoprop_esc_actuators(flexpwm4, pins.p2, pins.p3);
+        let mut escs = monoprop_esc_actuators(flexpwm2, pins.p36, pins.p37);
         escs.init();
         let uart = Esp32Uart::new(flexio3, flexio2, pins.p22, pins.p20, &mut ccm, UART_BAUD);
         Systick::start(
@@ -84,9 +82,11 @@ mod app {
             board::ARM_FREQUENCY,
             rtic_monotonics::create_systick_token!(),
         );
-        log::info!("esc-smoke v3: waiting at idle for ground Arm; left=p2 right=p3");
+        log::info!("esc-smoke v9: automatic repeating test; lower=p36 upper=p37");
         log::info!("ESP UART: Teensy RX=p22 <- GPIO17; TX=p20 -> GPIO16; 115200 8N1");
-        log::info!("Arm: 10s idle, then 2/5/10/15/20/25/30% PWM commands, 2s each, 3s rests; one shot");
+        log::info!(
+            "Automatic 15/17.5/20% PWM commands, 2s each, 3s between steps, 5s idle before repeat"
+        );
         log::info!("Disarm/Abort/Kill latch idle until reset. No RPM/current/thrust measurement.");
         run::spawn().unwrap();
         (
@@ -124,8 +124,6 @@ mod app {
                 .lock(|mailbox| core::mem::take(&mut mailbox.commands));
             if commands & STOP != 0 {
                 test.stop();
-            } else if commands & ARM != 0 {
-                test.start(now_ms);
             }
             // Bounded RX; parsing is outside the interrupt-protected UART lock.
             for _ in 0..128 {
@@ -135,7 +133,6 @@ mod app {
                     Some(RxEvent::Byte(byte)) => {
                         if let Some(LinkCommand::Text(command)) = parser.ingest(byte) {
                             match command {
-                                TextCommand::Arm => test.start(now_ms),
                                 TextCommand::Disarm | TextCommand::Abort | TextCommand::Kill => {
                                     test.stop()
                                 }
@@ -147,9 +144,7 @@ mod app {
                 }
             }
             test.update(now_ms);
-            cx.local
-                .escs
-                .set_normalized_pair(EscPairCommand::mirrored(test.throttle()));
+            cx.local.escs.set_throttle(test.throttle());
             let pulses = cx.local.escs.last_pulses();
             if now_ms >= next_telemetry_ms && tx_offset == tx_len {
                 next_telemetry_ms = now_ms + 100;
@@ -192,7 +187,7 @@ mod app {
             if now_ms >= next_log_ms {
                 next_log_ms = now_ms + 1000;
                 log::info!(
-                    "ESC phase={:?} step={} throttle={:.0}% pulses=[{},{}]us remaining={}ms tx_bytes={}",
+                    "ESC phase={:?} step={} throttle={:.1}% pulses=[{},{}]us remaining={}ms tx_bytes={}",
                     test.phase,
                     test.step_number(),
                     test.throttle() * 100.0,

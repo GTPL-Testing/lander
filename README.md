@@ -337,8 +337,8 @@ fusion counts should keep increasing and accepted ages stay low. Increasing
 rejections with large innovations points to disagreement with the predicted state.
 Diagnostics do not change filter tuning, alignment or motor gating.
 
-Launch additionally requires a GPS position update accepted within the last
-1.5 s; the launch command also checks IMU freshness and flight state.
+Launch requires navigation alignment, a fresh IMU sample and the correct flight
+state. GPS updates improve the estimate but do not gate launch or ground MPC.
 
 The full vehicle polls NAV-PVT at 5 Hz without changing saved receiver settings;
 the receiver's own navigation rate still limits unique fixes. Only valid 3D
@@ -507,22 +507,28 @@ cargo test -p monoprop-teensy41-firmware --lib
 
 `cargo build-esc-test` builds a dedicated Teensy binary that drives the two PWM ESC inputs for the contra-rotating CRM2413 test stand.
 
-- `p2` = left / first ESC PWM signal
-- `p3` = right / second ESC PWM signal
+- `p36` = lower propeller ESC PWM signal (existing `left` mixer/telemetry channel)
+- `p37` = upper propeller ESC PWM signal (existing `right` mixer/telemetry channel)
 
-These pins are currently chosen as provisional test wiring because they share `FLEXPWM4` submodule 2 and do not conflict with the IMU SPI bus, the lidar bus, or the ESP32 UART. The main firmware now uses the same dual-ESC driver as the smoke test, so the runtime actuator path stays aligned with the future control loop integration.
+These pins match the installed wiring and share `FLEXPWM2` submodule 3 (outputs A/B). The main firmware uses the same dual-ESC driver and pin mapping as the smoke test. The TVC servos remain on `FLEXPWM1` submodule 3, independently of the ESCs.
 
 The current ESC test will:
 
-- wait at idle for a ground `Arm` or USB serial `arm` command (no motor start on boot),
-- hold both ESCs at a `1000us` idle pulse for `10s`,
-- command both outputs at 2%, 5%, 10%, 15%, 20%, 25%, then 30% of the PWM span
-  (`1020us` through `1300us` with the default configuration), each for `2s`,
-- return to idle for `3s` after each step, then remain at idle indefinitely,
+- start the sequence automatically on boot, with no `Arm` command or arming delay,
+- command both outputs at 15%, 17.5%, then 20% of the PWM span
+  (`1150us`, `1175us`, `1200us` with the default configuration), each for `2s`,
+- return to idle for `3s` between steps, then `5s` after the final step before repeating,
 - print the normalized pulse command and exact pulse widths over USB serial.
 
-The test caps commands at 30% and runs only once per boot. Resetting returns it
-to `Waiting`; another explicit `Arm` is required. It reuses the main firmware's
+The shared `EscPwmConfig::min_running_pulse_us` is `1150us`, based on the observed
+slow rotation at 15% and no rotation at 10%. Positive normalized commands below
+this floor are raised to it; zero/negative/nonfinite inputs still produce
+`1000us` idle. The 1000–2000us percentage scale is preserved, so 20% remains
+`1200us`. Raw pulse commands remain available without the running floor for
+endpoint calibration. This is a provisional running floor, not a thrust calibration.
+
+The test caps commands at 20% and repeats until a stop command or power removal. Resetting or power
+cycling starts the sequence again immediately. It reuses the main firmware's
 normalized dual-ESC driver, ESP32 UART, command parser and shared Postcard types.
 These percentages do not specify RPM or measured thrust; a low command may not
 start a motor. Keep an accessible ESC power cutoff. Flashing this binary replaces
@@ -533,31 +539,31 @@ at 115200 baud and a common ground. The normal ESP32 bridge forwards it to the
 configured ground computer on UDP 9999. Rebuild the Windows monitor using
 `monoprop-firmware/esp32Firmware/tools/build-monitor.ps1`, then run
 `tools/monitor-udp.ps1 -Schema esc`. This is a dedicated `EscTestTelemetry`
-schema, not flight navigation telemetry. It reports `Waiting`, `IdleHold`,
-`Running`, `Rest`, `Complete`, or `Stopped`, step number, remaining milliseconds,
+schema, not flight navigation telemetry. It reports `Running`, `Rest`,
+or `Stopped`, step number, remaining milliseconds,
 commanded throttle, actual configured PWM widths, and UART counters. There is
 no measured current, RPM, thrust or confirmation of physical motor motion.
 
-In the existing ground command console, addressed to the ESP32's current IP:
+To stop from the existing ground command console, addressed to the ESP32's current IP:
 
 ```text
-send {"kind":"text","command":"Arm"}
+send {"kind":"text","command":"Kill"}
 ```
 
 `Disarm`, `Abort`, or `Kill` immediately latch idle when received (normally within
 one 10 ms service tick). Other commands are ignored. A stop cannot be cleared
-by a delayed `Arm`; reset the Teensy to run again. This is a finite local schedule,
+by a delayed `Arm`; reset the Teensy to run again. This is a repeating local schedule,
 not a link-loss deadman: lost Wi-Fi does not cancel it, and remote stop delivery
-is not guaranteed. Verify `Waiting` telemetry before starting the test.
+is not guaranteed. Connecting a serial terminal is not required for the test to start.
 
 The ESC test also exposes a two-way USB CDC console (115200, 8N1, no flow
-control). Open its Windows COM port in PuTTY. Type lowercase `arm` and Enter
-to start, or `disarm`, `abort`, or `kill` and Enter to latch idle. The USB
+control). Open its Windows COM port in PuTTY. Type `disarm`, `abort`, or `kill`
+and Enter to latch idle. No start command is required; `arm` is ignored. The USB
 console continuously prints the same status as the Wi-Fi telemetry, and stays
 responsive even if the host is not reading status. It does not use the
 output-only USB logger from the sensor smoke tests. USB disconnect does not
-cancel an already running sequence. Reset returns to Waiting, never automatic
-restart. Stop delivery is reported by `phase=Stopped` and idle PWM widths.
+cancel an already running sequence. Reset automatically restarts the sequence.
+Stop delivery is reported by `phase=Stopped` and idle PWM widths.
 
 Treat this as a restrained electrical and spin-direction test first. Because the CRM2413 plus the GWS 9050 contra-rotating pair can pull substantial current on 3S-4S, secure the rig and remove props if you only need to validate PWM signaling.
 
@@ -668,7 +674,7 @@ The USB CDC link does not actually depend on baud rate, but terminal tools usual
   - `ActuatorController` enforcing phase gating, Ready/Armed checkout with a 0.5s deadman timeout, a 15 degree polar TVC command limit, `[0.0, 1.0]` normalized thrust clamping, radial gimbal slew-rate limiting, `NaN`/`Inf` sanitization, and smooth touchdown ramp-down.
   - 10-step `MpcCommandSequence` horizon buffering that steps through subsequent horizon setpoints as time advances if wireless packets are delayed until link timeout.
   - `MonopropNavigator` adapts the current `Monoprop/Drone` navigator and uses the `#![no_std]` `Estimation` 15-state ES-EKF at the same upstream revision, `7a956b612d71d02ea7ea9811ab0a9aafbddfb239`.
-- `teensy41-firmware/src/actuators.rs` provides `MonopropActuators`, combining the contra-rotating dual ESC PWM outputs (`FLEXPWM4` submodule 2 on `p2`/`p3` with configurable trim/differential mixing) and the 2-axis TVC gimbal servo PWM outputs (`FLEXPWM1` submodule 3 on `p8`/`p7`, limited to a 15 degree command-vector radius).
+- `teensy41-firmware/src/actuators.rs` provides `MonopropActuators`, combining the contra-rotating dual ESC PWM outputs (`FLEXPWM2` submodule 3 on lower `p36` / upper `p37` with one collective pulse width for both motors; no differential mixing) and the 2-axis TVC gimbal servo PWM outputs (`FLEXPWM1` submodule 3 on `p8`/`p7`, limited to a 15 degree command-vector radius).
 
 TVC linkage dimensions live in `teensy41-firmware/src/config.rs`: the top servo with the
 longer 73.1 mm pushrod is Y (`p7`), and the bottom servo with the 55.8 mm pushrod is X (`p8`).
@@ -884,3 +890,17 @@ ESP32 RX on p22. Cached ranges are available only for diagnostics,
 never as fresh EKF observations. The AK09918 driver and smoke test are available;
 magnetometer fusion remains disabled in the flight configuration pending integration
 and calibration. The onboard ES-EKF and alignment gates remain in place.
+
+
+### Telemetry-driven ground MPC
+
+GroundControl uses the transmitted fused position and velocity directly, without
+requiring GPS to be present. Firmware launch readiness requires IMU alignment and
+a fresh IMU sample; GPS remains enabled for EKF corrections when fixes and a pad
+origin are available. GPS origin is never established or rebased during flight.
+
+Local GPS fixes are retained across skipped telemetry ticks until successfully
+encoded and queued, once only, and only up to 100 ms after receiver receipt.
+This cache is for telemetry only: it never causes repeated EKF fusion, and EKF
+reset clears it. The wire format and ESP32 relay remain unchanged. Missing GPS
+corrections can allow the reported inertial position to drift.

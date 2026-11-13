@@ -99,8 +99,8 @@ pub enum TelemetryFormat {
 // - p0 -> BMI323 CSB
 // - p1 -> BMI323 SDO / Teensy MISO
 //
-// Current ESC test wiring uses a shared FlexPWM4 submodule on:
-// - p2 -> FLEXPWM4_PWMA02 -> left / upper ESC PWM input
-// - p3 -> FLEXPWM4_PWMB02 -> right / lower ESC PWM input
+// Flight and ESC test share FLEXPWM2 submodule 3 with identical pulse timing:
+// - p36 -> FLEXPWM2_PWMA03 -> lower ESC PWM input
+// - p37 -> FLEXPWM2_PWMB03 -> upper ESC PWM input
 // Modern telemetry exposes phase, real sensor inputs, navigation and applied outputs to ground.
 pub const TELEMETRY_FORMAT: TelemetryFormat = TelemetryFormat::Modern;

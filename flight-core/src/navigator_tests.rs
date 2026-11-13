@@ -200,7 +200,7 @@ fn align_on_pad(nav: &mut MonopropNavigator) {
         assert_eq!(state.is_some(), tick == 5);
     }
     assert!(nav.is_aligned());
-    assert_eq!(nav.is_ready(), !nav.config().gps_enabled);
+    assert!(nav.is_ready());
     assert!(nav.status().ground_measured);
 }
 
@@ -302,7 +302,7 @@ fn explicitly_enabled_gps_can_still_fuse_valid_fixes() {
         60_001 + nav.config().gps_max_age_us,
         true,
     );
-    assert!(!nav.is_ready());
+    assert!(nav.is_ready());
 }
 
 #[test]
@@ -505,7 +505,7 @@ fn missing_lidar_or_required_magnetic_field_blocks_alignment() {
 }
 
 #[test]
-fn disabled_lidar_allows_alignment_ignores_ranges_and_still_requires_gps() {
+fn disabled_lidar_allows_alignment_without_gps_and_ignores_ranges() {
     let mut nav = MonopropNavigator::new(Config {
         lidar_enabled: false,
         gps_enabled: true,
@@ -519,7 +519,7 @@ fn disabled_lidar_allows_alignment_ignores_ranges_and_still_requires_gps() {
     }
     assert!(nav.is_aligned());
     assert!(!nav.status().ground_measured);
-    assert!(!nav.is_ready());
+    assert!(nav.is_ready());
 
     // Even an accidentally supplied range must not change the estimate/covariance.
     let before = nav.esekf().unwrap().x;
@@ -551,7 +551,7 @@ fn disabled_lidar_allows_alignment_ignores_ranges_and_still_requires_gps() {
         0.01,
         true,
     );
-    assert!(!nav.is_ready());
+    assert!(nav.is_ready());
 }
 
 #[test]

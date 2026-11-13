@@ -2,6 +2,21 @@ extern crate std;
 
 use super::*;
 
+#[test]
+fn esc_running_floor_preserves_stop_and_existing_percentage_scale() {
+    let config = EscPwmConfig::default();
+    for stopped in [0.0, -0.1, f32::NAN, f32::INFINITY] {
+        assert_eq!(pulse_from_norm(config, stopped), 1000);
+    }
+    for low in [0.001, 0.02, 0.05, 0.10, 0.15] {
+        assert_eq!(pulse_from_norm(config, low), 1150);
+    }
+    assert_eq!(pulse_from_norm(config, 0.175), 1175);
+    assert_eq!(pulse_from_norm(config, 0.20), 1200);
+    assert_eq!(pulse_from_norm(config, 1.0), 2000);
+    assert_eq!(pulse_from_norm(config, 1.5), 2000);
+}
+
 /// Independent forward geometry: solve for gimbal angle from a horn angle by
 /// preserving rod length. Uses host f64 trig, not the firmware's inverse solver.
 fn forward_angle(horn_deg: f64, arm: f64, horn: f64, rod: f64) -> f64 {

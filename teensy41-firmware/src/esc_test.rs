@@ -1,11 +1,11 @@
-//! One-shot bench schedule, independent of clocks, PWM hardware and transport.
+//! Repeating bench schedule, independent of clocks, PWM hardware and transport.
 use monoprop_common::EscTestPhase;
 
-pub const THROTTLE_STEPS: [f32; 7] = [0.02, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30];
-pub const MAX_THROTTLE: f32 = 0.30;
-pub const ARMING_MS: u64 = 10_000;
+pub const THROTTLE_STEPS: [f32; 3] = [0.15, 0.175, 0.20];
+pub const MAX_THROTTLE: f32 = 0.20;
 pub const RUN_MS: u64 = 2_000;
 pub const REST_MS: u64 = 3_000;
+pub const LOOP_DELAY_MS: u64 = 5_000;
 
 pub struct EscTest {
     pub phase: EscTestPhase,
@@ -24,14 +24,6 @@ impl Default for EscTest {
 }
 
 impl EscTest {
-    /// Only the first start is accepted; repeated/delayed Arm packets cannot restart.
-    pub fn start(&mut self, now_ms: u64) {
-        if self.phase == EscTestPhase::Waiting {
-            self.phase = EscTestPhase::IdleHold;
-            self.deadline_ms = now_ms + ARMING_MS;
-        }
-    }
-
     pub fn stop(&mut self) {
         self.phase = EscTestPhase::Stopped;
     }
@@ -41,22 +33,27 @@ impl EscTest {
             return;
         }
         match self.phase {
-            EscTestPhase::IdleHold => {
+            // First service tick starts the sequence without an arming delay.
+            EscTestPhase::Waiting => {
                 self.phase = EscTestPhase::Running;
                 self.deadline_ms = now_ms + RUN_MS;
             }
             EscTestPhase::Running => {
                 self.phase = EscTestPhase::Rest;
-                self.deadline_ms = now_ms + REST_MS;
+                self.deadline_ms = now_ms
+                    + if self.step + 1 == THROTTLE_STEPS.len() {
+                        LOOP_DELAY_MS
+                    } else {
+                        REST_MS
+                    };
             }
             EscTestPhase::Rest => {
                 self.step += 1;
                 if self.step == THROTTLE_STEPS.len() {
-                    self.phase = EscTestPhase::Complete;
-                } else {
-                    self.phase = EscTestPhase::Running;
-                    self.deadline_ms = now_ms + RUN_MS;
+                    self.step = 0;
                 }
+                self.phase = EscTestPhase::Running;
+                self.deadline_ms = now_ms + RUN_MS;
             }
             _ => (),
         }
@@ -96,17 +93,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn idle_until_arm_then_bounded_sequence_once() {
+    fn starts_on_first_tick_then_repeats_after_idle_delay() {
         let mut test = EscTest::default();
         test.update(1_000_000);
-        assert_eq!(test.phase, EscTestPhase::Waiting);
-        assert_eq!(test.throttle(), 0.0);
-        test.start(1_000_000);
-        test.start(1_000_100); // Must not extend countdown.
-        test.update(1_009_999);
-        assert_eq!(test.throttle(), 0.0);
+        assert_eq!(test.phase, EscTestPhase::Running);
+        assert_eq!(test.throttle(), THROTTLE_STEPS[0]);
         for (i, expected) in THROTTLE_STEPS.iter().enumerate() {
-            let start = 1_010_000 + i as u64 * (RUN_MS + REST_MS);
+            let start = 1_000_000 + i as u64 * (RUN_MS + REST_MS);
             test.update(start);
             assert_eq!(test.throttle(), *expected);
             assert!(test.throttle() <= MAX_THROTTLE);
@@ -114,26 +107,36 @@ mod tests {
             assert_eq!(test.throttle(), 0.0);
             assert_eq!(test.phase, EscTestPhase::Rest);
         }
-        let complete_ms = 1_010_000 + THROTTLE_STEPS.len() as u64 * (RUN_MS + REST_MS);
-        test.update(complete_ms);
-        test.start(complete_ms + 5_000);
-        assert_eq!(test.phase, EscTestPhase::Complete);
+        let rest_start =
+            1_000_000 + (THROTTLE_STEPS.len() as u64 - 1) * (RUN_MS + REST_MS) + RUN_MS;
+        assert_eq!(test.remaining_ms(rest_start), LOOP_DELAY_MS as u32);
+        test.update(rest_start + LOOP_DELAY_MS - 1);
+        assert_eq!(test.phase, EscTestPhase::Rest);
         assert_eq!(test.throttle(), 0.0);
+        test.update(rest_start + LOOP_DELAY_MS);
+        assert_eq!(test.phase, EscTestPhase::Running);
+        assert_eq!(test.step_number(), 1);
+        assert_eq!(test.throttle(), THROTTLE_STEPS[0]);
     }
 
     #[test]
     fn stop_latches_before_and_during_each_stage() {
-        for time in [0, 1, 10_000, 12_000, 15_000, 17_000, 20_000, 22_000, 25_000] {
+        for time in [
+            0, 1, 10_000, 12_000, 15_000, 17_000, 20_000, 22_000, 25_000, 27_000, 30_000,
+        ] {
             let mut test = EscTest::default();
-            test.start(0);
             for tick in (0..=time).step_by(10) {
                 test.update(tick);
             }
             test.stop();
-            test.start(time + 1);
             test.update(time + 100_000);
             assert_eq!(test.throttle(), 0.0);
             assert_eq!(test.phase, EscTestPhase::Stopped);
         }
+        let mut test = EscTest::default();
+        test.stop();
+        test.update(0);
+        assert_eq!(test.phase, EscTestPhase::Stopped);
+        assert_eq!(test.throttle(), 0.0);
     }
 }

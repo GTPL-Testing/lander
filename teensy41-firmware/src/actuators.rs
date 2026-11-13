@@ -4,10 +4,14 @@ use teensy4_bsp as bsp;
 use bsp::board;
 use bsp::hal::flexpwm::{self, ClockSelect, LoadMode, PairOperation, Prescaler};
 use bsp::hal::iomuxc;
-use bsp::pins::common::{P2, P3, P7, P8};
+use bsp::pins::common::{P7, P8};
+use bsp::pins::t41::{P36, P37};
 
-pub const MONOPROP_ESC_LEFT_PIN: u8 = 2;
-pub const MONOPROP_ESC_RIGHT_PIN: u8 = 3;
+pub const MONOPROP_ESC_LOWER_PIN: u8 = 36;
+pub const MONOPROP_ESC_UPPER_PIN: u8 = 37;
+// Preserve existing telemetry field ordering: left = lower, right = upper.
+pub const MONOPROP_ESC_LEFT_PIN: u8 = MONOPROP_ESC_LOWER_PIN;
+pub const MONOPROP_ESC_RIGHT_PIN: u8 = MONOPROP_ESC_UPPER_PIN;
 pub const MONOPROP_TVC_X_PIN: u8 = 8;
 pub const MONOPROP_TVC_Y_PIN: u8 = 7;
 pub const MONOPROP_TVC_MAX_ANGLE_DEG: f32 = MAX_TVC_GIMBAL_DEG;
@@ -18,8 +22,8 @@ pub struct EscPwmConfig {
     pub min_pulse_us: u16,
     pub max_pulse_us: u16,
     pub idle_pulse_us: u16,
-    pub trim_offset_norm: f32,
-    pub differential_gain: f32,
+    /// Lowest nonzero command observed to spin the propellers. Zero still uses idle.
+    pub min_running_pulse_us: u16,
     pub prescaler: Prescaler,
 }
 
@@ -30,41 +34,9 @@ impl Default for EscPwmConfig {
             min_pulse_us: 1_000,
             max_pulse_us: 2_000,
             idle_pulse_us: 1_000,
-            trim_offset_norm: 0.0,
-            differential_gain: 0.0,
+            min_running_pulse_us: 1_150,
             prescaler: Prescaler::Prescaler128,
         }
-    }
-}
-
-impl EscPwmConfig {
-    pub fn mix_command(&self, thrust_norm: f32, yaw_rate_cmd_rps: f32) -> EscPairCommand {
-        let thrust = if thrust_norm.is_finite() {
-            thrust_norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        if thrust <= 0.0 {
-            return EscPairCommand::mirrored(0.0);
-        }
-
-        let yaw_cmd = if yaw_rate_cmd_rps.is_finite() {
-            yaw_rate_cmd_rps
-        } else {
-            0.0
-        };
-        let trim = if self.trim_offset_norm.is_finite() {
-            self.trim_offset_norm
-        } else {
-            0.0
-        };
-        let gain = if self.differential_gain.is_finite() {
-            self.differential_gain
-        } else {
-            0.0
-        };
-        let diff = trim + gain * yaw_cmd;
-        EscPairCommand::mixed(thrust, diff)
     }
 }
 
@@ -79,26 +51,6 @@ impl EscPairCommand {
         Self {
             left_norm: thrust_norm,
             right_norm: thrust_norm,
-        }
-    }
-
-    pub fn mixed(thrust_norm: f32, differential_norm: f32) -> Self {
-        let base = if thrust_norm.is_finite() {
-            thrust_norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        if base <= 0.0 {
-            return Self::mirrored(0.0);
-        }
-        let diff = if differential_norm.is_finite() {
-            differential_norm
-        } else {
-            0.0
-        };
-        Self {
-            left_norm: (base - diff).clamp(0.0, 1.0),
-            right_norm: (base + diff).clamp(0.0, 1.0),
         }
     }
 }
@@ -132,15 +84,15 @@ pub struct DualEscPwm<PinA, PinB, const N: u8, const M: u8> {
 impl<PinA, PinB, const N: u8, const M: u8> DualEscPwm<PinA, PinB, N, M>
 where
     PinA: iomuxc::flexpwm::Pin<
-        Module = iomuxc::consts::Const<N>,
-        Output = iomuxc::flexpwm::A,
-        Submodule = iomuxc::consts::Const<M>,
-    >,
+            Module = iomuxc::consts::Const<N>,
+            Output = iomuxc::flexpwm::A,
+            Submodule = iomuxc::consts::Const<M>,
+        >,
     PinB: iomuxc::flexpwm::Pin<
-        Module = iomuxc::consts::Const<N>,
-        Output = iomuxc::flexpwm::B,
-        Submodule = iomuxc::consts::Const<M>,
-    >,
+            Module = iomuxc::consts::Const<N>,
+            Output = iomuxc::flexpwm::B,
+            Submodule = iomuxc::consts::Const<M>,
+        >,
 {
     pub fn new(
         pwm: flexpwm::Pwm<N>,
@@ -149,6 +101,9 @@ where
         right_pin: PinB,
         config: EscPwmConfig,
     ) -> Self {
+        assert!(config.min_pulse_us <= config.idle_pulse_us);
+        assert!(config.idle_pulse_us < config.min_running_pulse_us);
+        assert!(config.min_running_pulse_us <= config.max_pulse_us);
         let cycle_counts = pwm_counts_per_cycle(config);
         let last_pulses = EscPulsePair::mirrored(config.idle_pulse_us);
         let mut this = Self {
@@ -163,17 +118,12 @@ where
         };
 
         this.configure_submodule();
-        this.write_pulses(last_pulses);
+        this.write_pulse(last_pulses.left_us);
         this
     }
 
     pub fn config(&self) -> EscPwmConfig {
         self.config
-    }
-
-    pub fn set_trim_and_differential(&mut self, trim_offset_norm: f32, differential_gain: f32) {
-        self.config.trim_offset_norm = trim_offset_norm;
-        self.config.differential_gain = differential_gain;
     }
 
     pub fn last_pair(&self) -> EscPairCommand {
@@ -185,51 +135,16 @@ where
     }
 
     pub fn idle(&mut self) {
-        self.set_pulse_pair(EscPulsePair::mirrored(self.config.idle_pulse_us));
-        self.last_pair = EscPairCommand::mirrored(0.0);
+        self.set_throttle(0.0);
     }
 
-    pub fn set_normalized_pair(&mut self, command: EscPairCommand) {
-        let left = if command.left_norm.is_finite() {
-            command.left_norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let right = if command.right_norm.is_finite() {
-            command.right_norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let pair = EscPairCommand {
-            left_norm: left,
-            right_norm: right,
-        };
-        let pulses = EscPulsePair {
-            left_us: pulse_from_norm(self.config, pair.left_norm),
-            right_us: pulse_from_norm(self.config, pair.right_norm),
-        };
-
-        self.write_pulses(pulses);
-        self.last_pair = pair;
-        self.last_pulses = pulses;
-    }
-
-    pub fn set_pulse_pair(&mut self, pulses: EscPulsePair) {
-        let clamped = EscPulsePair {
-            left_us: pulses
-                .left_us
-                .clamp(self.config.min_pulse_us, self.config.max_pulse_us),
-            right_us: pulses
-                .right_us
-                .clamp(self.config.min_pulse_us, self.config.max_pulse_us),
-        };
-
-        self.write_pulses(clamped);
-        self.last_pair = EscPairCommand {
-            left_norm: norm_from_pulse(self.config, clamped.left_us),
-            right_norm: norm_from_pulse(self.config, clamped.right_us),
-        };
-        self.last_pulses = clamped;
+    /// Collective only: both counter-rotating ESCs always get the same pulse.
+    /// No per-motor trim or yaw/differential command can split these outputs.
+    pub fn set_throttle(&mut self, thrust_norm: f32) {
+        let pulse = pulse_from_norm(self.config, thrust_norm);
+        self.write_pulse(pulse);
+        self.last_pair = EscPairCommand::mirrored(norm_from_pulse(self.config, pulse));
+        self.last_pulses = EscPulsePair::mirrored(pulse);
     }
 
     fn configure_submodule(&mut self) {
@@ -243,8 +158,7 @@ where
             .set_pair_operation(PairOperation::Independent);
         self.submodule.set_load_mode(LoadMode::reload_full());
         self.submodule.set_load_frequency(1);
-        self.submodule
-            .set_initial_count(&self.pwm, -half_cycle);
+        self.submodule.set_initial_count(&self.pwm, -half_cycle);
         self.submodule
             .set_value(flexpwm::FULL_RELOAD_VALUE_REGISTER, half_cycle);
 
@@ -254,32 +168,35 @@ where
         self.submodule.set_running(&mut self.pwm, true);
     }
 
-    fn write_pulses(&mut self, pulses: EscPulsePair) {
-        let left_counts = pulse_to_counts(self.config, pulses.left_us);
-        let right_counts = pulse_to_counts(self.config, pulses.right_us);
-
+    fn write_pulse(&mut self, pulse_us: u16) {
+        // Both channels share FLEXPWM2 SM3, its clock, period and reload latch.
+        let counts = pulse_to_counts(self.config, pulse_us);
+        let turn_on = -(counts / 2);
+        let turn_off = counts / 2;
         self.submodule.clear_load_ok(&mut self.pwm);
-        self.left_output
-            .set_turn_on(&self.submodule, -(left_counts / 2));
-        self.left_output
-            .set_turn_off(&self.submodule, left_counts / 2);
-        self.right_output
-            .set_turn_on(&self.submodule, -(right_counts / 2));
-        self.right_output
-            .set_turn_off(&self.submodule, right_counts / 2);
+        self.left_output.set_turn_on(&self.submodule, turn_on);
+        self.left_output.set_turn_off(&self.submodule, turn_off);
+        self.right_output.set_turn_on(&self.submodule, turn_on);
+        self.right_output.set_turn_off(&self.submodule, turn_off);
         self.submodule.set_load_ok(&mut self.pwm);
     }
 }
 
-pub type MonopropEscActuators = DualEscPwm<P2, P3, 4, 2>;
+pub type MonopropEscActuators = DualEscPwm<P36, P37, 2, 3>;
 
 pub fn monoprop_esc_actuators(
-    flexpwm4: (flexpwm::Pwm<4>, flexpwm::Submodules<4>),
-    left_pin: P2,
-    right_pin: P3,
+    flexpwm2: (flexpwm::Pwm<2>, flexpwm::Submodules<2>),
+    lower_pin: P36,
+    upper_pin: P37,
 ) -> MonopropEscActuators {
-    let (pwm, (_, _, submodule, _)) = flexpwm4;
-    DualEscPwm::new(pwm, submodule, left_pin, right_pin, EscPwmConfig::default())
+    let (pwm, (_, _, _, submodule)) = flexpwm2;
+    DualEscPwm::new(
+        pwm,
+        submodule,
+        lower_pin,
+        upper_pin,
+        EscPwmConfig::default(),
+    )
 }
 
 pub trait ActuatorInterface {
@@ -300,14 +217,7 @@ impl ActuatorInterface for MonopropEscActuators {
     }
 
     fn apply(&mut self, command: ActuatorCommand) {
-        let pair = self
-            .config
-            .mix_command(command.thrust_norm, command.body_rate_cmd_rps[2]);
-        if pair.left_norm <= 0.0 && pair.right_norm <= 0.0 {
-            self.idle();
-        } else {
-            self.set_normalized_pair(pair);
-        }
+        self.set_throttle(command.thrust_norm);
     }
 }
 
@@ -328,9 +238,12 @@ fn pulse_to_counts(config: EscPwmConfig, pulse_us: u16) -> i16 {
 }
 
 fn pulse_from_norm(config: EscPwmConfig, thrust_norm: f32) -> u16 {
+    if !thrust_norm.is_finite() || thrust_norm <= 0.0 {
+        return config.idle_pulse_us;
+    }
     let span = (config.max_pulse_us - config.min_pulse_us) as f32;
     let pulse = (config.min_pulse_us as f32) + thrust_norm.clamp(0.0, 1.0) * span;
-    (pulse + 0.5) as u16
+    ((pulse + 0.5) as u16).max(config.min_running_pulse_us)
 }
 
 fn norm_from_pulse(config: EscPwmConfig, pulse_us: u16) -> f32 {
@@ -344,11 +257,11 @@ fn norm_from_pulse(config: EscPwmConfig, pulse_us: u16) -> f32 {
 
 pub use crate::config::{
     TVC_GIMBAL_ARM_LENGTH_MM as MONOPROP_TVC_DEFAULT_GIMBAL_ARM_MM,
-    TVC_MAX_SERVO_HORN_DEG as MONOPROP_TVC_MAX_SERVO_HORN_DEG,
-    TVC_SERVO_FRAME_HZ,
+    TVC_MAX_SERVO_HORN_DEG as MONOPROP_TVC_MAX_SERVO_HORN_DEG, TVC_SERVO_FRAME_HZ,
     TVC_SERVO_MAX_PULSE_US, TVC_SERVO_MIN_PULSE_US, TVC_SERVO_NEUTRAL_PULSE_US,
     TVC_SERVO_US_PER_DEG, TVC_X_INVERTED, TVC_X_PUSHROD_LENGTH_MM, TVC_X_SERVO_HORN_LENGTH_MM,
-    TVC_X_TRIM_US, TVC_Y_INVERTED, TVC_Y_PUSHROD_LENGTH_MM, TVC_Y_SERVO_HORN_LENGTH_MM, TVC_Y_TRIM_US,
+    TVC_X_TRIM_US, TVC_Y_INVERTED, TVC_Y_PUSHROD_LENGTH_MM, TVC_Y_SERVO_HORN_LENGTH_MM,
+    TVC_Y_TRIM_US,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -406,7 +319,8 @@ impl TvcServoConfig {
     pub fn neutral_pulses(&self) -> TvcPulsePair {
         let pulse = |trim: i16| {
             (i32::from(self.neutral_pulse_us) + i32::from(trim))
-                .clamp(i32::from(self.min_pulse_us), i32::from(self.max_pulse_us)) as u16
+                .clamp(i32::from(self.min_pulse_us), i32::from(self.max_pulse_us))
+                as u16
         };
         TvcPulsePair {
             x_us: pulse(self.x_trim_us),
@@ -434,7 +348,9 @@ impl TvcServoConfig {
     /// Polar command envelope about the calibrated zero, shared with flight-core.
     pub fn limit_angles(&self, angles: TvcAnglesDeg) -> TvcAnglesDeg {
         let [x_deg, y_deg] = monoprop_flight_core::gimbal::limit_radius(
-            [angles.x_deg, angles.y_deg], self.max_angle_deg);
+            [angles.x_deg, angles.y_deg],
+            self.max_angle_deg,
+        );
         TvcAnglesDeg { x_deg, y_deg }
     }
 
@@ -447,9 +363,8 @@ impl TvcServoConfig {
     fn servo_deg_to_pulses(&self, angles: TvcAnglesDeg) -> TvcPulsePair {
         let pulse = |angle: f32, trim: i16, inverted: bool| {
             let direction = if inverted { -1.0 } else { 1.0 };
-            let width = self.neutral_pulse_us as f32
-                + trim as f32
-                + direction * angle * self.us_per_deg;
+            let width =
+                self.neutral_pulse_us as f32 + trim as f32 + direction * angle * self.us_per_deg;
             ((width.max(0.0) + 0.5) as u16).clamp(self.min_pulse_us, self.max_pulse_us)
         };
         TvcPulsePair {
@@ -497,7 +412,8 @@ impl TvcServoConfig {
             let d = sqrt_f32(d_sq);
             if d > 1.0e-5 {
                 let phi = atan2_f32(dy, dx);
-                let cos_psi = ((r_h * r_h + d_sq - l_rod * l_rod) / (2.0 * r_h * d)).clamp(-1.0, 1.0);
+                let cos_psi =
+                    ((r_h * r_h + d_sq - l_rod * l_rod) / (2.0 * r_h * d)).clamp(-1.0, 1.0);
                 phi - acos_f32(cos_psi)
             } else {
                 asin_f32(((r_g / r_h) * sin_t).clamp(-1.0, 1.0))
@@ -556,15 +472,15 @@ pub struct DualServoPwm<PinA, PinB, const N: u8, const M: u8> {
 impl<PinA, PinB, const N: u8, const M: u8> DualServoPwm<PinA, PinB, N, M>
 where
     PinA: iomuxc::flexpwm::Pin<
-        Module = iomuxc::consts::Const<N>,
-        Output = iomuxc::flexpwm::A,
-        Submodule = iomuxc::consts::Const<M>,
-    >,
+            Module = iomuxc::consts::Const<N>,
+            Output = iomuxc::flexpwm::A,
+            Submodule = iomuxc::consts::Const<M>,
+        >,
     PinB: iomuxc::flexpwm::Pin<
-        Module = iomuxc::consts::Const<N>,
-        Output = iomuxc::flexpwm::B,
-        Submodule = iomuxc::consts::Const<M>,
-    >,
+            Module = iomuxc::consts::Const<N>,
+            Output = iomuxc::flexpwm::B,
+            Submodule = iomuxc::consts::Const<M>,
+        >,
 {
     pub fn new(
         pwm: flexpwm::Pwm<N>,
@@ -618,7 +534,10 @@ where
     }
 
     pub fn set_angles_deg(&mut self, angles: TvcAnglesDeg) {
-        let TvcAnglesDeg { x_deg: clamped_x, y_deg: clamped_y } = self.config.limit_angles(angles);
+        let TvcAnglesDeg {
+            x_deg: clamped_x,
+            y_deg: clamped_y,
+        } = self.config.limit_angles(angles);
 
         // Solve TVC linkage inverse kinematics: gimbal angle (deg) -> servo horn angle (deg)
         let servo_angles = self.config.gimbal_deg_to_servo_deg(TvcAnglesDeg {
@@ -676,8 +595,7 @@ where
             .set_pair_operation(PairOperation::Independent);
         self.submodule.set_load_mode(LoadMode::reload_full());
         self.submodule.set_load_frequency(1);
-        self.submodule
-            .set_initial_count(&self.pwm, -half_cycle);
+        self.submodule.set_initial_count(&self.pwm, -half_cycle);
         self.submodule
             .set_value(flexpwm::FULL_RELOAD_VALUE_REGISTER, half_cycle);
 
@@ -692,14 +610,10 @@ where
         let y_counts = servo_pulse_to_counts(self.config, pulses.y_us);
 
         self.submodule.clear_load_ok(&mut self.pwm);
-        self.x_output
-            .set_turn_on(&self.submodule, -(x_counts / 2));
-        self.x_output
-            .set_turn_off(&self.submodule, x_counts / 2);
-        self.y_output
-            .set_turn_on(&self.submodule, -(y_counts / 2));
-        self.y_output
-            .set_turn_off(&self.submodule, y_counts / 2);
+        self.x_output.set_turn_on(&self.submodule, -(x_counts / 2));
+        self.x_output.set_turn_off(&self.submodule, x_counts / 2);
+        self.y_output.set_turn_on(&self.submodule, -(y_counts / 2));
+        self.y_output.set_turn_off(&self.submodule, y_counts / 2);
         self.submodule.set_load_ok(&mut self.pwm);
     }
 }
@@ -737,15 +651,15 @@ impl MonopropActuators {
 }
 
 pub fn monoprop_actuators(
-    flexpwm4: (flexpwm::Pwm<4>, flexpwm::Submodules<4>),
-    esc_left_pin: P2,
-    esc_right_pin: P3,
+    flexpwm2: (flexpwm::Pwm<2>, flexpwm::Submodules<2>),
+    esc_lower_pin: P36,
+    esc_upper_pin: P37,
     flexpwm1: (flexpwm::Pwm<1>, flexpwm::Submodules<1>),
     tvc_x_pin: P8,
     tvc_y_pin: P7,
 ) -> MonopropActuators {
     MonopropActuators::new(
-        monoprop_esc_actuators(flexpwm4, esc_left_pin, esc_right_pin),
+        monoprop_esc_actuators(flexpwm2, esc_lower_pin, esc_upper_pin),
         monoprop_tvc_actuators(flexpwm1, tvc_x_pin, tvc_y_pin),
     )
 }
@@ -809,7 +723,7 @@ fn asin_f32(x: f32) -> f32 {
     let sign = if c < 0.0 { -1.0 } else { 1.0 };
     let a = c.abs();
     // Abramowitz & Stegun 4.4.45 minimax approximation (< 2e-5 rad error on [-1, 1])
-    let poly = (( -0.018_729_3 * a + 0.074_261_0) * a - 0.212_114_4) * a + 1.570_728_8;
+    let poly = ((-0.018_729_3 * a + 0.074_261_0) * a - 0.212_114_4) * a + 1.570_728_8;
     let rad = core::f32::consts::FRAC_PI_2 - sqrt_f32(1.0 - a) * poly;
     sign * rad
 }
@@ -822,7 +736,8 @@ fn acos_f32(x: f32) -> f32 {
 #[inline]
 fn atan_f32(z: f32) -> f32 {
     let z2 = z * z;
-    z * (0.999_866_0 + z2 * (-0.330_299_5 + z2 * (0.180_141_0 + z2 * (-0.085_133_0 + z2 * 0.020_835_1))))
+    z * (0.999_866_0
+        + z2 * (-0.330_299_5 + z2 * (0.180_141_0 + z2 * (-0.085_133_0 + z2 * 0.020_835_1))))
 }
 
 #[inline]
@@ -840,11 +755,7 @@ fn atan2_f32(y: f32, x: f32) -> f32 {
     if x < 0.0 {
         angle = core::f32::consts::PI - angle;
     }
-    if y < 0.0 {
-        -angle
-    } else {
-        angle
-    }
+    if y < 0.0 { -angle } else { angle }
 }
 
 #[cfg(test)]
