@@ -37,6 +37,10 @@ pub struct NavigatorConfig {
     pub uwb_max_age_s: f64,
     /// Oldest stamped GPS fix that is still fused [s].
     pub gps_max_age_s: f64,
+    /// After this many position fixes in a row fail the innovation gate, the filter is taken to
+    /// have lost the vehicle: position and velocity uncertainty are widened to cover the
+    /// innovation so the next fix is accepted. 0 disables recovery.
+    pub max_rejected_position_fixes: u32,
     /// GPS position fix standard deviation, east/north/up [m].
     pub gps_sigma_m: [f64; 3],
     /// GPS antenna position in the body frame, relative to the navigation reference point [m].
@@ -58,6 +62,7 @@ impl Default for NavigatorConfig {
             uwb_sigma_m: 0.1,
             uwb_max_age_s: 0.25,
             gps_max_age_s: 0.5,
+            max_rejected_position_fixes: 5,
             // Same variance as before (0.2 m^2 per axis).
             gps_sigma_m: [0.2_f64.sqrt(); 3],
             gps_antenna_offset_m: [0.0; 3],
@@ -75,6 +80,9 @@ pub struct Navigator {
     last_update: Option<f64>,
     last_uwb: Option<f64>,
     last_gps: Option<f64>,
+    rejected_position_fixes: u32,
+    /// Number of times the position estimate was re-opened after consecutive gate rejections.
+    pub position_recoveries: u32,
     last_imu_time: Option<f64>,
     last_gyro: V3,
     degraded: bool,
@@ -101,6 +109,8 @@ impl Navigator {
             last_update: None,
             last_uwb: None,
             last_gps: None,
+            rejected_position_fixes: 0,
+            position_recoveries: 0,
             last_imu_time: None,
             last_gyro: V3::zeros(),
             degraded: true,
@@ -177,18 +187,28 @@ impl Navigator {
                 }
             }
         };
-        match (uwb, gps) {
-            (Some(uwb), _) => {
-                self.filter.update_gps(&V3::from(*uwb), self.config.uwb_sigma_m);
+        let fix = match (uwb, gps) {
+            (Some(uwb), _) => Some((V3::from(*uwb), V3::zeros(), V3::repeat(self.config.uwb_sigma_m))),
+            (None, Some(gps)) => Some((
+                V3::from(*gps),
+                V3::from(self.config.gps_antenna_offset_m),
+                V3::from(self.config.gps_sigma_m),
+            )),
+            (None, None) => None,
+        };
+        if let Some((z, offset, sigma)) = fix {
+            if self.fuse_position(&z, &offset, &sigma) {
+                self.rejected_position_fixes = 0;
+            } else {
+                self.rejected_position_fixes += 1;
+                let limit = self.config.max_rejected_position_fixes;
+                if limit > 0 && self.rejected_position_fixes >= limit {
+                    self.reopen_position(&z, &offset);
+                    if self.fuse_position(&z, &offset, &sigma) {
+                        self.rejected_position_fixes = 0;
+                    }
+                }
             }
-            (None, Some(gps)) => {
-                self.filter.update_gps_offset(
-                    &V3::from(*gps),
-                    &V3::from(self.config.gps_sigma_m),
-                    &V3::from(self.config.gps_antenna_offset_m),
-                );
-            }
-            (None, None) => {}
         }
 
         // 3. Magnetometer, heading only, once per new sample. Skipped for IMUs without one.
@@ -212,6 +232,39 @@ impl Navigator {
             mass: self.mass,
             dry_mass: self.dry_mass,
         })
+    }
+
+    fn fuse_position(&mut self, z: &V3, offset: &V3, sigma: &V3) -> bool {
+        if offset.norm() == 0.0 {
+            self.filter.update_gps(z, sigma.max())
+        } else {
+            self.filter.update_gps_offset(z, sigma, offset)
+        }
+    }
+
+    /// The estimate has drifted outside its own uncertainty (fix after fix rejected). Widen the
+    /// position variance to cover the innovation (twice it, per axis) and the velocity variance to
+    /// cover the drift rate that implies, and drop their cross-correlations, so the filter
+    /// re-converges on the measurements instead of trusting the drifted estimate forever.
+    fn reopen_position(&mut self, z: &V3, offset: &V3) {
+        let predicted = self.filter.x.p + self.filter.x.q * offset;
+        let innovation = z - predicted;
+        let window_s = self.config.max_rejected_position_fixes as f64 * 0.2;
+        for i in 0..6 {
+            for j in 0..15 {
+                if i != j {
+                    self.filter.p[(i, j)] = 0.0;
+                    self.filter.p[(j, i)] = 0.0;
+                }
+            }
+        }
+        for axis in 0..3 {
+            let e = innovation[axis];
+            let p = &mut self.filter.p;
+            p[(axis, axis)] = p[(axis, axis)].max(4.0 * e * e);
+            p[(3 + axis, 3 + axis)] = p[(3 + axis, 3 + axis)].max((2.0 * e / window_s).powi(2));
+        }
+        self.position_recoveries += 1;
     }
 
     /// Seed position, velocity and attitude; reset biases and covariance to their defaults.
@@ -252,6 +305,7 @@ impl Navigator {
         self.last_update = None;
         self.last_uwb = None;
         self.last_gps = None;
+        self.rejected_position_fixes = 0;
         self.last_imu_time = None;
         self.last_gyro = V3::zeros();
         self.degraded = true;
@@ -472,6 +526,31 @@ mod tests {
         n.update(&fix(1.0, 0.4), 0.002, false);
         n.update(&fix(1.002, 1.5), 0.002, false);
         assert!(n.covariance()[(0, 0)] >= before);
+    }
+
+    #[test]
+    fn a_drifted_estimate_recovers_after_repeated_gate_rejections() {
+        let mut n = Navigator::new();
+        n.initialize(&VehicleState::default());
+        // The vehicle is really 20 m east: far outside the estimate's uncertainty.
+        let mut k = 0;
+        let mut fix = |n: &mut Navigator, k: &mut u32| {
+            *k += 1;
+            let t = *k as f64 * 0.2;
+            n.update(&SensorData { imu_data: Some(level_imu(t)), gps_data: Some([20.0, 0.0, 0.0]), gps_acquired_at: Some(t), ..data(t) }, 0.002, false);
+        };
+        for _ in 0..4 {
+            fix(&mut n, &mut k);
+        }
+        assert!(n.filter().x.p.x < 1.0, "the gate rejects the first fixes");
+        assert_eq!(n.position_recoveries, 0);
+        fix(&mut n, &mut k);
+        assert_eq!(n.position_recoveries, 1);
+        for _ in 0..10 {
+            fix(&mut n, &mut k);
+        }
+        assert!((n.filter().x.p.x - 20.0).abs() < 1.0, "re-converged: {}", n.filter().x.p.x);
+        assert_eq!(n.position_recoveries, 1);
     }
 
     #[test]
