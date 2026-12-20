@@ -13,7 +13,13 @@ They are intentionally separate from the Rust executables: the Rust side generat
 5. Use `render_run_config_tables.py` to render summary tables.
 6. Use `refresh_clean_group_data_and_tables.py` to run the main post-processing steps in sequence.
 
+Unless given other paths, the scripts read and write under `../output/` (git-ignored).
+
 ## Script Index
+
+### `inspect_rust_lossless.py`, `inspect_rust_lossless_3d.py`, `inspect_rust_lossless_control.py`
+
+Plot one trajectory CSV (side view, 3D, and thrust/control history). Pass CSV paths as arguments; with none they read `../to_inspect/trajectory*.csv`. PNGs are written next to each CSV.
 
 ### `batch_compare_rust_lossless.py`
 
