@@ -64,3 +64,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 serialport = { version = "4", default-features = false }
+
+# The Estimation test program flies simulated missions; unoptimized it takes over a minute.
+[profile.dev.package.Estimation]
+opt-level = 3
