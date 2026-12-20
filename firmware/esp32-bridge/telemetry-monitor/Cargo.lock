@@ -5,7 +5,6 @@ version = 4
 [[package]]
 name = "Estimation"
 version = "0.1.0"
-source = "git+https://github.com/GTPL-Testing/monoprop-flight-software.git?tag=estimation-7a956b6#7a956b612d71d02ea7ea9811ab0a9aafbddfb239"
 dependencies = [
  "nalgebra",
 ]

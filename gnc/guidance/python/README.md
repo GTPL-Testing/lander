@@ -10,7 +10,7 @@ reference (oracle) implementation.
 ## Source
 
 Copied without history from
-[`GTPL-Testing/lossless-navigation-paper`](https://github.com/GTPL-Testing/lossless-navigation-paper),
+the `lossless-navigation-paper` repo (now the `lossless-navigation/` folder of [`aiaa-research`](https://github.com/GTPL-Testing/aiaa-research)),
 branch `main`, at commit
 `c9e0f41a2a1f3e6bcfcc51b0dd45d58d5605d46e` (2026-12-20; earlier copy was
 `claude/project-thread-vefwjk@1c5e06b`):
