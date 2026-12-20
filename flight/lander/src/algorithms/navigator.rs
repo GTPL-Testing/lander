@@ -395,6 +395,35 @@ mod tests {
     }
 
     #[test]
+    fn absent_position_and_pressure_are_not_fused_as_zeros() {
+        // The flight binary used to pass GPS = UWB = [0, 0, 0] every tick when no receiver was
+        // connected, which pulled the estimate to the origin. Absent readings must leave it alone.
+        let mut n = Navigator::new();
+        let mut start = VehicleState::default();
+        start.position = Vector3::new(5.0, -3.0, 20.0);
+        n.initialize(&start);
+        for k in 1..=500 {
+            let t = k as f64 * 0.002;
+            n.update(&SensorData { imu_data: Some(level_imu(t)), ..data(t) }, 0.002, false);
+        }
+        let p = n.filter().x.p;
+        assert!((p - start.position).norm() < 0.05, "estimate moved to {p:?} without a measurement");
+        // The position uncertainty grows instead of collapsing onto a fake fix.
+        assert!(n.covariance()[(0, 0)] > 0.5f64.powi(2));
+
+        // The same run from a nearby start (inside the innovation gate) with a zero GPS fix every
+        // tick ends near the origin: that is what fusing a placeholder does.
+        start.position = Vector3::new(0.6, -0.4, 0.8);
+        let mut fused = Navigator::new();
+        fused.initialize(&start);
+        for k in 1..=500 {
+            let t = k as f64 * 0.002;
+            fused.update(&SensorData { imu_data: Some(level_imu(t)), gps_data: Some([0.0; 3]), ..data(t) }, 0.002, false);
+        }
+        assert!(fused.filter().x.p.norm() < start.position.norm() / 2.0);
+    }
+
+    #[test]
     fn no_imu_sample_means_no_prediction_and_degraded() {
         let mut n = Navigator::new();
         let mut state = VehicleState::default();
