@@ -194,3 +194,17 @@ def test_closed_loop_lands():
                       gimbal_bias=(0.003, -0.002), seed=1, replan_dt=0.1, t_lock=0.6, latency=True)
     out = simulate(x0, TGT, LandingGuidance(TGT), VEH, opts)
     assert out['success'] and out['pos_err'] < 0.05 and out['speed'] < 0.5
+
+
+def test_initial_gimbal_deflection_is_matched():
+    """Theorem F, conclusion 1 with the gimbal already deflected (T_lat0 != 0) and the body tilted and rotating:
+    the plan starts with exactly the lateral thrust the engine is producing now (BC4 of math/10)."""
+    F = FCG(VEH, CFG, S=16)
+    r0, v0, R0, w0, tf = _problems()[1]
+    T_lat0 = np.array([25.0, -18.0])
+    p = F.plan(r0, v0, 80.0, R0, w0, TGT, tf + 0.5, refine=0, T_lat0=T_lat0)
+    assert p.traj is not None
+    e = p.traj.eval(np.array([0.0]))
+    assert np.allclose(e['Tlat_w'][0], R0 @ np.array([T_lat0[0], T_lat0[1], 0.0]), atol=1e-6)
+    c = check_limits(p, VEH, CFG, np.array(r0, float), np.array(v0, float), 80.0, R0, w0, TGT, frame=False)
+    assert all(c['checks'][k] for k in ('throttle_plan', 'gimbal_plan', 'tilt', 'boundary', 'terminal'))

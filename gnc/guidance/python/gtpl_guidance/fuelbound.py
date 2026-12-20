@@ -55,6 +55,17 @@ class Limits:
     cone: float           # rad, largest angle of the thrust vector from the vertical
     alpha: float          # kg/(N s), mass flow per newton
     m0: float             # kg, mass at t = 0
+    tilt: float = None    # rad, body tilt limit (part of `cone`); needed only with ang_acc
+    ang_acc: float = None  # rad/s^2, bound on the body's angular acceleration; None = ignore rotation time
+
+    def cone_hi(self, ta, tb, tf):
+        """Largest thrust angle from the vertical on [ta, tb]. With ang_acc, a body that starts and ends upright
+        and at rest tilts by at most ang_acc t^2/2 after t seconds and ang_acc (tf - t)^2/2 before the end."""
+        if self.ang_acc is None:
+            return np.full_like(np.asarray(ta, float), self.cone)
+        defl = self.cone - self.tilt
+        tilt = np.minimum(self.tilt, np.minimum(self.ang_acc * tb ** 2 / 2, self.ang_acc * (tf - ta) ** 2 / 2))
+        return tilt + defl
 
     @staticmethod
     def planning(veh, cfg, m0):
@@ -62,6 +73,18 @@ class Limits:
         deflection the per-axis gimbal box allows, atan(sqrt(2) tan(gimbal_plan)), of the vertical."""
         defl = np.arctan(np.sqrt(2.0) * np.tan(cfg.gimbal_plan))
         return Limits(cfg.T_min_plan, cfg.T_max_plan, cfg.tilt_max + defl, veh.alpha, m0)
+
+    @staticmethod
+    def planning_rigid(veh, cfg, m0, eps):
+        """The planning limits plus the rotation time of the rigid body of Theorem F, upright and at rest at both ends.
+        The gimbal torque about the centre of mass is at most T_max_plan L sin(defl), and J_t = eps m L with
+        m >= m_dry, so the angular acceleration is at most T_max_plan sin(defl) / (eps m_dry) (roll held at zero, so
+        the transverse gyroscopic term vanishes)."""
+        lim = Limits.planning(veh, cfg, m0)
+        defl = lim.cone - cfg.tilt_max
+        lim.tilt = cfg.tilt_max
+        lim.ang_acc = cfg.T_max_plan * np.sin(defl) / (eps * veh.m_dry)
+        return lim
 
     @staticmethod
     def physical(veh, cfg, m0, tilt=None):
@@ -91,6 +114,16 @@ def _grid(tf, n):
     return t, t[1:] - t[:-1]
 
 
+def _mu_hi(l0, l1, tf, lim, n):
+    """Grid, widths, and an upper bound of mu on each subinterval: mu is convex in lam and lam is affine in t, so it
+    is at most the larger endpoint value, evaluated with the largest cone of the subinterval."""
+    t, h = _grid(tf, n)
+    cone = lim.cone_hi(t[:-1], t[1:], tf)
+    lam_a = l0[None, :] + t[:-1, None] * l1[None, :]
+    lam_b = l0[None, :] + t[1:, None] * l1[None, :]
+    return t, h, np.maximum(cone_support(lam_a, cone), cone_support(lam_b, cone))
+
+
 def _s_bounds(lim, t_right):
     s_lo = lim.T_lo / lim.m0                                          # <= T_lo / m(t) since m(t) <= m0
     m_lo = lim.m0 - lim.alpha * lim.T_hi * t_right                    # <= m(t) on the subinterval
@@ -102,9 +135,7 @@ def _s_bounds(lim, t_right):
 def dv_lower_bound_at(lam, tf, r0, v0, rf, vf, lim, n=4000):
     """Rigorous lower bound on int_0^tf ||b|| dt from the affine multiplier lam = (l0, l1) (6 numbers)."""
     l0, l1 = np.asarray(lam[:3], float), np.asarray(lam[3:], float)
-    t, h = _grid(tf, n)
-    mu = cone_support(l0[None, :] + t[:, None] * l1[None, :], lim.cone)
-    mu_hi = np.maximum(mu[:-1], mu[1:])
+    t, h, mu_hi = _mu_hi(l0, l1, tf, lim, n)
     s_lo, s_hi = _s_bounds(lim, t[1:])
     integrand = np.where(mu_hi <= 1.0, s_lo * (1.0 - mu_hi), s_hi * (1.0 - mu_hi))
     return float(_phi(l0, l1, tf, r0, v0, rf, vf) + integrand @ h)
@@ -113,9 +144,7 @@ def dv_lower_bound_at(lam, tf, r0, v0, rf, vf, lim, n=4000):
 def infeasibility_margin_at(lam, tf, r0, v0, rf, vf, lim, n=4000):
     """Phi(lam) minus a rigorous upper bound on int max_b lam.b dt. Positive => no flight of duration tf exists."""
     l0, l1 = np.asarray(lam[:3], float), np.asarray(lam[3:], float)
-    t, h = _grid(tf, n)
-    mu = cone_support(l0[None, :] + t[:, None] * l1[None, :], lim.cone)
-    mu_hi = np.maximum(mu[:-1], mu[1:])
+    t, h, mu_hi = _mu_hi(l0, l1, tf, lim, n)
     s_lo, s_hi = _s_bounds(lim, t[1:])
     upper = np.where(mu_hi > 0.0, s_hi * mu_hi, s_lo * mu_hi)
     return float(_phi(l0, l1, tf, r0, v0, rf, vf) - upper @ h)
@@ -211,3 +240,66 @@ def min_tf_lower_bound(r0, v0, rf, vf, lim, lo=0.5, hi=None, tol=0.005, grid=0.0
             ok = False
             break
     return float(a), ok
+
+
+# --------------------------------------------------------------------------- whole regions of initial states
+#
+# For a fixed multiplier, Phi is affine in the initial state (r0, v0) and the integral of max_b lam.b does not depend on
+# it, so the infeasibility margin is affine in the initial state: if one multiplier certifies every vertex of a box of
+# initial states, it certifies the whole box. Feasibility is monotone in tf for this model (a flight that lands at rest
+# can hover at the pad, since g lies in the thrust-acceleration range at every admissible mass), so a certificate at tf
+# also excludes every shorter flight.
+
+def hover_extends(lim, m_dry):
+    """True if hovering is admissible at every mass in [m_dry, m0]: then infeasibility at tf implies it below tf."""
+    return lim.T_lo / m_dry <= G0 <= lim.T_hi / lim.m0 and lim.cone >= 0.0
+
+
+def region_margin_at(lam, tf, starts, rf, vf, lim, n=4000):
+    """Smallest infeasibility margin of one multiplier over the given initial states (rows (r0, v0))."""
+    l0, l1 = np.asarray(lam[:3], float), np.asarray(lam[3:], float)
+    t, h, mu_hi = _mu_hi(l0, l1, tf, lim, n)
+    s_lo, s_hi = _s_bounds(lim, t[1:])
+    upper = float(np.where(mu_hi > 0.0, s_hi * mu_hi, s_lo * mu_hi) @ h)
+    return min(float(_phi(l0, l1, tf, np.asarray(r, float), np.asarray(v, float), rf, vf)) for r, v in starts) - upper
+
+
+def certify_region_infeasible(tf, starts, rf, vf, lim, n=4000, n_opt=400, warm=()):
+    """A multiplier proving that no flight of duration tf exists from ANY state in the convex hull of `starts`."""
+    rf, vf = np.asarray(rf, float), np.asarray(vf, float)
+    rc = np.mean([s[0] for s in starts], axis=0)
+    vc = np.mean([s[1] for s in starts], axis=0)
+
+    def obj(lam):
+        nrm = np.linalg.norm(np.concatenate([lam[:3], lam[3:] * tf]))
+        return -region_margin_at(lam / max(nrm, 1e-12), tf, starts, rf, vf, lim, n=n_opt)
+    guesses = [w for w in warm if w is not None] + [
+        np.concatenate([-E3, np.zeros(3)]), -_moment_multiplier(tf, rc, vc, rf, vf), _moment_multiplier(tf, rc, vc, rf, vf)]
+    for lam in guesses:
+        if region_margin_at(lam, tf, starts, rf, vf, lim, n=n) > 0:
+            return lam
+        res = minimize(obj, lam, method='Nelder-Mead', options=dict(maxiter=6000, xatol=1e-10, fatol=1e-12))
+        nrm = np.linalg.norm(np.concatenate([res.x[:3], res.x[3:] * tf]))
+        lam = res.x / max(nrm, 1e-12)
+        if region_margin_at(lam, tf, starts, rf, vf, lim, n=n) > 0:
+            return lam
+    return None
+
+
+def region_min_tf_lower_bound(starts, rf, vf, lim, lo=2.0, hi=None, tol=0.005, n=4000, n_opt=400):
+    """Largest tf (to within tol) at which one multiplier certifies the whole region infeasible. With
+    `hover_extends`, no flight from the region lasts this long or less."""
+    if hi is None:
+        hi = 0.9 * lim.m0 / (lim.alpha * lim.T_hi)
+    lam_a = certify_region_infeasible(lo, starts, rf, vf, lim, n, n_opt)
+    if lam_a is None:
+        return 0.0, None
+    a, b = lo, hi
+    while b - a > tol:
+        mid = 0.5 * (a + b)
+        lam = certify_region_infeasible(mid, starts, rf, vf, lim, n, n_opt, warm=(lam_a,))
+        if lam is not None:
+            a, lam_a = mid, lam
+        else:
+            b = mid
+    return float(a), lam_a
