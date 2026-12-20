@@ -24,7 +24,8 @@ TARGET_RUN_TYPES = {"very_coarse", "coarse", "fine", "very_fine"}
 
 
 def parse_args() -> argparse.Namespace:
-    default_root = Path(__file__).resolve().parents[1]
+    # Generated data and figures live under the git-ignored output/ directory.
+    default_root = Path(__file__).resolve().parents[1] / "output"
     parser = argparse.ArgumentParser(
         description=(
             "Render a single consolidated table image for all flight plan + resolution entries "

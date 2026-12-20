@@ -8,7 +8,8 @@ STD_ERROR_COLUMN = "set_std_error_fine_clarabel_solve_time_s"
 
 
 def parse_args() -> argparse.Namespace:
-    default_root = Path(__file__).resolve().parents[1]
+    # Generated data and figures live under the git-ignored output/ directory.
+    default_root = Path(__file__).resolve().parents[1] / "output"
     parser = argparse.ArgumentParser(
         description=(
             "Find simple_solve_metrics*.csv files and add standard error for set rows "
