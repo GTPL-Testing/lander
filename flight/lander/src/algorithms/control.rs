@@ -15,6 +15,9 @@ pub struct MPC {
     /// Live full tensor about vehicle CoM, in body axes.
     pub inertia_kg_m2: nalgebra::Matrix3<f64>,
     pub gimbal_limit_rad: f64,
+    /// Gimbal point to CoM along the thrust axis [m], from the vehicle parameters, kept current
+    /// with the remaining propellant by the autopilot. None if the vehicle file does not give it.
+    pub gimbal_lever_arm_m: Option<f64>,
     pub q: Array2<f64>,
     pub r: Array2<f64>,
     pub qn: Array2<f64>,
@@ -41,6 +44,7 @@ impl Clone for MPC {
             max_thrust: self.max_thrust,
             inertia_kg_m2: self.inertia_kg_m2,
             gimbal_limit_rad: self.gimbal_limit_rad,
+            gimbal_lever_arm_m: self.gimbal_lever_arm_m,
             q: self.q.clone(),
             r: self.r.clone(),
             qn: self.qn.clone(),
@@ -108,6 +112,7 @@ impl MPC {
             max_thrust: vehicle.max_thrust_n(),
             inertia_kg_m2: vehicle.mass_properties().inertia_kg_m2,
             gimbal_limit_rad: vehicle.tvc.max_angle_rad,
+            gimbal_lever_arm_m: vehicle.tvc.lever_arm_m(1.0),
             q,
             r,
             qn,
@@ -181,6 +186,10 @@ impl MPC {
         
         let trace = std::env::var_os("GTPL_NOV17_TRACE").is_some();
         let warm_start_for_trace = if trace { u_warm.clone() } else { Vec::new() };
+        // TODO(MPC API): mpc_main takes mass and inertia but hardcodes the gimbal lever arm
+        // (d = 0.286 m in gnc/control/MPC/src/mpc_crate.rs; the full-scale vehicle is 0.54 to
+        // 0.59 m). The MPC is being changed to take the moment arm as a parameter; pass
+        // `self.gimbal_lever_arm_m` here once it does.
         let (u_warm_seq, _, u_apply) = mpc_crate::mpc_main(
             current_state,
             &mut u_warm,

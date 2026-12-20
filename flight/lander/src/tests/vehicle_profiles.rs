@@ -298,6 +298,7 @@ fn flight_software_uses_the_vehicle_crate_everywhere() {
     near(mpc.max_thrust, source.propulsion.max_thrust_n);
     near(mpc.gimbal_limit_rad, source.tvc.max_gimbal_rad());
     near(mpc.inertia_kg_m2[(0, 0)], source.mass.inertia_wet_kg_m2.unwrap()[0]);
+    near(mpc.gimbal_lever_arm_m.unwrap(), source.tvc.lever_arm_wet_m.unwrap());
 
     let guidance = fsm.autopilot_mut().lossless_mut().unwrap();
     near(guidance.dry_mass, source.mass.dry_kg);

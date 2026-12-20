@@ -59,6 +59,7 @@ impl Autopilot {
             mpc.max_thrust = parameters.max_thrust_n();
             mpc.inertia_kg_m2 = parameters.mass_properties().inertia_kg_m2;
             mpc.gimbal_limit_rad = parameters.tvc.max_angle_rad;
+            mpc.gimbal_lever_arm_m = parameters.tvc.lever_arm_m(1.0);
         }
         if let Some(lossless) = self.lossless_mut() {
             lossless.dry_mass = parameters.dry_mass_kg();
@@ -75,9 +76,17 @@ impl Autopilot {
 
     /// Synchronize the built-in controller with the same mass estimate as the FSM.
     pub fn update_mass_properties(&mut self, properties: &MassProperties) {
+        let full_propellant = self.vehicle_parameters.initial_mass_kg() - self.vehicle_parameters.dry_mass_kg();
+        let fraction = if full_propellant > 0.0 {
+            (properties.mass_kg - properties.dry_mass_kg) / full_propellant
+        } else {
+            0.0
+        };
+        let lever_arm = self.vehicle_parameters.tvc.lever_arm_m(fraction);
         if let Some(mpc) = self.mpc_mut() {
             mpc.mass = properties.mass_kg;
             mpc.inertia_kg_m2 = properties.inertia_kg_m2;
+            mpc.gimbal_lever_arm_m = lever_arm;
         }
     }
 
