@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MTV servo helper for gs-stand's `python` backend.
 
-Reuses the team's `MTV` / `Servo` classes from `stand/legacy-python/` (Jetson.GPIO PWM) instead
+Reuses the team's `MTV` / `Servo` classes from `stand/python/` (Jetson.GPIO PWM) instead
 of re-implementing the Jetson PWM in Rust. gs-stand spawns this once and writes one line per
 command on stdin:
 
@@ -21,7 +21,7 @@ Errors are fatal on purpose: a command that is not a number in 0..100, or a fail
 the exit, raises a Critical "MTV backend failed" event and refuses to Arm until it is fixed.
 
 Run by hand for a bench check (from ground/):
-    printf '0\\n20\\n0\\nquit\\n' | python3 stand/mtv_helper.py --legacy-dir stand/legacy-python --config stand/config.toml
+    printf '0\\n20\\n0\\nquit\\n' | python3 stand/mtv_helper.py --legacy-dir stand/python --config stand/config.toml
 """
 import argparse
 import math

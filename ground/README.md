@@ -38,7 +38,7 @@ How the pieces fit, the link rules and the WebSocket API are in [docs/DESIGN.md]
 | `stand/` | `config.toml` (ports, pins, MTV calibration, load-cell scaling, safing list) and `sequences/*.toml` |
 | `stand/arduino/` | The Arduino sketch `test_stand/test_stand.ino` (the firmware on both stand boards), the load-cell calibration sketch and the vendored HX711 library |
 | `web/` | Browser UI (Vite, React, TypeScript) |
-| `stand/legacy-python/` | The team's Python procedures, MTV calibration tool and test logs that `gs-stand` replaces. Reference only; see its README. |
+| `stand/python/` | The MTV servo classes `gs-stand` drives the valve with (through `stand/mtv_helper.py`), the MTV calibration tool, and the old Python procedures `gs-stand` replaces (kept as a fallback runner). Do not delete: the MTV needs it. |
 
 ## Run it
 
@@ -139,7 +139,7 @@ cargo run --release --bin gs-bridge -- --replay logs/<utc>-<name>/
   commanded to 0 % at startup and stays closed outside a sequence's profile.
 - **The MTV calibration has one source**, `[mtv]` in `stand/config.toml`. gs-stand checks it on
   startup and refuses an MTV command outside 0-100 % instead of clipping it.
-- **gs-stand is the canonical stand runner**; the Python procedures in `stand/legacy-python/` are
+- **gs-stand is the canonical stand runner**; the Python procedures in `stand/python/` are
   kept as reference. This is the recommended direction, not yet a confirmed team decision, and it
   is reversible (nothing in the Python was deleted except dead C++ and stray logs).
 - **Hardware changes need a bench check** before they are trusted at a test: anything touching the

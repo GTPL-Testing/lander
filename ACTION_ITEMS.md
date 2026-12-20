@@ -16,7 +16,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P0 | Confirm on the stand that PUISO (pressurant isolation) **opens** when the relay board loses power, and decide if that is acceptable. | Since the 2026-11-05 rewiring its pin is LOW == open, so an unpowered, reset or crashed board opens it. If not acceptable, the wiring needs to change back. | `ground/stand/config.toml` (`[valves.fail_state]`) |
 | P0 | Work through the bench-check list (valves, MTV homing, load cells, abort) with no propellant loaded. | Startup, arming and abort logic all changed. | `ground/stand/arduino/README.md`, `ground/crates/gs-stand/README.md` |
 | P1 | Wire every load cell before power-up, or expect the stand to hang at startup. | The HX711 setup waits forever for a cell that is not connected. | `ground/stand/arduino` |
-| P1 | Decide which controller runs the stand: `gs-stand` (Rust, from the ground GUI) or the old Python procedures. | The cleanup made `gs-stand` the default and moved the Python to `ground/stand/legacy-python`. Easy to switch back. | `ground/` |
+| P1 | Decide which controller runs the stand: `gs-stand` (Rust, from the ground GUI) or the old Python procedures. | The cleanup made `gs-stand` the default and moved the Python to `ground/stand/python`. Easy to switch back. | `ground/` |
 
 ## Monoprop prototype (firmware)
 
@@ -31,7 +31,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 
 | P | Action | Why | Where |
 |---|---|---|---|
-| P1 | Rerun CEA with **liquid N2O** / paraffin. | The committed "N2O" run is actually liquid oxygen / paraffin, so Isp, c* and the throat heat flux built on it are off. | `vehicles/monarch/propulsion/` |
+| P1 | Rerun CEA with **liquid N2O** / paraffin. | The only committed run is liquid oxygen / paraffin (its folder was misnamed "N2O" and is now `CEA OF7.1 PC40 LOXPW`), so Isp, c* and the throat heat flux built on it are off. | `vehicles/monarch/propulsion/` |
 | P1 | Decide frozen vs equilibrium properties for the Bartz heat-flux estimate, and the worst-case tank temperature. | Both change the nozzle thermal margin and the relief sizing. | `vehicles/monarch/propulsion/` |
 | P2 | Run the MATLAB scripts once to confirm they still match. | They were edited but MATLAB was not run. | `vehicles/monarch/propulsion/`, `gnc/control/LQR` |
 
@@ -52,8 +52,27 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P | Action | Why | Where |
 |---|---|---|---|
 | P1 | Write the Jetson hardware drivers (IMU, GPS, TVC servos, valves). | The Lander binary runs only against the sim today. | `vehicles/monarch/flight-software` |
-| P2 | Fix the 12 s low hover (2 to 4 m) before touchdown in the full-scale sim. | Wastes propellant. | `vehicles/monarch/flight-software`, `sim/` |
-| P2 | Slow the ground-control "land" command for the monoprop sim, which touches down at 2 m/s. | Hard landing. | `vehicles/monoprop/ground-control` |
+| P1 | Measure the height of the centre of mass above the pad with Monarch standing on its legs. | The descent target and the Landed check both use `PAD_COM_HEIGHT_M` (1.5 m, the simulator's value). | `vehicles/monarch/flight-software/src/state.rs` |
+| P2 | Find why about 1 in 4 full-scale sim runs ends in a tilt termination during Hover. | Seen in 4-run checks before and after the review fixes; random sensor noise. | `sim/`, `gnc/control/MPC` |
+
+## Design questions from the code review (need a decision before changing)
+
+| Question | What the code does now | Where |
+|---|---|---|
+| Should the stand Arduino safe itself if it stops hearing from the ground station (heartbeat)? | It holds the last valve state until told otherwise. | `ground/stand/arduino/test_stand` |
+| Should the hotfire torch close after the main oxidizer valve, not 100 ms before? | The torch closes first. | `ground/stand/sequences/` |
+| Should losing the stand link mid-sequence abort instead of only logging? | `sequence_on_loss = "log"`. | `ground/stand/config.toml` |
+| Should a pressure-sensor dropout in flight start a landing instead of terminating? | It terminates the flight. | `vehicles/monarch/flight-software/src/fsm` |
+| Should flight-parameter and MPC-weight changes be refused in flight? | They are accepted in any phase. | `vehicles/monarch/flight-software/src/fsm` |
+| Should the MPC track the guidance thrust profile, not only the position and velocity reference? | It ignores the planned thrust. | `vehicles/monarch/flight-software/src/fsm/autopilot.rs` |
+| Should the monoprop link-loss fallback hold attitude, and should ground control compensate for link latency? | Throttle back then cut, attitude not held; no latency compensation. | `vehicles/monoprop/firmware/flight-core`, `vehicles/monoprop/ground-control` |
+| Should guidance and MPC use the engine burnout mass (about 60.9 kg) instead of the dry mass (55.9 kg)? | They treat the 5 kg of nitrogen as burnable propellant. | `vehicles/monarch/vehicle.toml`, `crates/vehicle` |
+| Should LCvx get its own tilt limit instead of reusing the gimbal limit? | Tilt is capped at the 15 deg gimbal limit. | `gnc/guidance/LosslessConvexification` |
+| Should the slosh model use the real axial acceleration instead of 1 g? | Frequency is off by up to about 30% at high thrust. | `sim/` |
+| Should the MPC library drop OpenBLAS (it only needs a vector norm)? | Every host build needs OpenBLAS installed. | `gnc/control/MPC/Cargo.toml` |
+| Should the nozzle expansion ratio in CEA match the fixed design value (5.48)? | CEA assumes optimal expansion. | `vehicles/monarch/propulsion/` |
+| Where should the 94 MB of copyrighted papers, 24 MB of Fluent output and 13 MB of stale `lossless_compare` fixtures live (Drive, LFS, or deleted)? | In git. | `vehicles/monarch/propulsion/`, `gnc/guidance/LosslessConvexification/lossless_compare` |
+| Merge the three near-duplicate O/F sweep scripts and move `Pressure Ladder/MonarchGroundPFS.json` with the Monarch data? | Scattered. | `vehicles/monarch/propulsion/` |
 
 ## Moving into Propulsive-Landers-GT (needs Aneesh's go-ahead)
 

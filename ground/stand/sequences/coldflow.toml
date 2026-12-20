@@ -1,4 +1,4 @@
-# Cold flow. From `stand/legacy-python/coldflow.py`: the command list and times, with the
+# Cold flow. From `stand/python/coldflow.py`: the command list and times, with the
 # profile "hold-100-8" starting at T+0.5 (ends at T+8.5).
 #
 # MTV, as the current legacy Procedure / Angle_Profile does it: closed (0 %) until the profile

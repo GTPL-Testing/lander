@@ -85,13 +85,22 @@ fn main() -> Result<()> {
         .append(true)
         .open(&config.log_path)?;
     let started = Instant::now();
+    // Logging is best-effort: a full disk or a log error must never stop the program mid-flight,
+    // because the vehicle then loses its MPC commands. The first failure is reported once.
+    let mut log_failed = false;
     let mut record = |event: serde_json::Value| -> Result<()> {
-        writeln!(
+        let written = writeln!(
             log,
             "{}",
             json!({"elapsed_s": started.elapsed().as_secs_f64(), "event": event})
-        )?;
-        log.flush()?;
+        )
+        .and_then(|()| log.flush());
+        if let Err(error) = written {
+            if !log_failed {
+                eprintln!("Session log write failed ({error}); continuing without a complete log.");
+                log_failed = true;
+            }
+        }
         Ok(())
     };
     record(
@@ -99,7 +108,7 @@ fn main() -> Result<()> {
     )?;
     // A lone COBS delimiter is ignored by the Teensy, and lets a dynamic-IP
     // ESP32 learn our IP without issuing an arm/ready/flight command.
-    socket.send_to(&[0], config.bridge)?;
+    send(&socket, &[0], config.bridge);
     println!(
         "Listening on {}; ESP32 {}; log {}",
         socket.local_addr()?,
@@ -225,7 +234,13 @@ fn main() -> Result<()> {
                 }
                 Ok(_) => ignored_peer += 1,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => return Err(error.into()),
+                // A UDP socket reports an ICMP "port unreachable" from an earlier send as
+                // ConnectionReset (for example while the ESP32 reboots), and a laptop Wi-Fi drop
+                // gives network errors. None of these may end the program: log and keep going.
+                Err(error) => {
+                    eprintln!("Receive error (continuing): {error}");
+                    break;
+                }
             }
         }
         if station.mpc_enabled && !station.fresh(now, &config) {
@@ -311,7 +326,7 @@ fn main() -> Result<()> {
                             plan = None;
                             last_sent_us = None;
                             pending = None;
-                            socket.send_to(&protocol::encode(&command)?, config.bridge)?;
+                            send(&socket, &protocol::encode(&command)?, config.bridge);
                             record(json!({"type":"command_sent","command":command}))?;
                             println!(
                                 "EKF reset sent; MPC/Lossless disabled. Teensy requires Standby in Auto mode. Check Teensy USB for acceptance; keep stationary for alignment and GPS origin. UDP send is not an acknowledgement."
@@ -342,7 +357,7 @@ fn main() -> Result<()> {
                             station.awaiting_phase = true;
                             plan = None;
                         }
-                        socket.send_to(&protocol::encode(&command)?, config.bridge)?;
+                        send(&socket, &protocol::encode(&command)?, config.bridge);
                         record(json!({"type":"command_sent","command":command}))?;
                         println!("Sent {command:?}; UDP send is not an acknowledgement.");
                         pending = Some((command, now));
@@ -400,7 +415,7 @@ fn main() -> Result<()> {
                         );
                     solution.command.seq_id = sequence;
                     if transmit {
-                        socket.send_to(&protocol::encode(&solution.command)?, config.bridge)?;
+                        send(&socket, &protocol::encode(&solution.command)?, config.bridge);
                         sequence = sequence.wrapping_add(1);
                         sent += 1;
                     }
@@ -450,6 +465,10 @@ fn main() -> Result<()> {
                 "No phase confirmation for {:?}; inspect status. Mission mode and termination have no explicit acknowledgement in this protocol.",
                 pending.take().unwrap().0
             );
+            // Without this, MPC transmission stayed blocked for the rest of the flight while the
+            // vehicle fell back to its link-loss behaviour. The next telemetry sample carries the
+            // phase; can_transmit still requires fresh navigation.
+            station.awaiting_phase = false;
         }
         if now.duration_since(last_status) >= Duration::from_secs(1) {
             if let Some(s) = &station.latest {
@@ -470,7 +489,7 @@ fn main() -> Result<()> {
             last_status = now;
         }
         if now.duration_since(last_probe) >= Duration::from_secs(1) {
-            socket.send_to(&[0], config.bridge)?;
+            send(&socket, &[0], config.bridge);
             last_probe = now;
         }
         thread::sleep(Duration::from_millis(2));
@@ -496,5 +515,13 @@ fn confirms(command: TextCommand, phase: Option<FlightPhase>) -> bool {
         TextCommand::Hover => phase == Some(FlightPhase::Hover),
         TextCommand::Land => matches!(phase, Some(FlightPhase::Descent | FlightPhase::Landed)),
         _ => false,
+    }
+}
+
+/// Sends one datagram to the bridge. A failed send is logged, not fatal: the vehicle has its own
+/// link-loss behaviour, and stopping this program would cut every later command too.
+fn send(socket: &std::net::UdpSocket, bytes: &[u8], to: std::net::SocketAddr) {
+    if let Err(error) = socket.send_to(bytes, to) {
+        eprintln!("Send to {to} failed (continuing): {error}");
     }
 }

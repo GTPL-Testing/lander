@@ -60,6 +60,8 @@ fn write_trajectory_to_csv(path: impl AsRef<Path>, traj: &TrajectoryResult) -> s
 
     writeln!(writer, "t,x,y,z,vx,vy,vz,mass,ux,uy,uz,sigma,thrust_force")?;
 
+    // positions has one more entry than there are intervals; t is in seconds.
+    let dt = traj.time_of_flight_s / (traj.positions.len().saturating_sub(1).max(1)) as f64;
     for k in 0..traj.positions.len() {
         let x = &traj.positions[k];
         let v = &traj.velocities[k];
@@ -72,7 +74,7 @@ fn write_trajectory_to_csv(path: impl AsRef<Path>, traj: &TrajectoryResult) -> s
         writeln!(
             writer,
             "{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            k as f64,
+            k as f64 * dt,
             x[0],
             x[1],
             x[2],

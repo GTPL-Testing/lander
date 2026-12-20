@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn helper_gets_every_calibration_value() {
-        let args: Vec<String> = helper_args(&geom(), Path::new("stand/legacy-python"), 15, 32)
+        let args: Vec<String> = helper_args(&geom(), Path::new("stand/python"), 15, 32)
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect();

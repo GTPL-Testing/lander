@@ -109,7 +109,7 @@ CoP-LQR. The CoP-LQR is about 40 lines, has no solver, and has gains computed of
 
 ## 6. Porting the landing algorithm (planner F)
 
-The algorithm ([`../LANDING-ALGORITHM.md`](../LANDING-ALGORITHM.md)) is one SOCP per plan with the cone types
+The algorithm ([`LANDING-ALGORITHM.md`](LANDING-ALGORITHM.md)) is one SOCP per plan with the cone types
 `rust_lossless` already uses (zero, nonnegative, second-order). It is the simpler port: no loop, no linearisation, no
 attitude propagation or sensitivities, no warm start, and no 3-DoF solve to bracket the time of flight.
 

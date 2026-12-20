@@ -135,10 +135,11 @@ export function StandCommandPanel() {
         <span className="abort-owner" aria-hidden="true">Test stand</span>
         <HoldButton
           className="abort abort-stand"
+          holdMs={0}
           disabled={!abort.ok}
           why={why(abort)}
           onConfirm={() => sendCommand({ Stand: "Abort" })}
-          sub="Closes mains, igniter off, MTV closed, vents open. Hold 1 s."
+          sub="Closes mains, igniter off, MTV closed, vents open. Acts on press: safing is never delayed."
         >
           STAND ABORT
         </HoldButton>

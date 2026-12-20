@@ -6,11 +6,11 @@ how to run it. Everything else in the repository is background.
 
 | | |
 |---|---|
-| Proof | [`math/10-landing-proof.md`](math/10-landing-proof.md) |
-| In the paper | [`paper/main-share.pdf`](paper/main-share.pdf): Section 4.5 (the program and Theorem F), Section 6.3 (benchmarks), Appendix E (proof) |
-| Code | [`solver/gtpl_guidance/landing.py`](solver/gtpl_guidance/landing.py) (entry point), `fcg.py` (the program), `flat.py` (the formulas) |
-| Benchmarks against successive convexification | [`solver/RESULTS-FLAT.md`](solver/RESULTS-FLAT.md) |
-| Why exact lossless convexification is still impossible | [`AUDIT-2026-11.md`](AUDIT-2026-11.md) |
+| Proof | [`math/10-landing-proof.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/math/10-landing-proof.md) |
+| In the paper | [`paper/main-share.pdf`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/paper/main-share.pdf): Section 4.5 (the program and Theorem F), Section 6.3 (benchmarks), Appendix E (proof) |
+| Code | [`solver/gtpl_guidance/landing.py`](gtpl_guidance/landing.py) (entry point), `fcg.py` (the program), `flat.py` (the formulas) |
+| Benchmarks against successive convexification | [`solver/RESULTS-FLAT.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/solver/RESULTS-FLAT.md) |
+| Why exact lossless convexification is still impossible | [`AUDIT-2026-11.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/AUDIT-2026-11.md) |
 
 ## 1. The simplification
 
@@ -129,7 +129,7 @@ The margins between planning and physical limits are left for the tracking contr
 >   only at grid points,
 > - and burns no more fuel than the program's objective.
 
-The proof is six short lemmas in [`math/10-landing-proof.md`](math/10-landing-proof.md). Each is elementary, and each
+The proof is six short lemmas in [`math/10-landing-proof.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/math/10-landing-proof.md). Each is elementary, and each
 is tied to a test in `solver/tests/test_flat.py`. The centre-of-percussion identity itself is machine-checked in Lean
 (`TVC.cop_identity`).
 
@@ -156,7 +156,7 @@ plan is checked by `flatcert.check_limits` before it is flown.
 
 This is **not** lossless convexification. That remains impossible for our vehicle: no convex program can accept
 exactly the landings that are flyable, because the set of flyable landings is not convex
-([`AUDIT-2026-11.md`](AUDIT-2026-11.md)). The algorithm sits on the safe side of that line. It accepts only flyable
+([`AUDIT-2026-11.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/AUDIT-2026-11.md)). The algorithm sits on the safe side of that line. It accepts only flyable
 landings, and it turns down a thin band of landings that are flyable only by tilting hard to throw thrust away.
 
 | what it costs | how much |
@@ -199,9 +199,9 @@ Where it does not win: hops cost 5 % more fuel. It flies them about 0.1 s longer
 flight time during replans in 6 of the 30 runs. If every planner is given
 zero computation time and the same 1 Hz replan rate, lateral accuracy is a tie (3.1 cm each), so the accuracy gain
 comes from being fast enough to replan ten times a second. Full tables, ablations and a four-times-slower computer
-are in [`solver/RESULTS-FLAT.md`](solver/RESULTS-FLAT.md).
+are in [`solver/RESULTS-FLAT.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/solver/RESULTS-FLAT.md).
 
-![touchdown accuracy](solver/results/mc_flat_touchdown.png)
+![touchdown accuracy](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/solver/results/mc_flat_touchdown.png)
 
 ## 7. Using it
 
@@ -252,7 +252,7 @@ closed loop: touchdown 0.3 cm from the target at 0.20 m/s, tilted 0.12 deg, fuel
    J_t/(m L) from measured mass properties at full, half and empty propellant. If it moves by more than a few
    percent, plan with its value at the current mass (the code already does this at each replan).
 2. **Port the program to Rust.** One SOCP with the cone types `rust_lossless` already uses. Layout, sizes and timing
-   are in [`solver/PORTING.md`](solver/PORTING.md) §6.
+   are in [`solver/PORTING.md`](PORTING.md) §6.
 3. **Feed the tracker the full reference.** The flight MPC currently tracks thrust magnitude only and holds the
    attitude reference at identity. Give it the planned attitude, rate and gimbal feed-forward.
 4. **Fix the MPC's vehicle model.** Its inertia and lever arm overstate angular authority about 4.6 times

@@ -484,6 +484,9 @@ impl Stand {
              OISO driving closed; valves Unknown until commanded (Disarm runs the safing list)"
                 .into(),
         ));
+        // The MTV is on the Jetson's PWM and did not reset with the Arduino: close it, as
+        // on_actuation_lost does, so a brownout mid-sequence cannot leave it open.
+        self.apply(&Action::Mtv(0.0), now, &mut fx);
         self.set_mode(StandMode::Safe, &mut fx);
         if run_safing {
             self.safing(now, &mut fx);

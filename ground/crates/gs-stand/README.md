@@ -7,7 +7,7 @@ sequences (hotfire, cold flow, RCS, igniter check) are TOML files in `stand/sequ
 
 gs-stand needs the Arduino sketch from this repo (`stand/arduino/test_stand/test_stand.ino`, see
 `stand/arduino/README.md`): it ends commands with `\n`, which the older sketch does not
-understand. The legacy Python procedures are replaced (they stay in `stand/legacy-python/` as
+understand. The legacy Python procedures are replaced (they stay in `stand/python/` as
 reference; making gs-stand the canonical runner is the recommended direction, not yet a
 confirmed team decision):
 
@@ -36,7 +36,7 @@ cargo run -p gs-bridge -- --stand 127.0.0.1:8889
 ```
 
 On the Jetson (from the repo root, so `stand/config.toml`, `stand/sequences` and
-`stand/legacy-python` resolve):
+`stand/python` resolve):
 
 ```sh
 cargo build --release -p gs-stand
@@ -63,7 +63,7 @@ sudo groupadd -f gpio && sudo usermod -aG gpio,dialout $USER   # PWM pins and /d
 Bench-check the servo path without gs-stand:
 
 ```sh
-printf '0\n20\n0\nquit\n' | python3 stand/mtv_helper.py --legacy-dir stand/legacy-python --config stand/config.toml
+printf '0\n20\n0\nquit\n' | python3 stand/mtv_helper.py --legacy-dir stand/python --config stand/config.toml
 ```
 
 ### Stable serial names
@@ -94,7 +94,7 @@ uses them correctly and logs a warning.
 
 - `auto` (default): `python` on Linux, `none` elsewhere.
 - `python`: spawns `stand/mtv_helper.py`, which imports the team's `MTV`/`Servo` classes from
-  `stand/legacy-python/` (Jetson.GPIO software PWM at 333 Hz). The proven path.
+  `stand/python/` (Jetson.GPIO software PWM at 333 Hz). The proven path.
 - `sysfs`: writes `/sys/class/pwm/pwmchipN/pwmM` directly (hardware PWM, no Python). Needs the
   pin muxed to PWM (`sudo /opt/nvidia/jetson-io/jetson-io.py`) and the chip/channel per servo
   in `[mtv.sysfs]`. To find them: `for c in /sys/class/pwm/pwmchip*; do echo "$c ->
@@ -106,7 +106,7 @@ uses them correctly and logs a warning.
 
 Calibration: `[mtv]` in `stand/config.toml` is the only source. Every backend uses it, the
 `python` backend passes it to `mtv_helper.py`, and the legacy `MTV.from_stand_config()` reads it.
-`stand/legacy-python/mtv_calibration.txt` is only what `calibrate_mtv.py` writes; copy a new
+`stand/python/mtv_calibration.txt` is only what `calibrate_mtv.py` writes; copy a new
 calibration into `[mtv]` (a unit test fails while the two disagree). The mapping, from
 `mtv_module.py`, including the servo and valve direction flips, is written out in the config
 comments. 0 % is the calibrated closed end.

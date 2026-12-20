@@ -7,7 +7,7 @@
 //! command, and the 2 s thrust ramp-down once the land altitude is reached. Delete it once
 //! GroundControl exposes the loop as a library.
 
-use MPC::mpc_crate::OpEnSolve;
+use MPC::mpc_crate::{OpEnSolveWithPlant, PlantModel};
 use ndarray::{Array1, Array2, Axis};
 use optimization_engine::panoc::PANOCCache;
 
@@ -54,6 +54,8 @@ const KI: [f64; 3] = [0.01, 0.01, 0.2];
 const FILTER_ALPHA: f64 = 0.4;
 /// Thrust ramps from the MPC command to zero over this long once landed [s].
 const LAND_RAMP_S: f64 = 2.0;
+/// The landing target moves down at this rate instead of stepping to `land_alt` [m/s].
+const LAND_DESCENT_RATE: f64 = 0.3;
 
 pub struct MonopropController {
     pub params: VehicleParams,
@@ -63,6 +65,8 @@ pub struct MonopropController {
     active: bool,
     landing: bool,
     landing_ramp_start: Option<f64>,
+    /// Height of the moving landing target, set from the vehicle's height at the first landing step.
+    landing_target_z: Option<f64>,
     integral: [f64; 3],
     u_warm: Array2<f64>,
     u_prev: Option<Array2<f64>>,
@@ -76,7 +80,7 @@ pub struct MonopropController {
 impl MonopropController {
     pub fn new(params: VehicleParams) -> Self {
         let mut u_warm = Array2::<f64>::zeros((HORIZON, N_INPUT));
-        u_warm.column_mut(2).fill(params.mass * 9.81);
+        u_warm.column_mut(2).fill(params.mass * vehicle::G0);
         let diag = |v: [f64; N_STATE]| Array2::from_diag(&Array1::from(v.to_vec()));
         Self {
             params,
@@ -86,6 +90,7 @@ impl MonopropController {
             active: false,
             landing: false,
             landing_ramp_start: None,
+            landing_target_z: None,
             integral: [0.0; 3],
             u_warm,
             u_prev: None,
@@ -109,6 +114,7 @@ impl MonopropController {
     pub fn land(&mut self) {
         self.active = true;
         self.landing = true;
+        self.landing_target_z = None;
         self.integral = [0.0; 3];
     }
 
@@ -127,7 +133,14 @@ impl MonopropController {
             x[3 + i] = telem.orientation[i] as f64;
         }
 
-        let target = [0.0, 0.0, if self.landing { self.land_alt } else { self.hover_alt }];
+        let z_target = if self.landing {
+            let z = self.landing_target_z.get_or_insert(x[2]);
+            *z = (*z - LAND_DESCENT_RATE * period).max(self.land_alt);
+            *z
+        } else {
+            self.hover_alt
+        };
+        let target = [0.0, 0.0, z_target];
         let mut xref = Array1::<f64>::zeros(N_STATE);
         xref[6] = 1.0;
         for i in 0..3 {
@@ -139,9 +152,19 @@ impl MonopropController {
         let p = self.params;
         let moi = Array2::from_diag(&Array1::from(vec![p.ixx, p.iyy, p.izz]));
         let u_seq: Vec<Array1<f64>> = self.u_warm.axis_iter(Axis(0)).map(|row| row.to_owned()).collect();
-        let (_, u_new, _) = OpEnSolve(
+        // The monoprop's own model: electric, so no mass loss, and its own gimbal arm. (OpEnSolve
+        // would predict with the full-scale hybrid's dry mass, lever arm and mass flow.)
+        let plant = PlantModel {
+            mass_kg: p.mass,
+            dry_mass_kg: p.mass,
+            moi,
+            thrust_arm_m: p.gimbal_arm,
+            mdot_per_newton: 0.0,
+            gravity: vehicle::G0,
+        };
+        let (_, u_new, _) = OpEnSolveWithPlant(
             &x, &u_seq, &xref_traj, &self.q, &self.r, &self.qn, &self.smoothing_weight,
-            &mut self.panoc_cache, p.mass, &moi, p.thrust_min, p.thrust_max, p.gimbal_limit, MPC_DT,
+            &mut self.panoc_cache, &plant, p.thrust_min, p.thrust_max, p.gimbal_limit, MPC_DT, None,
         );
         self.u_warm = u_new.clone();
         let u = match &self.u_prev {

@@ -1,4 +1,4 @@
-# Igniter check ("kaboom test"). From `stand/legacy-python/kaboom_test.py`: the command list
+# Igniter check ("kaboom test"). From `stand/python/kaboom_test.py`: the command list
 # and times, profile "hold-100-2.8" starting at 1.2 + 0.5 = T+1.7 (ends at T+4.5).
 #
 # This is a short burn, not just an igniter click: OMV opens at T+0, IGV at T+1.0, the igniter

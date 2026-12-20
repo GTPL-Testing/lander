@@ -1,6 +1,9 @@
-# Legacy stand procedures (reference only)
+# Stand Python: MTV driver and the old procedures
 
-These are the team's Python procedures from the Jetson, formerly `jetson stuff/jetson/mtv/`.
+**`gs-stand` uses this folder**: `stand/mtv_helper.py` imports the MTV servo classes here
+(`mtv_module.py`, `mtv_servo.py`, `mtv_calibration.py`) to drive the valve. Do not delete it.
+
+The rest are the team's Python procedures from the Jetson, formerly `jetson stuff/jetson/mtv/`.
 `gs-stand` (`crates/gs-stand`) is the stand runner; the timed procedures here are kept as the
 reference the TOML sequences in `stand/sequences/` were ported from. This is a recommendation
 from the monorepo migration, not yet a confirmed team decision, so nothing here was deleted.

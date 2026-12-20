@@ -181,7 +181,16 @@ impl Autopilot {
 
         let (xref_traj, uref_traj) = if let Some(trajectory) = &state.trajectory_state {
             self.generate_mpc_reference(state, trajectory, now)
-        } else if state.flight_phase == FlightPhase::Hover {
+        } else if matches!(state.flight_phase, FlightPhase::Hover | FlightPhase::Ascent | FlightPhase::Descent) {
+            // Hover holds the goal. Ascent and Descent without a trajectory (waiting for the first plan
+            // of the phase, or after a failed solve) hold the current position, so the vehicle stays
+            // under closed-loop attitude and position control instead of freezing its actuators.
+            let goal = if state.flight_phase == FlightPhase::Hover {
+                goal
+            } else {
+                let p = state.vehicle_state.position;
+                [p.x, p.y, p.z]
+            };
             let horizon_steps = self.controller.get_horizon_steps();
             let mut xrefs = Vec::new();
             let mut urefs = Vec::new();
@@ -202,10 +211,6 @@ impl Autopilot {
         
         if let Ok(control_sequence) = self.controller.update(&mpc_state, &xref_traj, &uref_traj, &self.previous_control, state.mass) {
             if let Some(first_control) = control_sequence.first() {
-                println!("FSM: MPC state z: {:.3}, att: [{:.3}, {:.3}, {:.3}, {:.3}], vel: [{:.3}, {:.3}, {:.3}]", 
-                         mpc_state[2], mpc_state[3], mpc_state[4], mpc_state[5], mpc_state[6], mpc_state[7], mpc_state[8], mpc_state[9]);
-                println!("FSM: MPC output control: {:?}", first_control);
-                
                 let out = [first_control[0], first_control[1], first_control[2]];
                 
                 if control_sequence.len() > 1 {
@@ -351,7 +356,7 @@ impl Autopilot {
     }
 
     fn generate_descent_trajectory(&mut self, state: &mut ControlLoopState, now: f64) {
-        let landing_point = [0.0, 0.0, 1.5];
+        let landing_point = [0.0, 0.0, crate::state::PAD_COM_HEIGHT_M];
         let max_velocity = self.vehicle_parameters.descent_max_velocity_m_s;
         self.generate_trajectory(state, landing_point, max_velocity, "Descent", now);
     }
@@ -385,7 +390,7 @@ impl Autopilot {
             }
             GuidanceOutcome::Pending => {}
             GuidanceOutcome::Failed => {
-                let msg = format!("Warning: {} trajectory regeneration failed! Falling back to last valid trajectory.", name);
+                let msg = format!("Warning: {} trajectory regeneration failed; keeping the last trajectory, or holding position if there is none.", name);
                 println!("{}", msg);
                 state.diagnostics_queue.push(msg);
             }

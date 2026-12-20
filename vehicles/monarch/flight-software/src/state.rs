@@ -89,6 +89,13 @@ pub struct JogSetpoint {
 }
 
 pub const JOG_TIMEOUT_S: f64 = 0.5;
+/// Height of the centre of mass above the pad with the vehicle standing on its legs [m]. Navigation
+/// positions are of the CoM, so this is both the descent target and the Landed altitude.
+/// TODO: measure on the real vehicle (the simulator uses 1.5 m).
+pub const PAD_COM_HEIGHT_M: f64 = 1.5;
+/// Landed when the CoM is within this of `PAD_COM_HEIGHT_M` and slower than `LANDED_SPEED_M_S`.
+pub const LANDED_ALTITUDE_TOLERANCE_M: f64 = 0.1;
+pub const LANDED_SPEED_M_S: f64 = 0.2;
 /// How long the FSM tolerates having no valid IMU sample [s]. The IMU is flight
 /// critical, but drivers return no sample on ticks where nothing new has arrived, so a single empty
 /// tick must not end the flight. Within this window the last valid sample is held.

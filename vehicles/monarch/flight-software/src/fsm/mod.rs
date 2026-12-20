@@ -397,7 +397,7 @@ impl FlightStateMachine {
         self.state.jog_setpoint = Some(JogSetpoint {
             gimbal_theta: gimbal_theta.clamp(-tvc.max_angle_rad, tvc.max_angle_rad),
             gimbal_phi: gimbal_phi.clamp(-tvc.max_angle_rad, tvc.max_angle_rad),
-            thrust: thrust.clamp(0.0, tvc.jog_max_thrust_n),
+            thrust: thrust.clamp(0.0, tvc.jog_max_thrust_n.min(self.vehicle.parameters().max_thrust_n())),
             rcs: if rcs > 0.5 { 1.0 } else if rcs < -0.5 { -1.0 } else { 0.0 },
             time: now,
         });
@@ -553,7 +553,9 @@ impl FlightStateMachine {
             FlightPhase::Descent => {
                 let v = &self.state.vehicle_state.velocity;
                 let speed = (v.x.powi(2) + v.y.powi(2) + v.z.powi(2)).sqrt();
-                if current_altitude <= 0.1 && speed < 0.2 {
+                if current_altitude <= crate::state::PAD_COM_HEIGHT_M + crate::state::LANDED_ALTITUDE_TOLERANCE_M
+                    && speed < crate::state::LANDED_SPEED_M_S
+                {
                     FlightPhase::Landed
                 } else {
                     FlightPhase::Descent
@@ -573,6 +575,12 @@ impl FlightStateMachine {
         self.state.jog_setpoint = None;
         self.state.diagnostics_queue.push(format!("Flight phase transition: {:?} -> {:?}", from, to));
         self.autopilot.set_flight_phase(to);
+        // Plan for the new phase now instead of at the next 1 Hz guidance tick. Armed -> Ascent drops
+        // the plan made on the pad, whose clock started when it was made, not at liftoff.
+        if to == FlightPhase::Ascent || to == FlightPhase::Descent {
+            self.state.trajectory_state = None;
+        }
+        self.state.last_navigation_update = now - 1.0e6;
 
         // Emergency landing contingency log if GPS/UWB denied
         if (from == FlightPhase::Ascent || from == FlightPhase::Hover) && to == FlightPhase::Descent {
@@ -679,7 +687,13 @@ impl FlightStateMachine {
         }
         
         // Centralized scheduling for Guidance planner (1 Hz)
-        if self.scheduler.is_navigation_due(self.state.last_navigation_update, now) {
+        // While a phase that needs a trajectory has none (just after a phase change, or after a failed
+        // solve), poll guidance at the MPC rate so an asynchronous plan is picked up as soon as it lands.
+        let awaiting_plan = self.state.trajectory_state.is_none()
+            && matches!(self.state.flight_phase, FlightPhase::Ascent | FlightPhase::Descent);
+        if self.scheduler.is_navigation_due(self.state.last_navigation_update, now)
+            || (awaiting_plan && self.scheduler.is_mpc_due(self.state.last_navigation_update, now))
+        {
             self.autopilot.update_guidance(&mut self.state, self.goal, now);
         }
         

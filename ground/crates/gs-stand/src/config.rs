@@ -264,7 +264,7 @@ pub enum MtvBackendKind {
 
 /// The MTV calibration. This is the one source: the Rust backends use it directly and the
 /// `python` backend passes it to `stand/mtv_helper.py`. Defaults are the 2026-11-05
-/// `calibrate_mtv.py` result (`stand/legacy-python/mtv_calibration.txt`).
+/// `calibrate_mtv.py` result (`stand/python/mtv_calibration.txt`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MtvConfig {
@@ -361,7 +361,7 @@ impl Default for MtvPythonConfig {
         Self {
             python: "python3".into(),
             helper: "stand/mtv_helper.py".into(),
-            legacy_dir: "stand/legacy-python".into(),
+            legacy_dir: "stand/python".into(),
         }
     }
 }
@@ -512,7 +512,7 @@ mod tests {
     #[test]
     fn shipped_mtv_matches_saved_calibration() {
         let txt = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stand/legacy-python/mtv_calibration.txt"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stand/python/mtv_calibration.txt"),
         )
         .unwrap();
         let get = |key: &str| -> f32 {
