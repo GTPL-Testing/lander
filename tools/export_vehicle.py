@@ -110,6 +110,7 @@ def main() -> int:
         shutil.copy2(ROOT / rel, dest)
 
     builds = []
+    notes: list[str] = []
     if not a.no_build:
         for b in spec.get("build", []):
             print(f"== {b['name']}: {' '.join(b['run'])}")
@@ -119,7 +120,13 @@ def main() -> int:
                 shutil.copy2(src, out / "bin" / src.name)
                 if b.get("hex"):
                     hexfile = out / "bin" / (src.name + ".hex")
-                    subprocess.run(["rust-objcopy", "-O", "ihex", str(src), str(hexfile)], check=True)
+                    tool = shutil.which("rust-objcopy") or shutil.which("llvm-objcopy")
+                    if tool:
+                        subprocess.run([tool, "-O", "ihex", str(src), str(hexfile)], check=True)
+                    else:
+                        notes.append(f"No .hex for {src.name}: install `cargo install cargo-binutils` and "
+                                     "`rustup component add llvm-tools`, or convert the ELF in bin/ by hand.")
+                        print("   (no rust-objcopy: ELF copied, .hex skipped)")
             builds.append(b)
 
     files = sorted(p for p in out.rglob("*") if p.is_file())
@@ -140,6 +147,8 @@ def main() -> int:
         "",
     ]
     lines += [f"- {b['name']}: `{' '.join(b['run'])}` in `{b['cwd']}`" for b in builds] or ["- none"]
+    if notes:
+        lines += ["", "## Notes", ""] + [f"- {n}" for n in notes]
     lines += ["", "## Files", "", "| SHA-256 | File |", "|---|---|"]
     lines += [f"| `{sha256(p)[:16]}` | `{p.relative_to(out)}` |" for p in files if p.parent != out / "source"
               and "source" not in p.relative_to(out).parts]
