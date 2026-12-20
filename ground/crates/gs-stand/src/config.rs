@@ -341,7 +341,7 @@ impl Default for MtvPythonConfig {
         Self {
             python: "python3".into(),
             helper: "stand/mtv_helper.py".into(),
-            legacy_dir: "jetson stuff/jetson/mtv".into(),
+            legacy_dir: "stand/legacy-python".into(),
             pin1: 15,
             pin2: 33,
         }

@@ -1,4 +1,4 @@
-# Hotfire. Ported step-for-step from `jetson stuff/jetson/mtv/hotfire.py` (pfs_commands) with
+# Hotfire. Ported step-for-step from `stand/legacy-python/hotfire.py` (pfs_commands) with
 # angle_profile_start = 53.6 and profile "hold-20-8" (so the profile ends at T+61.6).
 #
 # T-0 is the DAQ sync line going high (gs-stand does that itself when the sequence starts,

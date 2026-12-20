@@ -22,7 +22,7 @@ The bridge talks to up to two endpoints at once: `--vehicle` (Lander or sim) and
 | `gs-bridge` | `crates/gs-bridge` | Ground-side server. Owns the UDP socket, heartbeats the vehicle, fans telemetry out to browsers, forwards commands, records the session, serves the UI. Also contains `gs-mock`, a fake vehicle for UI work. |
 | `gs-stand` | `crates/gs-stand` | Test-stand adapter, runs on the Jetson. Talks to the two Arduinos over USB serial and drives the MTV servos; exposes it all over the same UDP protocol as the vehicle. Runs the timed sequences (hotfire, cold flow, RCS) from `stand/sequences/*.toml`. |
 | web UI | `web/` | Vite + React + TypeScript. Flight view, test-stand view, command panel. |
-| legacy | `jetson stuff/` | The original Arduino sketch (still the firmware `gs-stand` talks to) and the Python procedures `gs-stand` replaces. Kept as the reference for the serial protocol and pin map. |
+| firmware + legacy | `stand/arduino/`, `stand/legacy-python/` | The Arduino sketch (still the firmware `gs-stand` talks to) and the Python procedures `gs-stand` replaces. Kept as the reference for the serial protocol and pin map. |
 | vehicle side | `monoprop-flight-software`, `Lander/src/telemetry.rs` | `GroundLink`: telemetry out, commands in. The FSM has an abort path, phase overrides, live tuning and jog. |
 | sim side | `simulations`, `rust_rocket_sim --ground-station` | Real-time mode that uses the same Lander telemetry code, plus truth state and stand telemetry from the propulsion model. |
 

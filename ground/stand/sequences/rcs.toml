@@ -1,4 +1,4 @@
-# RCS thruster test. From `jetson stuff/jetson/mtv/rcs_procedure.py` (pfs_commands).
+# RCS thruster test. From `stand/legacy-python/rcs_procedure.py` (pfs_commands).
 # No MTV profile. rcs_procedure.py commanded the MTV to 90 (fully open) at startup with a
 # "TODO: set this to open" comment; that is a manual pre-step here (SetMtvPercent 100 while
 # Armed) if it is wanted at all: the RCS test does not flow through the engine.

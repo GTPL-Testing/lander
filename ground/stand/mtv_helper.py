@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MTV servo helper for gs-stand's `python` backend.
 
-Reuses the team's proven `MTV` / `Servo` classes from `jetson stuff/jetson/mtv/` (Jetson.GPIO
+Reuses the team's proven `MTV` / `Servo` classes from `stand/legacy-python/` (Jetson.GPIO
 PWM) instead of re-implementing the Jetson PWM in Rust. gs-stand spawns this once and writes
 one line per command on stdin:
 
@@ -16,7 +16,7 @@ Note on startup: `Servo.__init__` (legacy) starts PWM at mid-range (range/2 = 17
 happens here too; gs-stand follows it immediately with the -40° re-home and then 0 %.
 
 Run by hand for a bench check:
-    echo -e "0\n20\n0\nquit" | python3 stand/mtv_helper.py --legacy-dir "jetson stuff/jetson/mtv"
+    echo -e "0\n20\n0\nquit" | python3 stand/mtv_helper.py --legacy-dir stand/legacy-python
 """
 import argparse
 import os

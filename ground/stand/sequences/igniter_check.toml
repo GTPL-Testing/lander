@@ -1,4 +1,4 @@
-# Igniter check ("kaboom test"). From `jetson stuff/jetson/mtv/kaboom_test.py`. Like
+# Igniter check ("kaboom test"). From `stand/legacy-python/kaboom_test.py`. Like
 # coldflow.py that script is broken as written (MTV_Profile import, profile "100-2.8" without
 # "hold-"); the list and times are ported, profile read as "hold-100-2.8" at 1.2 + 0.5 = 1.7 s
 # (ends at 4.5 s).

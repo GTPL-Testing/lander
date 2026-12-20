@@ -5,7 +5,7 @@ them over the same UDP protocol as the vehicle, so the bridge and the web UI dri
 with `Stand(...)` commands and get `StandTelemetry` / `StandStatus` / `Event`s back. Timed
 sequences (hotfire, cold flow, RCS, igniter check) are TOML files in `stand/sequences/`.
 
-The Arduino sketch (`jetson stuff/Arduino/test_stand/test_stand.ino`) is unchanged; gs-stand
+The Arduino sketch (`stand/arduino/test_stand/test_stand.ino`) is unchanged; gs-stand
 speaks its protocol exactly. The legacy Python procedures are replaced:
 
 | Legacy | Now |
@@ -33,7 +33,7 @@ cargo run -p gs-bridge -- --stand 127.0.0.1:8889
 ```
 
 On the Jetson (from the repo root, so `stand/config.toml`, `stand/sequences` and
-`jetson stuff/jetson/mtv` resolve):
+`stand/legacy-python` resolve):
 
 ```sh
 cargo build --release -p gs-stand
@@ -60,7 +60,7 @@ sudo groupadd -f gpio && sudo usermod -aG gpio,dialout $USER   # PWM pins and /d
 Bench-check the servo path without gs-stand:
 
 ```sh
-echo -e "0\n20\n0\nquit" | python3 stand/mtv_helper.py --legacy-dir "jetson stuff/jetson/mtv"
+echo -e "0\n20\n0\nquit" | python3 stand/mtv_helper.py --legacy-dir stand/legacy-python
 ```
 
 ### Stable serial names
@@ -91,7 +91,7 @@ uses them correctly and logs a warning.
 
 - `auto` (default): `python` on Linux, `none` elsewhere.
 - `python`: spawns `stand/mtv_helper.py`, which imports the team's `MTV`/`Servo` classes from
-  `jetson stuff/jetson/mtv/` (Jetson.GPIO software PWM at 333 Hz). The proven path.
+  `stand/legacy-python/` (Jetson.GPIO software PWM at 333 Hz). The proven path.
 - `sysfs`: writes `/sys/class/pwm/pwmchipN/pwmM` directly (hardware PWM, no Python). Needs the
   pin muxed to PWM (`sudo /opt/nvidia/jetson-io/jetson-io.py`) and the chip/channel per servo
   in `[mtv.sysfs]`. To find them: `for c in /sys/class/pwm/pwmchip*; do echo "$c ->

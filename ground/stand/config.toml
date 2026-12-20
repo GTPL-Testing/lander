@@ -1,5 +1,5 @@
 # gs-stand configuration. Every value here has a built-in default equal to what is written,
-# so deleting a line changes nothing. Sources are the legacy files under `jetson stuff/`.
+# so deleting a line changes nothing. Sources are the legacy files under `stand/legacy-python/` and `stand/arduino/`.
 #
 # Run:  gs-stand --config stand/config.toml       (from the repo root)
 # Check: gs-stand --check                         (parses this file and every sequence)
@@ -140,7 +140,7 @@ servo2 = { chip = 1, channel = 0 }   # BOARD pin 33
 [mtv.python]
 python = "python3"
 helper = "stand/mtv_helper.py"               # repo-relative
-legacy_dir = "jetson stuff/jetson/mtv"       # where mtv_module.py / mtv_servo.py live
+legacy_dir = "stand/legacy-python"     # where mtv_module.py / mtv_servo.py live
 pin1 = 15                                    # Procedure(pin1=15, pin2=33), BOARD numbering
 pin2 = 33
 

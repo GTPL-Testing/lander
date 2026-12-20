@@ -35,9 +35,10 @@ How the pieces fit, the link rules and the WebSocket API are in [docs/DESIGN.md]
 | `crates/gs-protocol` | Wire types and encoding, shared with the flight software and the sim |
 | `crates/gs-bridge` | `gs-bridge` (UDP ⇄ WebSocket server, recorder, replay) and `gs-mock` (fake vehicle, or fake stand with `--stand`) |
 | `crates/gs-stand` | Test-stand adapter for the Jetson: Arduino serial protocol, MTV servos, timed sequences. [README](crates/gs-stand/README.md) |
-| `stand/` | `config.toml` (ports, pins, MTV geometry, load-cell scaling, safing list) and `sequences/*.toml` |
+| `stand/` | `config.toml` (ports, pins, MTV calibration, load-cell scaling, safing list) and `sequences/*.toml` |
+| `stand/arduino/` | The Arduino sketch `test_stand/test_stand.ino` (the firmware on both stand boards), the load-cell calibration sketch and the vendored HX711 library |
 | `web/` | Browser UI (Vite, React, TypeScript) |
-| `jetson stuff/` | The original Arduino sketch (`test_stand.ino`, still the firmware on the stand) and the Python procedures that `gs-stand` replaces. Reference only. |
+| `stand/legacy-python/` | The team's Python procedures, MTV calibration tool and test logs that `gs-stand` replaces. Reference only; see its README. |
 
 ## Run it
 

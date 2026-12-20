@@ -1,4 +1,4 @@
-# Cold flow. From `jetson stuff/jetson/mtv/coldflow.py`. That script does not run as written
+# Cold flow. From `stand/legacy-python/coldflow.py`. That script does not run as written
 # (it imports MTV_Profile and calls get_angle_profile with a 3-tuple return, neither of which
 # exists any more, and its profile string "100-8" lacks the "hold-" prefix); the command list
 # and times are still readable and are what is ported here, with the profile read as

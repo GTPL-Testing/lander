@@ -1,4 +1,4 @@
-//! The sketch's serial protocol (`jetson stuff/Arduino/test_stand/test_stand.ino`).
+//! The sketch's serial protocol (`stand/arduino/test_stand/test_stand.ino`).
 //!
 //! Commands are ASCII `"<device> <action>"` with **no terminator**; the sketch frames by a
 //! 10 ms silence, then drains anything else in its buffer. Replies are `println` lines:
