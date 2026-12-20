@@ -68,7 +68,8 @@ serialport = { version = "4", default-features = false }
 [profile.dev.package.Estimation]
 opt-level = 3
 
-# firmware/ pins Estimation from the old monoprop-flight-software repository. Host builds that pull in
-# firmware crates (flight/ground-control -> firmware/common) use the in-tree canonical crate instead.
-[patch."https://github.com/Propulsive-Landers-GT/monoprop-flight-software.git"]
+# firmware/ pins Estimation from the monoprop-flight-software repository (tag estimation-7a956b6,
+# whose content is crates/estimation). Host builds that pull in firmware crates
+# (flight/ground-control -> firmware/common) use the in-tree canonical crate instead.
+[patch."https://github.com/GTPL-Testing/monoprop-flight-software.git"]
 Estimation = { path = "crates/estimation" }
