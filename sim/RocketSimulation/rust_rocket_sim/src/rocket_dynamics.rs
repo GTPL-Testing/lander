@@ -347,7 +347,13 @@ impl Rocket {
         let o_iso = Valve::new(true);      // Open: allows N2O to flow to engine
         let o_vnt = Valve::new(false);     // Closed: only opens to relieve excess pressure
 
-        let slosh_model = SloshModel::default();
+        // Same run tank as the fluid model and mass properties
+        let slosh_model = SloshModel::new(
+            TankConfig::new(nitrous_tank_radius, nitrous_tank_length, thermo_fluid_solver.n2o_density(), 9.81),
+            SloshParams::default(),
+            nitrous_level / nitrous_tank_length,
+            SloshState::default(),
+        );
 
         let com_to_ground = Vector3::new(0.0, 0.0, -1.5);
 
@@ -468,7 +474,7 @@ impl Rocket {
         self.system_time += dt;
         let mass = properties.mass_kg;
 
-        let slosh_force = self.sloshing_model.step(dt, self.accel, self.attitude, self.nitrous_m_dot);
+        let slosh_force = self.sloshing_model.step(dt, self.accel, self.attitude, self.nitrous_mass);
         // let slosh_force = Vector3::zeros();
 
         // Translational Dynamics
