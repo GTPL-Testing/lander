@@ -1,217 +1,183 @@
-# Propulsive Landers `simulations`: Beginner's Guide (Windows & macOS)
+# sim: closed-loop lander simulation
 
-This repo holds the physics models ("plants") used to test our flight software before it flies.
-It has three parts:
+This directory holds the physics models ("plants") we fly the flight software against before it
+flies for real. There is one live crate:
 
-| Part | Language | What it does | Status |
-|---|---|---|---|
-| `RocketSimulation/rust_rocket_sim/` | Rust |  A full 6-DOF lander flight (ascent, then hover, then descent) running the real flight software in the loop, with a live 3D view | Active |
-| `DynamicsModel/` | Python / MATLAB | Older, simpler models: a 1D fuel sim and the "FHL" 6-DOF + MPC model | Legacy |
-| `SampleData/` | CSV | Old monocopter runs from the MATLAB model, so you can test plotting or estimator code without running a sim first | Reference |
-
----
-
-## 1. One-time setup
-
-You need Git, Rust (`rustup`), and Python 3.10+.
-
-> Every step here was run on Windows. The macOS steps are what the build expects but haven't been tried yet.
-> If one is wrong, fix it here.
-
-```bash
-git clone https://github.com/Propulsive-Landers-GT/simulations
-```
-
-> On Windows, these instructions assume the GNU Rust toolchain, which is what the sim has been built with.
-> Run `rustup show` to check; if it says `msvc`, switch with `rustup default stable-x86_64-pc-windows-gnu`.
-
-### a) OpenBLAS (a math library the Rust sim links against)
-Neither OS ships with it, so the build fails with `cannot find -lopenblas` unless you install it.
-
-On macOS, Homebrew is all you need. The build finds it on its own:
-
-```bash
-brew install openblas libomp
-```
-
-Install both. The build looks for `libomp` too and stops if it's missing.
-
-On Windows there's no package manager, so grab the prebuilt zip:
-
-1. Download `OpenBLAS-<version>-x64.zip` from https://github.com/OpenMathLib/OpenBLAS/releases (not the `x64-64` one).
-2. Unzip it somewhere permanent, for example `C:\Tools\openblas`.
-   It contains `lib\`, which you need to build, and `bin\libopenblas.dll`, which you need to run.
-3. Tell Windows where it is, so you don't have to repeat the path in every command.
-   Open Start, search for "Edit the system environment variables", click Environment Variables,
-   and under *User variables*:
-   - Click New, name it `LIBRARY_PATH`, and set it to `C:\path\to\openblas\lib`. This is what lets the build find it.
-     (If `LIBRARY_PATH` already exists, add the folder to it, separated by `;`.)
-   - Select `Path`, click Edit, click New, and add `C:\path\to\openblas\bin`. This is what lets the sim run.
-
-   Then close and reopen your terminal, or the new values won't be there. Check with `echo $LIBRARY_PATH`.
-   ([Microsoft's guide to environment variables](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_environment_variables))
-
-   If you'd rather not change your environment, you can pass both paths per command instead.
-   See [Without the environment variables](#without-the-environment-variables-windows).
-
-### b) Python environment + Rerun viewer
-From the `simulations` folder:
-
-```bash
-python -m venv .venv
-```
-
-```bash
-.venv/Scripts/python -m pip install "rerun-sdk==0.28.*" numpy scipy matplotlib sympy casadi do-mpc pandas plotly
-```
-
-`rerun-sdk` gives you the Rerun viewer (`.venv/Scripts/rerun.exe`), the 3D window the Rust sim draws into.
-Its version must match the `rerun = "0.28"` line in `Cargo.toml`.
-
-> On macOS the venv puts things in `bin/` rather than `Scripts/`, so use `.venv/bin/python` and `.venv/bin/rerun`,
-> and `python3` if plain `python` isn't found. That holds for every venv command below.
-
----
-
-## 2. Run the Rust flight sim
-
-### Windows: one-time toolchain setup (GNU + MSYS2)
-The GNU Rust toolchain needs MinGW tools (`gcc`, `dlltool`) and a system OpenBLAS. The easiest way to get all
-of them is MSYS2. Do this once:
-
-1. **Use the GNU Rust toolchain** (PowerShell):
-   ```powershell
-   rustup default stable-x86_64-pc-windows-gnu
-   ```
-2. **Install MSYS2** from https://www.msys2.org. The default location is `C:\msys64`; any folder works
-   (for example `C:\Tools\MSYS2`). Swap in your folder wherever `C:\msys64` appears below.
-3. **Install the compiler, pkg-config, and OpenBLAS.** Open the **MSYS2 UCRT64** app from the Start menu and run:
-   ```bash
-   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-openblas
-   ```
-4. **Add `C:\msys64\ucrt64\bin` to your `Path`.** Open Start, search for "Edit the system environment variables",
-   click Environment Variables, select `Path` under *User variables*, click Edit, click New, and paste
-   `C:\msys64\ucrt64\bin`. This one folder gives the build `gcc`, `dlltool`, and `pkg-config`, and gives the sim
-   `libopenblas.dll` when it runs. You don't need `LIBRARY_PATH` with this setup.
-
-### Step 1: build
-The first build takes a few minutes; later ones are quick. From `RocketSimulation\rust_rocket_sim`:
-
-```powershell
-cargo build --release
-```
-
-Dozens of `warning:` lines (unused variables and so on) are normal. It worked if it ends with `Finished release`.
-
-### Step 2: Terminal 1, start the viewer and leave it running
-From the `simulations` folder:
-
-```powershell
-.venv\Scripts\rerun.exe
-```
-
-### Step 3: Terminal 2, run the sim
-Open a second terminal:
-
-```powershell
-cd RocketSimulation\rust_rocket_sim
-cargo run --release
-```
-
-`cargo run --release` rebuilds if you changed code, then runs. `.\target\release\rust_rocket_sim.exe` runs the
-last build directly.
-
-(On macOS: `.venv/bin/rerun` in terminal 1, and `cargo run --release` in terminal 2.)
-
-### Errors we hit on Windows, and the fixes
-| Error during `cargo build` | Cause | Fix |
+| Path | What it is | Status |
 |---|---|---|
-| `error calling dlltool 'dlltool.exe': program not found` | GNU toolchain, but MinGW isn't installed or isn't on `Path` | Setup steps 2–5 |
-| `openblas-src` build script panics with `Failed to exec cygpath` | OpenBLAS isn't installed in MSYS2, so `pkg-config` can't find it and the build falls back to `cygpath` | In PowerShell: `C:\msys64\usr\bin\pacman.exe -S --needed mingw-w64-ucrt-x86_64-openblas` (or `pacman -S --needed mingw-w64-ucrt-x86_64-openblas` in the MSYS2 UCRT64 shell or `C:\Tools\MSYS2\usr\bin\pacman.exe -S mingw-w64-ucrt-x86_64-openblas` ), then rebuild |
-| `could not find Cargo.toml` | You're in the wrong folder | `cd RocketSimulation\rust_rocket_sim` first |
+| `RocketSimulation/rust_rocket_sim/` | Rust 6-DOF sim. Flies the full-scale hybrid lander with `flight/lander`'s flight state machine in the loop, or the Monoprop electric test vehicle with the ground-side MPC loop. Live 3D view in Rerun, CSV and MCAP logs, a ground-station mode. | Live |
+| `../legacy/sim/DynamicsModel/` | Older Python / MATLAB models (1D fuel sim, the "FHL" 6-DOF + MPC model) | Archived, not built |
+| `../legacy/sim/SampleData/` | Old monocopter CSV runs from the MATLAB model | Archived |
 
-### What you'll see
-- Terminal: one summary line per simulated second, plus a lot of per-step debug output:
-  ```
-  Time: 9.00s | Phase: Hover | Pos: [0.59, 0.28, 51.06] | Vel: [...] | Mass: 76.74kg
-  ```
-- Rerun window: the rocket as an arrow (green is fine, red means tilted past about 15°), a blue thrust vector,
-  an orange heading arrow, and the planned descent trajectory. Drag the timeline to scrub.
-- Files written next to `Cargo.toml`:
-  - `simulation.csv`: full telemetry (thrust, inertia, slosh, tank masses, chamber pressure, wind, aero, and so on)
-  - `flight_data.csv`: simulated IMU readings plus the true attitude quaternion, good for testing estimators
+The crate is a member of the repo's Cargo workspace, so it builds with everything else from the
+repo root (see the root `README.md` for OpenBLAS setup).
 
-<!-- TODO: add a screenshot of the Rerun viewer mid-flight here -->
+## Running it
 
-> Both CSVs are tracked in git, so every run shows them as modified. Run `git checkout -- *.csv` to reset them.
+Build once from the repo root (`cargo build --release -p rust_rocket_sim`), then run from the crate
+directory, because the sim writes its CSV logs into the working directory:
 
-### Expected result (as of 2026-09-22)
-The sim climbs to about 50 m, hovers, and starts descending. Around t = 24.5 s the flight software aborts
-with a "Tilt angle > 30°" termination just before touchdown. Your setup is fine. That's how the controller
-behaves right now, and it's what the team is tuning (see the recent "MPC tuning" commits).
-
-You'll also see `Warning: Failed to load aero lookup table (aero_table.csv: expected 50 rows (5α × 10M), got 10);
-falling back to static drag.` on startup. Also expected for now: the checked-in table is the wrong shape, so the
-sim uses a simpler drag model.
-
-
-## 3. Changing what the sim does
-
-Everything is configured in code:
-
-| Want to... | Edit | Change |
-|---|---|---|
-| Start in hover or descent instead of on the pad | `src/main.rs` | uncomment `sim.start_state = "hover".to_string();` plus the `sim.rocket.position` line |
-| Run the MPC genetic-algorithm tuner | `src/main.rs` | `let mode_tune = true;` (slow; prints the best weights at the end) |
-| Run the vertical/constant-velocity descent test | `src/main.rs` | uncomment `crate::mpc_test::run_constant_velocity_test(); return;` |
-| Change timestep / sim length | `src/simulation.rs` | `dt` (0.01 s) and `min_time` in `Simulation::default()` |
-| Change vehicle physics | `src/rocket_dynamics.rs` | the `Rocket` struct and its `default()` |
-| Sensors, wind, slosh, propellant | `device_sim.rs`, `wind_sim.rs`, `sloshing_sim.rs`, `fluid_dynamics.rs` | |
-
-Where the "brains" live: the guidance, navigation, and control code is not in this repo. Cargo pulls it from
-the team's other repos (`monoprop-flight-software` provides `Lander`, `control` provides `MPC`, and `guidance`
-provides `rust_lossless`). `Cargo.lock` is git-ignored, so a fresh build always uses the latest `main` of those
-repos. If a teammate's change breaks something, that's usually where it came from.
-
-One sim step (`Simulation::step`) goes: simulated sensors produce a `SensorData`, the flight state machine
-(`fsm.step`) turns that into a thrust and gimbal command, `rocket.step` applies the physics, and the new state
-is logged to Rerun.
-
----
-
-## 4. Python models (optional / legacy)
-
-Run these from their own folders, since they write output into the current folder.
-
-The 1D fuel sim is a simple up, hover, down thrust profile. It prints a log, writes `thrust_profile.txt`,
-and shows a plot. From `DynamicsModel/`:
-
-```bash
-../.venv/Scripts/python 1D_Rocket_Fuel_Sim.py
+```sh
+cd sim/RocketSimulation/rust_rocket_sim
+cargo run --release -- --help
 ```
 
-The FHL 6-DOF + MPC model runs 30 s and writes `simulation_results.csv`. From `DynamicsModel/FHL-DM/`:
+Everything after the lone `--` goes to the sim, not to cargo.
 
-```bash
-PYTHONUTF8=1 ../../.venv/Scripts/python fhl-dyn-model.py
+### Choosing a plant
+
+```sh
+cargo run --release                        # hybrid lander (default)
+cargo run --release -- --plant hybrid      # same thing, spelled out
+cargo run --release -- --plant monoprop    # Monoprop electric test vehicle
 ```
 
-`PYTHONUTF8=1` avoids a Windows crash on the final `→` print; macOS doesn't need it.
-`wslPlotterFHL.py` plots that CSV with Plotly, but it was written for WSL, so it may need path tweaks on Windows.
+`--vehicle monoprop` is accepted as a synonym for `--plant monoprop`.
 
-The `.m` files need MATLAB.
+### Hybrid lander options
 
----
-
-## 5. Troubleshooting
-
-| Symptom | Fix |
+| Flag | Effect |
 |---|---|
-| `cannot find -lopenblas` at the end of the build | Windows: `LIBRARY_PATH` isn't set to `openblas\lib`, or you didn't reopen the terminal after setting it. macOS: `brew install openblas libomp` |
-| Exe exits instantly with no output (exit code 127) | Windows: `openblas\bin` isn't on `PATH`, so `libopenblas.dll` can't be found |
-| `brew not installed` or `brew --prefix failed` during the build | macOS: install Homebrew, then `brew install openblas libomp` |
-| `vcpkg failed to find OpenBLAS package` during the build | Windows: you're on the MSVC toolchain; switch to GNU (see section 1) |
-| Nothing appears in Rerun | Start the viewer before the sim. Make sure the viewer and crate are both 0.28 |
-| Build suddenly broken after `git pull` or a fresh clone | An upstream repo (`control`, `guidance`, `monoprop-flight-software`) changed. Check its latest commits |
-| The whole thing rebuilds when you expected it to be quick | Build flags changed between runs. Setting `LIBRARY_PATH` once, instead of varying it per command, avoids this |
-| `UnicodeEncodeError` in Python | Set `PYTHONUTF8=1` |
+| `--headless` | No Rerun viewer and no per-tick debug dump. Ends with one `Outcome:` line. Use this in scripts and CI. |
+| `--hover` | Start in Hover at 49 m instead of Ascent from the pad (see the status notes below). |
+| `--duration <s>` | Stop after this much sim time (default 60). |
+| `--no-sensor-noise` | Zero every sensor noise sigma. |
+| `--mcap <file>` | Name of the MCAP recording (default `flight_log.mcap`). |
+| `--ground-station [--port N] [--loop] [--rerun]` | Real time, on the pad in Standby, commanded from the ground-station GUI over UDP (default port 8888). `--loop` goes back to Standby after each flight. `--rerun` also draws to a running viewer. |
+| `--tune` | Run the MPC descent-weight genetic algorithm (`mpc_tuning.rs`) instead of a flight. Slow. |
+
+For the live 3D view, start the Rerun viewer first (it must be 0.28 to match the crate), then run
+without `--headless`:
+
+```sh
+pip install "rerun-sdk==0.28.*"   # once, in any Python environment
+rerun                             # terminal 1
+cargo run --release               # terminal 2, from the crate directory
+```
+
+A headless run looks like this:
+
+```sh
+cargo run --release -- --headless --duration 120 2>&1 | grep -E "^Time:|^Outcome:"
+```
+
+Every simulated second prints a status line with the true position and velocity next to the flight
+computer's estimate (`Est pos`, `vel`), so a bad flight shows whether estimation or control went
+wrong. The last line is the outcome: landed, terminated by the FSM (with its reason), or a soft or
+hard touchdown (soft is under 2 m/s down, under 1 m/s sideways and under 10 deg of tilt).
+
+Files written into the working directory (all git-ignored):
+
+- `flight_log.mcap`: sensor data, controller output, the FSM's vehicle state and flight phase each tick
+- `flight_data.csv`: simulated IMU readings with the true attitude, for testing estimators
+- `controller.csv`: controller output and the mass it assumed
+
+### Monoprop options
+
+| Flag | Effect |
+|---|---|
+| `--headless` | No viewer, no real-time pacing. |
+| `--batch <starts.csv>` | Many headless flights in parallel, graded into `batch_results.csv`. |
+
+A start file has a header row and one start per row, as `x,y,z` or `x,y,z,vx,vy,vz` (meters,
+m/s). A `z` of 0 means on the pad. Heights are what the flight computer reports: about 0.07 m
+standing on the pad.
+
+```csv
+x,y,z
+0,0,0
+0.5,0,1
+```
+
+A single flight climbs to a 1 m hover, gets the land command at t = 10 s, and lands. Each flight
+is graded on touchdown distance and speed, max tilt, hover RMS error, flight time and peak thrust.
+
+## The plants
+
+### Hybrid lander (`rocket_dynamics.rs` and friends)
+
+`Rocket::step` advances one tick (10 ms):
+
+1. Actuators. The gimbal slews toward its command at the actuator limit (about 1.5 rad/s per
+   axis) and stops at `tvc_range` (15 deg). The main throttle valve slews toward the angle the
+   commanded thrust needs (about 34 deg/s) and the engine gets the thrust the valve passes at its
+   actual angle.
+2. Propellant (`fluid_dynamics.rs`). The flow solver burns oxidizer and regresses the fuel grain
+   port. N2 from the storage tanks keeps the run-tank ullage at the regulator set point. The flow
+   stops when the N2O runs out.
+3. Mass properties (`mass_properties.rs`). Frame, tanks, N2, liquid N2O, ullage N2, and the engine
+   plus grain at the actual gimbal angle, combined with the parallel-axis theorem about the
+   combined CoM.
+4. Sensors (`device_sim.rs`). IMU at 300 Hz (accel and gyro noise as densities, magnetometer noise
+   per sample), GPS and UWB at 5 Hz with the noise the navigator's R assumes (sigma 0.45 m and
+   0.1 m per axis), UWB only within 8 m of its origin, pressure transducers.
+5. Forces and torques. Thrust along the actual engine axis, the reaction torque from swinging the
+   engine, gravity, aerodynamic drag and moment from `aero_table.csv` (compiled in; set
+   `AERO_TABLE=<path>` to try another table), wind, RCS roll, and N2O slosh (`sloshing_sim.rs`,
+   driven in the body frame).
+6. Integration, then ground contact. On the ground the vehicle is at rest: the accelerometer reads
+   1 g up and the gyro reads zero.
+
+`vehicle/full-scale.toml` records the mass properties this plant produces. The plant is the truth;
+when its numbers change, update that file.
+
+### Monoprop (`monoprop.rs`, `monoprop_controller.rs`, `monoprop_sim.rs`)
+
+A 1 kg electric vehicle with a first-order thrust lag and a rate-limited gimbal. The controller is
+`monoprop_controller.rs`, a library copy of the hover/land loop in `flight/ground-control/src/main.rs`
+(same MPC weights, integral action and land ramp). It reads mass, thrust range and gimbal limit
+from `vehicle/monoprop.toml`, as the flight software does. The controller gets the true state, so a
+failed flight here is a GNC problem, not an avionics one.
+
+### What comes from where
+
+The flight software's own parameters (masses, thrust limits, the MPC's lever arm) live in
+`flight/lander` and `gnc/`. The sim only supplies what the flight computer would see: sensor data.
+Where the sim itself stands in for the flight side (the held command before the first FSM output,
+the Monoprop controller's model), it reads `vehicle/*.toml`.
+
+## Status (2026-12-20)
+
+- The hybrid sim does not land yet. From the pad it climbs to about 50 m, but in Hover the MPC
+  commands minimum thrust and the vehicle drops about 40 m before recovering, then the FSM
+  terminates in Descent on "tilt angle > 30 deg" at about t = 19 s. This happened before the
+  physics fixes too (t = 24 s, same reason). The navigator tracks truth to within a meter or two,
+  so the trouble is on the control side.
+- `--hover` fails within 6 s: the navigator starts at the origin while the vehicle is at 49 m. The
+  sim cannot seed it, because `Navigator::inject_state` is a no-op through `dyn Navigator` (the EKF
+  navigator in `flight/lander` does not forward its own `inject_state`). The same no-op affects the
+  warm start in `--tune`.
+- Monoprop hovers within 2 cm, but lands at about 2 m/s, which the grader calls a hard touchdown.
+  The land command steps the target from 1 m to 0.07 m, and the MPC descends fast. The real
+  ground-control loop does the same thing.
+- Contact is a rigid, high-friction pad. There are no legs, bounce or tip-over.
+
+## Code map
+
+| File | Contents |
+|---|---|
+| `main.rs` | CLI, plant selection, the hybrid and Monoprop flight loops |
+| `simulation.rs` | Hybrid sim: sensors into `Lander::fsm::FlightStateMachine`, its command into `Rocket::step`, logging |
+| `rocket_dynamics.rs` | The hybrid plant |
+| `mass_properties.rs` | Rigid-body assembly: mass, CoM and inertia from components |
+| `device_sim.rs` | IMU, GPS, UWB, pressure transducers, valves, throttle valve, gimbal, RCS |
+| `fluid_dynamics.rs` | Feed system and engine: flow, regression, tank masses and pressures |
+| `sloshing_sim.rs` | Equivalent-pendulum N2O slosh |
+| `aero_tables.rs`, `wind_sim.rs` | Aerodynamics and wind |
+| `noise.rs` | Seeded, time-keyed sensor noise |
+| `contact.rs` | Ground-contact events and why a run stopped |
+| `ground_station.rs` | `--ground-station` mode |
+| `mpc_tuning.rs` | `--tune` genetic algorithm |
+| `monoprop*.rs`, `batch.rs` | Monoprop plant, controller, viewer and batch grading |
+| `*_tests.rs` | Contact, noise and closed-loop evidence tests (`cargo test -p rust_rocket_sim`) |
+
+## History
+
+This crate came from the `simulations` repo. These branches of that repo were merged in with
+their history:
+
+- `Adam-Branch`: component mass properties with the parallel-axis theorem
+- `mpc/november-validation`: contact events, seeded sensor noise, UWB acquisition timing, evidence tests
+- `fs1-sim-mcap-logging`: MCAP flight recording
+- `vehicle-parameters-test`: `--hover`, `--duration`, `--no-sensor-noise`, `controller.csv`
+- `monoprop-sim`: the Monoprop plant and batch runner (squashed to leave out a committed `.venv`)

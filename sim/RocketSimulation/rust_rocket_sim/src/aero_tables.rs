@@ -33,7 +33,16 @@ impl AeroTable {
     /// Rows can be in any order; we sort and grid them here.
     /// Returns Err if the file is missing or malformed — caller decides the fallback.
     pub fn from_csv(path: &str) -> Result<Self, Box<dyn Error>> {
-        let mut rdr = csv::Reader::from_path(path)?;
+        Self::from_reader(std::fs::File::open(path)?)
+    }
+
+    /// The table that ships with the crate, compiled in so it loads from any working directory
+    pub fn bundled() -> Result<Self, Box<dyn Error>> {
+        Self::from_reader(include_str!("../aero_table.csv").as_bytes())
+    }
+
+    pub fn from_reader<R: std::io::Read>(reader: R) -> Result<Self, Box<dyn Error>> {
+        let mut rdr = csv::Reader::from_reader(reader);
 
         // Collect all rows first — we need to sort before building the grid.
         let mut records: Vec<AeroRecord> = rdr
@@ -54,6 +63,8 @@ impl AeroTable {
         alphas.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
 
         let mut machs: Vec<f64> = records.iter().map(|r| r.mach).collect();
+        // Rows are sorted by angle first, so Mach values repeat at each angle.
+        machs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         machs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
 
         let n_alpha = alphas.len();
@@ -77,8 +88,12 @@ impl AeroTable {
     }
 
     pub fn default() -> Option<Self> {
-        // Load aero table from root. Fail gracefully if missing.
-        match crate::aero_tables::AeroTable::from_csv("aero_table.csv") {
+        // AERO_TABLE=<path> swaps in another table; otherwise use the bundled one.
+        let table = match std::env::var("AERO_TABLE") {
+            Ok(path) => Self::from_csv(&path),
+            Err(_) => Self::bundled(),
+        };
+        match table {
             Ok(t) => {
                 // println!("Successfully loaded aero_table.csv");
                 Some(t)
@@ -181,6 +196,20 @@ fn bilinear_interp(
 mod tests {
     use super::*;
 
+    #[test]
+    fn checked_in_csv_loads_repeated_mach_columns_as_one_axis() {
+        // This exercises CSV construction, unlike the existing in-memory grid tests.
+        let csv_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("aero_table.csv");
+        let table = AeroTable::from_csv(csv_path.to_str().unwrap()).unwrap();
+        assert_eq!(table.alphas, vec![0.0, 45.0, 90.0, 135.0, 180.0]);
+        assert_eq!(table.machs, vec![0.0, 0.05]);
+        assert_eq!(table.grid.len(), 5);
+        assert!(table.grid.iter().all(|row| row.len() == 2));
+        let corner = table.lookup(45.0, 0.0);
+        assert!((corner.cd - 0.75).abs() < 1e-12);
+        assert!((corner.area_ref - 0.10).abs() < 1e-12);
+    }
+
     /// Build a minimal in-memory 2×2 table so tests are hermetic (no file I/O).
     fn tiny_table() -> AeroTable {
         let alphas = vec![0.0, 10.0];
@@ -234,5 +263,20 @@ mod tests {
             (rec.cd - expected_cd).abs() < 1e-10,
             "midpoint cd = {:.6}, expected {:.6}", rec.cd, expected_cd
         );
+    }
+}
+
+#[cfg(test)]
+mod bundled_table_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_table_loads_regardless_of_working_directory() {
+        let bundled = AeroTable::bundled().unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("aero_table.csv");
+        let on_disk = AeroTable::from_csv(path.to_str().unwrap()).unwrap();
+        assert_eq!(bundled.alphas, on_disk.alphas);
+        assert_eq!(bundled.machs, on_disk.machs);
+        assert!(AeroTable::default().is_some());
     }
 }
