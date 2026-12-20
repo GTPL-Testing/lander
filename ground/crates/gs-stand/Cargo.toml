@@ -15,13 +15,13 @@ name = "gs_stand"
 path = "src/lib.rs"
 
 [dependencies]
-gs-protocol = { path = "../gs-protocol" }
+gs-protocol.workspace = true
 serde = { workspace = true, features = ["std"] }
 # No libudev so the same manifest cross-compiles for the Jetson (aarch64-linux) and builds on macOS.
-serialport = { version = "4", default-features = false }
-toml = "0.8"
-clap = { version = "4", features = ["derive"] }
-anyhow = "1.0"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serialport.workspace = true
+toml.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+chrono.workspace = true

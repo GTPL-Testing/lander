@@ -10,19 +10,19 @@ path = "src/main.rs"
 
 [dependencies]
 rerun = "0.28"
-nalgebra = "0.32"
-clarabel = "0.7"
-rand = "0.9"
-rand_distr = "0.5"
-ndarray = "0.15"
-optimization_engine = "0.6.0"
-ndarray-linalg = { version = "0.16", features = ["openblas-system"] }
+nalgebra.workspace = true
+clarabel.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+ndarray.workspace = true
+optimization_engine.workspace = true
+ndarray-linalg.workspace = true
 csv = "1.4.0"
-serde = { version = "1", features = ["derive"] }
-Lander = { git = "https://github.com/Propulsive-Landers-GT/monoprop-flight-software.git" }
-MPC = { git = "https://github.com/Propulsive-Landers-GT/control.git" }
-rust_lossless = { git = "https://github.com/Propulsive-Landers-GT/guidance.git" }
-openblas-src = { version = "0.10", features = ["rustls"] }
+serde = { workspace = true, features = ["std"] }
+Lander.workspace = true
+MPC.workspace = true
+rust_lossless.workspace = true
+openblas-src.workspace = true
 rayon = "1.12.0"
 # Ground-station wire protocol, used by the `--ground-station` run mode.
-gs-protocol = { git = "https://github.com/Propulsive-Landers-GT/ground-system.git" }
+gs-protocol.workspace = true

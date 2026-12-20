@@ -4,5 +4,4 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-clarabel = "0.7"
-nalgebra = "0.32"
+clarabel.workspace = true
