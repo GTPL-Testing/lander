@@ -22,9 +22,12 @@ import matplotlib.pyplot as plt
 from scipy.optimize import minimize, differential_evolution
 
 # ---------------------------------------------------------------------------
-# Load the engine module by path (its filename contains spaces).
+# Load the engine module by path, relative to this file so the runner works
+# from any working directory.
 # ---------------------------------------------------------------------------
-_spec   = importlib.util.spec_from_file_location("dynamic_mdot_pid", "./dynamic_pid.py")
+_spec   = importlib.util.spec_from_file_location(
+    "dynamic_mdot_pid", Path(__file__).resolve().parent / "dynamic_pid.py"
+)
 _engine = importlib.util.module_from_spec(_spec)
 sys.modules["dynamic_mdot_pid"] = _engine
 _spec.loader.exec_module(_engine)

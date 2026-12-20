@@ -5,8 +5,11 @@ them over the same UDP protocol as the vehicle, so the bridge and the web UI dri
 with `Stand(...)` commands and get `StandTelemetry` / `StandStatus` / `Event`s back. Timed
 sequences (hotfire, cold flow, RCS, igniter check) are TOML files in `stand/sequences/`.
 
-The Arduino sketch (`jetson stuff/Arduino/test_stand/test_stand.ino`) is unchanged; gs-stand
-speaks its protocol exactly. The legacy Python procedures are replaced:
+gs-stand needs the Arduino sketch from this repo (`stand/arduino/test_stand/test_stand.ino`, see
+`stand/arduino/README.md`): it ends commands with `\n`, which the older sketch does not
+understand. The legacy Python procedures are replaced (they stay in `stand/legacy-python/` as
+reference; making gs-stand the canonical runner is the recommended direction, not yet a
+confirmed team decision):
 
 | Legacy | Now |
 |---|---|
@@ -33,7 +36,7 @@ cargo run -p gs-bridge -- --stand 127.0.0.1:8889
 ```
 
 On the Jetson (from the repo root, so `stand/config.toml`, `stand/sequences` and
-`jetson stuff/jetson/mtv` resolve):
+`stand/legacy-python` resolve):
 
 ```sh
 cargo build --release -p gs-stand
@@ -60,7 +63,7 @@ sudo groupadd -f gpio && sudo usermod -aG gpio,dialout $USER   # PWM pins and /d
 Bench-check the servo path without gs-stand:
 
 ```sh
-echo -e "0\n20\n0\nquit" | python3 stand/mtv_helper.py --legacy-dir "jetson stuff/jetson/mtv"
+printf '0\n20\n0\nquit\n' | python3 stand/mtv_helper.py --legacy-dir stand/legacy-python --config stand/config.toml
 ```
 
 ### Stable serial names
@@ -91,27 +94,38 @@ uses them correctly and logs a warning.
 
 - `auto` (default): `python` on Linux, `none` elsewhere.
 - `python`: spawns `stand/mtv_helper.py`, which imports the team's `MTV`/`Servo` classes from
-  `jetson stuff/jetson/mtv/` (Jetson.GPIO software PWM at 333 Hz). The proven path.
+  `stand/legacy-python/` (Jetson.GPIO software PWM at 333 Hz). The proven path.
 - `sysfs`: writes `/sys/class/pwm/pwmchipN/pwmM` directly (hardware PWM, no Python). Needs the
   pin muxed to PWM (`sudo /opt/nvidia/jetson-io/jetson-io.py`) and the chip/channel per servo
   in `[mtv.sysfs]`. To find them: `for c in /sys/class/pwm/pwmchip*; do echo "$c ->
   $(readlink -f $c/device)"; done` and compare with the `pwm chip dir` column for
-  `JETSON_ORIN_NANO` in Jetson.GPIO's `gpio_pin_data.py` (BOARD pin 15 and 33). Write access:
+  `JETSON_ORIN_NANO` in Jetson.GPIO's `gpio_pin_data.py` (BOARD pin 15 and 32). The chip numbers
+  in `config.toml` are unverified guesses. Write access:
   `sudo chmod -R a+rw /sys/class/pwm/pwmchip*/` or a udev rule.
 - `none`: logs the servo pulse widths.
 
-Geometry (all in `[mtv]`, from the legacy classes): valve° = % / 100 × 90; servo° = (44 +
-valve°) × 2; pulse = 500 + 2000 × servo°/355 µs at 333 Hz. Startup re-homes to −40° for 3 s then
-0 %, like `procedure.py`.
+Calibration: `[mtv]` in `stand/config.toml` is the only source. Every backend uses it, the
+`python` backend passes it to `mtv_helper.py`, and the legacy `MTV.from_stand_config()` reads it.
+`stand/legacy-python/mtv_calibration.txt` is only what `calibrate_mtv.py` writes; copy a new
+calibration into `[mtv]` (a unit test fails while the two disagree). The mapping, from
+`mtv_module.py`, including the servo and valve direction flips, is written out in the config
+comments. 0 % is the calibrated closed end.
+
+There is no startup homing: gs-stand commands 0 % once when it starts (the legacy `-40°` re-home
+was removed from `procedure.py` on 2026-10-09). The helper exits on any out-of-range or failed
+command; gs-stand then raises a Critical event and refuses to Arm until the backend is healthy.
 
 ## Behaviour
 
 Modes and interlocks are the table in `docs/DESIGN.md` ("Test-stand rules enforced by
-gs-stand"); every row has a unit test in `src/stand.rs`. Summary: `Arm` needs Safe and both
-Arduino links; `Disarm` (Safe/Armed) runs the safing list; `Abort` always works and does igniter
-off, safing list, MTV 0 %, sync low; manual valve/MTV/igniter commands need Armed; `DaqSync` needs
-Safe or Armed; `StartSequence` needs Armed and holds `Sequence` until the last step (then back to
-Armed) or Abort. Rejections carry a reason in the ack.
+gs-stand"); every row has a unit test in `src/stand.rs`. Summary: `Arm` needs Safe, both
+Arduino links and a healthy MTV backend; `Disarm` (Safe/Armed) runs the safing list; `Abort`
+always works and does igniter off, safing list, MTV 0 %, sync low; manual valve/MTV/igniter
+commands need Armed; `DaqSync` needs Safe or Armed; `StartSequence` needs Armed, a healthy MTV
+and every load cell the sequence streams set up, and holds `Sequence` until the last step (then
+MTV 0 %, the sequence's `on_complete` list, sync low, back to Armed) or Abort. Losing the
+actuation Arduino commands the MTV to 0 % (it is on the Jetson's PWM) and goes Safe. Rejections
+carry a reason in the ack.
 
 Safing list and every other constant: `stand/config.toml` (commented, with legacy sources).
 
@@ -120,9 +134,9 @@ safing list and go Safe (`armed_on_loss = "safe"`); while in Sequence log a Crit
 keep going (`sequence_on_loss = "log"`), because a hotfire must not be killed by WiFi. Both are
 configurable.
 
-Serial: commands are written as one `write_all` + flush with no terminator, at least
-`min_command_gap_ms` (30) apart per board, because the sketch frames by a 10 ms silence and
-drains its buffer after each command. After (re)connect gs-stand waits for `connected`, sends a
+Serial: each command is written as one `write_all` of `"<device> <action>\n"` + flush, at least
+`min_command_gap_ms` (30) apart per board. The sketch reads to the newline; the spacing is kept
+so a slow board is never flooded. After (re)connect gs-stand waits for `connected`, sends a
 throwaway `sync status` (which also identifies the board), then `<name> setup` for each load cell
 with `setup_on_connect`. The actuation board is probed with `sync status` once a second when idle
 (never during a sequence); three misses close and reopen the port.
@@ -139,11 +153,15 @@ Unknown valves, actions or keys fail at startup with the offending file and step
 
 ```toml
 description = "what this does"
+on_complete = [          # required: the end state, run in order after the MTV is closed
+  "output igniter off",
+  "valve omv close",
+]
 
 [mtv_profile]            # optional
 start_t = 53.6           # seconds after T-0
 profile = "hold-20-8"    # hold-<pct>-<dur> ramp-<pct1>-<pct2>-<dur> ..., played back to back
-preposition = true       # command the first segment's percent at T-0 (legacy behaviour)
+preposition = false      # default; true commands the first segment's percent at T-0
 
 [[step]]
 t = 48.7                 # seconds after T-0; steps may be in any order in the file
@@ -154,9 +172,11 @@ Actions: `valve <id> open|close` (ids `omv igv ofill oiso ovnt pumv pufill puiso
 Arduino spellings `ovent puvent lfvent` accepted), `output igniter|daq_sync on|off`,
 `loadcell engine|nitrous|rcs begin|end`, `mtv <percent>`.
 
-T-0 raises the DAQ sync line; the sequence ends (`duration_s` = last step or profile end,
-whichever is later) with sync low and mode back to Armed. After the profile ends the MTV holds
-the profile's final percent until a step or the operator moves it.
+T-0 raises the DAQ sync line. Like the legacy `Angle_Profile`, the MTV is closed before
+`start_t` and is commanded back to 0 % when the profile ends. The sequence ends (`duration_s` =
+last step or profile end, whichever is later) with MTV 0 %, the `on_complete` actions, sync low
+and mode back to Armed. A unit test checks every shipped sequence ends with the igniter off and
+OMV, IGV, OFILL, PUMV, PUFILL and PUISO closed.
 
 ## Tests
 

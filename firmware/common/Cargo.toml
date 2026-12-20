@@ -7,3 +7,5 @@ version.workspace = true
 [dependencies]
 monoprop-flight-core = { path = "../flight-core", default-features = false }
 serde.workspace = true
+postcard.workspace = true
+cobs = { version = "0.3", default-features = false }

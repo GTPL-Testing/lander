@@ -259,9 +259,13 @@ export const CHANNEL_LABEL: Record<StandChannel, string> = {
   T1: "T1", T2: "T2", Thrust: "Thrust", NitrousMass: "N2O mass", RcsThrust: "RCS thrust",
 };
 
+// The stand's load cells are not calibrated yet: stand/config.toml has scale = 1.0, so the values
+// are the HX711 sketch's raw get_units() output, not newtons or kilograms. Say so instead of
+// printing N / kg. Change these back once [[loadcells.cell]] scale/offset/units are calibrated.
+export const RAW_UNIT = "raw";
 export const CHANNEL_UNIT: Record<StandChannel, string> = {
   Opt: "bar", Ipt: "bar", Ept: "bar", M1: "bar", M2: "bar", Pupt: "bar", Lfpt: "bar",
-  T1: "°C", T2: "°C", Thrust: "N", NitrousMass: "kg", RcsThrust: "N",
+  T1: "°C", T2: "°C", Thrust: RAW_UNIT, NitrousMass: RAW_UNIT, RcsThrust: RAW_UNIT,
 };
 
 export const OUTPUT_LABEL: Record<StandOutput, string> = { Igniter: "Igniter", DaqSync: "DAQ sync" };

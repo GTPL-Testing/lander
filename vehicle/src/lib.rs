@@ -146,7 +146,8 @@ mod tests {
         assert!(v.mass.inertia_wet_kg_m2.is_some() && v.mass.inertia_dry_kg_m2.is_some());
         assert!(v.tvc.lever_arm_wet_m.is_some() && v.tvc.lever_arm_dry_m.is_some());
         assert!(v.rcs.is_some());
-        assert!((v.mass.propellant_kg() - 24.0).abs() < 1e-9);
+        // 5.0 kg N2, 16.0 kg N2O and the 3.02 kg fuel grain
+        assert!((v.mass.propellant_kg() - 24.02).abs() < 1e-9);
     }
 
     #[test]

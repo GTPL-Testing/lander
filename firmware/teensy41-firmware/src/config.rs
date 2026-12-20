@@ -7,7 +7,7 @@ pub const TELEMETRY_DECIMATION: u32 = (monoprop_flight_core::config::CONFIG.tele
     / (MAIN_LOOP_PERIOD_MS as u64 * 1000)) as u32;
 pub const UART_BAUD: u32 = 115_200;
 pub const COMMAND_BUFFER_BYTES: usize = 256;
-pub const TELEMETRY_BUFFER_BYTES: usize = 192;
+pub const TELEMETRY_BUFFER_BYTES: usize = 256;
 pub const ESC_LEFT_PWM_PIN: u8 = 2;
 pub const ESC_RIGHT_PWM_PIN: u8 = 3;
 pub const TVC_X_PWM_PIN: u8 = 8;
@@ -42,7 +42,8 @@ pub const TVC_X_PUSHROD_LENGTH_MM: f32 = BOTTOM_TVC_PUSHROD_LENGTH_MM;
 pub const TVC_Y_SERVO_HORN_LENGTH_MM: f32 = TOP_TVC_SERVO_HORN_LENGTH_MM;
 pub const TVC_Y_PUSHROD_LENGTH_MM: f32 = TOP_TVC_PUSHROD_LENGTH_MM;
 
-/// Maximum allowed TVC gimbal deflection angle (deg) from vertical on each axis (`+/- 15 deg`).
+/// Maximum polar radius (deg) of the X/Y gimbal command about calibrated zero.
+/// Enforces sqrt(x_deg^2 + y_deg^2) <= 15, before linkage conversion and trims.
 pub const TVC_MAX_GIMBAL_ANGLE_DEG: f32 = MAX_TVC_GIMBAL_DEG;
 
 /// Maximum mechanical servo horn rotation (deg) from neutral before clamping (`+/- 60 deg`).
@@ -62,6 +63,9 @@ pub const TVC_SERVO_MAX_PULSE_US: u16 = 2_100;
 
 /// Servo PWM sensitivity in microseconds per degree of **servo horn** rotation
 /// (e.g. `10.0` us/deg maps `+/- 60 deg` horn travel to `1500 +/- 600 us` = `900..2100 us`).
+/// Hitec D625MW factory setting, confirmed unchanged on this vehicle.
+/// Zero trim calibrates the offset, not this gain or the linkage geometry.
+/// See docs/tvc-kinematics.md for model assumptions and physical validation.
 pub const TVC_SERVO_US_PER_DEG: f32 = 10.0;
 
 /// Invert X-axis (pitch/theta, pin 8) servo direction if positive angle tilts the wrong way.
@@ -71,10 +75,12 @@ pub const TVC_X_INVERTED: bool = false;
 pub const TVC_Y_INVERTED: bool = false;
 
 /// X-axis neutral mechanical sub-trim offset in microseconds (added to `TVC_SERVO_NEUTRAL_PULSE_US`).
-pub const TVC_X_TRIM_US: i16 = 0;
+/// Copy the latest values from `tvc-trim.txt` after running `tools/tvc_tune.py`.
+/// Shared by TVC tuning, smoke tests, and the full flight actuator driver.
+pub const TVC_X_TRIM_US: i16 = -34;
 
 /// Y-axis neutral mechanical sub-trim offset in microseconds (added to `TVC_SERVO_NEUTRAL_PULSE_US`).
-pub const TVC_Y_TRIM_US: i16 = 0;
+pub const TVC_Y_TRIM_US: i16 = -50;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,8 +99,8 @@ pub enum TelemetryFormat {
 // - p0 -> BMI323 CSB
 // - p1 -> BMI323 SDO / Teensy MISO
 //
-// Current ESC test wiring uses a shared FlexPWM4 submodule on:
-// - p2 -> FLEXPWM4_PWMA02 -> left / upper ESC PWM input
-// - p3 -> FLEXPWM4_PWMB02 -> right / lower ESC PWM input
+// Flight and ESC test share FLEXPWM2 submodule 3 with identical pulse timing:
+// - p36 -> FLEXPWM2_PWMA03 -> lower ESC PWM input
+// - p37 -> FLEXPWM2_PWMB03 -> upper ESC PWM input
 // Modern telemetry exposes phase, real sensor inputs, navigation and applied outputs to ground.
 pub const TELEMETRY_FORMAT: TelemetryFormat = TelemetryFormat::Modern;

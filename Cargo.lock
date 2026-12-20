@@ -9777,7 +9777,6 @@ version = "0.1.0"
 dependencies = [
  "Lander",
  "MPC",
- "clarabel",
  "csv",
  "gs-protocol",
  "nalgebra",
@@ -9791,6 +9790,7 @@ dependencies = [
  "rerun",
  "rust_lossless",
  "serde",
+ "vehicle",
 ]
 
 [[package]]

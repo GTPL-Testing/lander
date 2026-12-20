@@ -104,9 +104,10 @@ COMPONENT_CATALOG: Dict[str, Dict[str, object]] = {
         "label": "Custom K",
         "kind": "custom_k",
     },
-    # User/vendor input, not a Crane table entry. Uses standard liquid Cv relation with US gpm and psi.
+    # User/vendor input, not a Crane table entry. Liquids use the standard Cv relation with US gpm
+    # and psi; gases use the ISA-75.01.01 compressible relation with a choked-flow check.
     "custom_cv": {
-        "label": "Custom Cv (liquid)",
+        "label": "Custom Cv",
         "kind": "custom_cv",
     },
     # User/vendor/design input, not a Crane table entry. Uses incompressible dP from CdA.
@@ -588,15 +589,34 @@ FLUID_CATALOG: Dict[str, FluidCatalogEntry] = {
 }
 
 
+DEFAULT_TUBE_WALL_IN = 0.035
+
+
+def tube_inner_diameter_m(outer_diameter_in: float, wall_thickness_m: float) -> float:
+    """Inner diameter of a tube from its OD [in] and wall thickness [m].
+
+    e.g. 1/2 in OD x 0.035 in wall -> 0.430 in = 10.92 mm.
+    """
+    inner = outer_diameter_in * IN_TO_M - 2.0 * wall_thickness_m
+    if inner <= 0.0:
+        raise ValueError("Tube wall thickness must be less than half the tube OD.")
+    return inner
+
+
 @dataclass(frozen=True)
 class FlowCase:
+    """Flow case. ``nominal_size_in`` is the tube OD (also used as the Crane f_T
+    size key); ``pipe_inner_diameter_m`` is the real bore used for velocity and
+    friction and should equal OD - 2 * wall."""
+
     fluid: str = "LOX"
     temperature_k: float = 90.0
     inlet_pressure_pa: float = 60.0 * BAR_TO_PA
     mass_flow_kg_s: float = 2.0
-    pipe_inner_diameter_m: float = 2.0 * IN_TO_M
+    pipe_inner_diameter_m: float = 2.0 * IN_TO_M - 2.0 * DEFAULT_TUBE_WALL_IN * IN_TO_M
     nominal_size_in: float = 2.0
     roughness_m: float = 15e-6
+    tube_wall_m: float = DEFAULT_TUBE_WALL_IN * IN_TO_M
 
 
 @dataclass(frozen=True)
@@ -619,6 +639,7 @@ class ComponentSpec:
     transition_beta: Optional[float] = None
     custom_k: Optional[float] = None
     custom_cv: Optional[float] = None
+    custom_cv_xt: Optional[float] = None
     custom_cda_mm2: Optional[float] = None
     bend_count: Optional[int] = None
     bend_r_over_d: Optional[float] = None
@@ -829,7 +850,7 @@ def crane_tee_wye_k(
             1.0
             + d_const * velocity_ratio**2
             - e_const * (1.0 - q_ratio) ** 2
-            - f_const * velocity_ratio**2
+            - f_const * q_ratio**2 / beta_sq
         )
 
     if loss_path == "run":
@@ -1036,9 +1057,87 @@ def component_k(spec: ComponentSpec, case: FlowCase) -> float:
     raise ValueError(f"Component {spec.catalog_key!r} is not a minor-loss component.")
 
 
-def pressure_drop_custom_cv(spec: ComponentSpec, case: FlowCase, props: FluidProperties) -> float:
+# ISA-75.01.01 constant N6 for W in kg/h, p in kPa, rho in kg/m^3.
+ISA_N6_KG_H_KPA = 2.73
+# Default pressure differential ratio factor xT for gas Cv sizing. 0.5 with
+# F_gamma = 1 reproduces the common Swagelok/Parker gas Cv equation (choked at
+# dP = P1/2). Use the valve maker's xT when it is published.
+DEFAULT_CV_XT = 0.5
+
+
+def fluid_is_gas(case: FlowCase) -> bool:
+    return FLUID_CATALOG[case.fluid].get("phase") == "gas"
+
+
+def gas_specific_heat_ratio(case: FlowCase, pressure_pa: float) -> float:
+    entry = FLUID_CATALOG[case.fluid]
+    name = str(entry["coolprop_name"])
+    cp = PropsSI("CPMASS", "T", case.temperature_k, "P", pressure_pa, name)
+    cv = PropsSI("CVMASS", "T", case.temperature_k, "P", pressure_pa, name)
+    return cp / cv
+
+
+def gas_cv_pressure_drop_pa(
+    mass_flow_kg_s: float,
+    cv: float,
+    inlet_pressure_pa: float,
+    inlet_density_kg_m3: float,
+    gamma: float,
+    xt: float = DEFAULT_CV_XT,
+) -> float:
+    """Pressure drop through a valve of flow coefficient Cv for a gas (ISA-75.01.01).
+
+    W = N6 * Cv * Y * sqrt(x * p1 * rho1), Y = 1 - x / (3 F_gamma xT),
+    x = dP / p1, F_gamma = gamma / 1.4. Flow chokes at x = F_gamma * xT; if the
+    requested flow exceeds the choked flow the valve cannot pass it at this
+    inlet pressure and a ValueError is raised.
+    """
+    if cv <= 0.0 or inlet_pressure_pa <= 0.0 or inlet_density_kg_m3 <= 0.0:
+        raise ValueError("Gas Cv calculation needs Cv, P1 and rho1 > 0.")
+    if not 0.0 < xt <= 1.0:
+        raise ValueError("xT must be in (0, 1].")
+    f_gamma = gamma / 1.4
+    x_choked = min(f_gamma * xt, 1.0)
+    w_kg_h = mass_flow_kg_s * 3600.0
+    p1_kpa = inlet_pressure_pa / 1000.0
+    target = w_kg_h / (ISA_N6_KG_H_KPA * cv * (p1_kpa * inlet_density_kg_m3) ** 0.5)
+
+    def flow_function(x: float) -> float:
+        return (1.0 - x / (3.0 * f_gamma * xt)) * x**0.5
+
+    if target > flow_function(x_choked):
+        w_max = ISA_N6_KG_H_KPA * cv * flow_function(x_choked) * (p1_kpa * inlet_density_kg_m3) ** 0.5 / 3600.0
+        raise ValueError(
+            f"Gas flow is choked: Cv={cv:g} passes at most {w_max:.4f} kg/s at "
+            f"P1={inlet_pressure_pa * PA_TO_BAR:.2f} bar (x_choked={x_choked:.3f})."
+        )
+    lo, hi = 0.0, x_choked
+    for _ in range(100):
+        mid = 0.5 * (lo + hi)
+        if flow_function(mid) < target:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi) * inlet_pressure_pa
+
+
+def pressure_drop_custom_cv(
+    spec: ComponentSpec, case: FlowCase, props: FluidProperties, inlet_pressure_pa: Optional[float] = None
+) -> float:
     if spec.custom_cv is None or spec.custom_cv <= 0.0:
         raise ValueError(f"Custom Cv component {spec.name!r} needs Cv > 0.")
+    if fluid_is_gas(case):
+        if inlet_pressure_pa is None:
+            raise ValueError("Gas Cv pressure drop needs the component inlet pressure.")
+        # Components in series (quantity > 1) are applied one after another.
+        pressure = inlet_pressure_pa
+        gamma = gas_specific_heat_ratio(case, pressure)
+        for _ in range(spec.quantity):
+            rho = fluid_properties(case, pressure).density_kg_m3
+            pressure -= gas_cv_pressure_drop_pa(
+                case.mass_flow_kg_s, spec.custom_cv, pressure, rho, gamma, spec.custom_cv_xt or DEFAULT_CV_XT
+            )
+        return inlet_pressure_pa - pressure
     volumetric_flow_m3_s = case.mass_flow_kg_s / props.density_kg_m3
     flow_gpm = volumetric_flow_m3_s * M3_S_TO_GPM
     specific_gravity = props.density_kg_m3 / WATER_DENSITY_KG_M3
@@ -1069,14 +1168,16 @@ def pressure_drop_pipe(spec: ComponentSpec, case: FlowCase, props: FluidProperti
     return delta_p, velocity, reynolds, darcy_f
 
 
-def pressure_drop_minor(spec: ComponentSpec, case: FlowCase, props: FluidProperties) -> tuple[float, float, float, float]:
+def pressure_drop_minor(
+    spec: ComponentSpec, case: FlowCase, props: FluidProperties, inlet_pressure_pa: Optional[float] = None
+) -> tuple[float, float, float, float]:
     diameter_m = spec.inner_diameter_m or case.pipe_inner_diameter_m
     velocity = velocity_from_mass_flow(case.mass_flow_kg_s, props.density_kg_m3, diameter_m)
     reynolds = reynolds_number(props.density_kg_m3, velocity, diameter_m, props.viscosity_pa_s)
     dynamic_pressure = props.density_kg_m3 * velocity**2 / 2.0
     kind = COMPONENT_CATALOG[spec.catalog_key]["kind"]
     if kind == "custom_cv":
-        delta_p = pressure_drop_custom_cv(spec, case, props)
+        delta_p = pressure_drop_custom_cv(spec, case, props, inlet_pressure_pa)
         k_total = delta_p / dynamic_pressure
     elif kind == "custom_cda":
         delta_p = pressure_drop_custom_cda(spec, case, props)
@@ -1100,10 +1201,16 @@ def run_pressure_ladder(case: FlowCase, components: Iterable[ComponentSpec]) -> 
             delta_p, velocity, reynolds, darcy_f = pressure_drop_pipe(spec, case, props)
             k_total = None
         else:
-            delta_p, velocity, reynolds, k_total = pressure_drop_minor(spec, case, props)
+            delta_p, velocity, reynolds, k_total = pressure_drop_minor(spec, case, props, pressure_pa)
             darcy_f = None
 
         pressure_out_pa = pressure_pa - delta_p
+        if pressure_out_pa <= 0.0:
+            raise ValueError(
+                f"Pressure drop across {spec.name} ({delta_p * PA_TO_BAR:.3f} bar) exceeds the "
+                f"{pressure_pa * PA_TO_BAR:.3f} bar available upstream; outlet pressure would be "
+                f"{pressure_out_pa * PA_TO_BAR:.3f} bar. Increase inlet pressure or line size, or reduce flow."
+            )
         assert_liquid_pressure_valid(case, pressure_out_pa, f"downstream of {spec.name}")
         rows.append(
             LadderRow(
@@ -1165,9 +1272,10 @@ def default_lox_case() -> tuple[FlowCase, List[ComponentSpec]]:
         temperature_k=90.0,
         inlet_pressure_pa=60.0 * BAR_TO_PA,
         mass_flow_kg_s=2.0,
-        pipe_inner_diameter_m=2.0 * IN_TO_M,
+        pipe_inner_diameter_m=tube_inner_diameter_m(2.0, DEFAULT_TUBE_WALL_IN * IN_TO_M),
         nominal_size_in=2.0,
         roughness_m=15e-6,
+        tube_wall_m=DEFAULT_TUBE_WALL_IN * IN_TO_M,
     )
 
     components = [
@@ -1263,6 +1371,7 @@ def launch_gui() -> None:
         if size == flow_case.nominal_size_in
     )
     selected_pipe_size_label = tk.StringVar(value=default_size_label)
+    tube_wall_in = number_var(flow_case.tube_wall_m / IN_TO_M)
     default_roughness_um = flow_case.roughness_m * 1e6
     default_roughness_label = min(
         roughness_labels,
@@ -1324,14 +1433,16 @@ def launch_gui() -> None:
 
     def make_case_from_inputs() -> FlowCase:
         selected_size_in = CRANE_SIZE_VALUE_BY_LABEL[selected_pipe_size_label.get()]
+        wall_m = parse_float(tube_wall_in, "Tube wall") * IN_TO_M
         return FlowCase(
             fluid=fluid_label_to_key[selected_fluid_label.get()],
             temperature_k=temperature_to_k(parse_float(temperature, "Temperature", positive=False)),
             inlet_pressure_pa=pressure_to_pa(parse_float(inlet_pressure, "Inlet pressure")),
             mass_flow_kg_s=mass_flow_to_kg_s(parse_float(mass_flow, "Mass flow")),
-            pipe_inner_diameter_m=selected_size_in * IN_TO_M,
+            pipe_inner_diameter_m=tube_inner_diameter_m(selected_size_in, wall_m),
             nominal_size_in=selected_size_in,
             roughness_m=ROUGHNESS_UM_BY_LABEL[selected_roughness_label.get()] * 1e-6,
+            tube_wall_m=wall_m,
         )
 
     def refresh_component_tree() -> None:
@@ -1407,7 +1518,7 @@ def launch_gui() -> None:
                 warnings.append("Near saturation")
 
         if phase == "gas":
-            warnings.append("Gas dP is incompressible approximation")
+            warnings.append("Gas pipe/fitting dP is incompressible (Cv valves are compressible)")
 
         status = "OK" if not warnings else "Warning"
         lines = [
@@ -1812,6 +1923,7 @@ def launch_gui() -> None:
         selected_pipe_size_label.set(
             next(label for label, size in CRANE_SIZE_VALUE_BY_LABEL.items() if size == loaded_case.nominal_size_in)
         )
+        tube_wall_in.set(f"{loaded_case.tube_wall_m / IN_TO_M:g}")
         roughness_um = loaded_case.roughness_m * 1e6
         selected_roughness_label.set(ui_units.get(
             "roughness_label",
@@ -1871,7 +1983,7 @@ def launch_gui() -> None:
 
     inputs = ttk.LabelFrame(root, text="Flow case")
     inputs.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 6))
-    for column in range(14):
+    for column in range(16):
         inputs.columnconfigure(column, weight=1)
 
     input_fields = [
@@ -1879,7 +1991,8 @@ def launch_gui() -> None:
         ("P inlet", inlet_pressure),
         ("mdot", mass_flow),
         ("T", temperature),
-        ("Pipe size", selected_pipe_size_label),
+        ("Tube OD", selected_pipe_size_label),
+        ("Wall (in)", tube_wall_in),
         ("Surface roughness", selected_roughness_label),
     ]
     for column, (label, var) in enumerate(input_fields):
@@ -1894,7 +2007,7 @@ def launch_gui() -> None:
             )
             fluid_menu.grid(row=0, column=column * 2 + 1, sticky="ew", padx=(0, 8), pady=8)
             fluid_menu.bind("<<ComboboxSelected>>", apply_fluid_defaults)
-        elif label == "Pipe size":
+        elif label == "Tube OD":
             size_menu = ttk.Combobox(
                 inputs,
                 textvariable=selected_pipe_size_label,
@@ -2036,7 +2149,7 @@ def launch_gui() -> None:
         custom_cv_options.columnconfigure(column, weight=1)
     ttk.Label(custom_cv_options, text="Cv").grid(row=0, column=0, sticky="w", padx=(0, 4))
     ttk.Entry(custom_cv_options, textvariable=custom_cv_value, width=10).grid(row=0, column=1, sticky="ew", padx=(0, 8))
-    ttk.Label(custom_cv_options, text="Liquid Cv mode: dP(psi) = SG * (Q_gpm / Cv)^2.").grid(
+    ttk.Label(custom_cv_options, text="Liquid: dP(psi) = SG (Q_gpm/Cv)^2. Gas: ISA-75.01, xT=0.5, choked check.").grid(
         row=0, column=2, columnspan=6, sticky="w"
     )
 
@@ -2209,9 +2322,19 @@ def launch_gui() -> None:
     root.mainloop()
 
 
+def load_ladder_file(path: str) -> tuple[FlowCase, List[ComponentSpec]]:
+    """Read a ladder saved by the GUI. Old files without tube_wall_m get the default wall."""
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    return FlowCase(**data["flow_case"]), [ComponentSpec(**item) for item in data["components"]]
+
+
 if __name__ == "__main__":
     flow_case, component_list = default_lox_case()
     if "--cli" in sys.argv:
+        extra = [arg for arg in sys.argv[1:] if arg != "--cli"]
+        if extra:
+            flow_case, component_list = load_ladder_file(extra[0])
         result_rows = run_pressure_ladder(flow_case, component_list)
         print(format_ladder(result_rows))
     else:

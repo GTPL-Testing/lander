@@ -1,6 +1,8 @@
 //! Host decoding for the ESP32's delimiter-mode, one-frame-per-datagram bridge.
-//! Wire types come from the Teensy project, not a second schema maintained here.
+//! Wire types and framing (postcard + CRC-16 + COBS) come from
+//! `monoprop_common::wire`, not a second schema maintained here.
 
+use monoprop_common::wire::{self, FrameError};
 use monoprop_common::{LegacyDroneTelemetry, TelemetryFrame};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -24,15 +26,21 @@ pub struct EchoMessage {
 }
 
 pub fn encode_echo(sequence: u32, message: &str) -> Result<Vec<u8>, String> {
-    let bytes = postcard::to_stdvec_cobs(&EchoMessage {
+    encode(&EchoMessage {
         sequence,
         message: message.to_owned(),
     })
-    .map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err("echo message exceeds the 1024-byte bridge limit".into());
+}
+
+/// Encode one CRC-checked wire frame, delimiter included.
+pub fn encode<T: Serialize + ?Sized>(message: &T) -> Result<Vec<u8>, String> {
+    let mut buffer = [0u8; wire::MAX_FRAME_BYTES];
+    let len = wire::encode_frame(message, &mut buffer)
+        .map_err(|error| format!("frame encoding failed: {error:?}"))?;
+    if len > MAX_FRAME_BYTES {
+        return Err("frame exceeds the 1024-byte bridge limit".into());
     }
-    Ok(bytes)
+    Ok(buffer[..len].to_vec())
 }
 
 impl std::str::FromStr for Schema {
@@ -65,17 +73,17 @@ pub enum DecodeError {
     MissingDelimiter,
     MultipleFrames,
     InvalidCobs,
-    InvalidPostcard(postcard::Error),
+    /// CRC-16 mismatch: corrupted, truncated, or a pre-CRC (unchecked) frame.
+    BadCrc,
+    InvalidPostcard,
     TrailingPayload,
 }
 
 fn decode_payload<T: DeserializeOwned>(payload: &[u8]) -> Result<T, DecodeError> {
-    let (message, rest) =
-        postcard::take_from_bytes(payload).map_err(DecodeError::InvalidPostcard)?;
-    if !rest.is_empty() {
-        return Err(DecodeError::TrailingPayload);
-    }
-    Ok(message)
+    wire::decode_payload(payload).map_err(|error| match error {
+        FrameError::Trailing => DecodeError::TrailingPayload,
+        _ => DecodeError::InvalidPostcard,
+    })
 }
 
 /// Never stitch UDP datagrams together: loss or another sender must not corrupt
@@ -96,12 +104,14 @@ pub fn decode_datagram(packet: &[u8], schema: Schema) -> Result<Telemetry, Decod
     }
     let mut scratch = [0; MAX_FRAME_BYTES];
     scratch[..encoded.len()].copy_from_slice(encoded);
-    let len = cobs::decode_in_place(&mut scratch[..encoded.len()])
-        .map_err(|_| DecodeError::InvalidCobs)?;
+    let payload = wire::verify_frame(&mut scratch[..encoded.len()]).map_err(|error| match error {
+        FrameError::Crc | FrameError::TooShort => DecodeError::BadCrc,
+        _ => DecodeError::InvalidCobs,
+    })?;
     match schema {
-        Schema::Modern => decode_payload(&scratch[..len]).map(Telemetry::Modern),
-        Schema::Legacy => decode_payload(&scratch[..len]).map(Telemetry::Legacy),
-        Schema::Echo => decode_payload(&scratch[..len]).map(Telemetry::Echo),
+        Schema::Modern => decode_payload(payload).map(Telemetry::Modern),
+        Schema::Legacy => decode_payload(payload).map(Telemetry::Legacy),
+        Schema::Echo => decode_payload(payload).map(Telemetry::Echo),
     }
 }
 
@@ -129,7 +139,7 @@ mod tests {
         telemetry.sensor_data.timestamp_us = 1_234_567;
         telemetry.sensor_data.lidar_range_m = Some(1.25);
         telemetry.vehicle_state.position_m = [0.0, -2.0, 1.25];
-        postcard::to_stdvec_cobs(&telemetry).unwrap()
+        encode(&telemetry).unwrap()
     }
 
     #[test]
@@ -157,7 +167,7 @@ mod tests {
             orientation: [0.0, 0.0, 0.0, 1.0],
             ..Default::default()
         };
-        let packet = postcard::to_stdvec_cobs(&frame).unwrap();
+        let packet = encode(&frame).unwrap();
         let Telemetry::Legacy(actual) = decode_datagram(&packet, Schema::Legacy).unwrap() else {
             panic!("wrong schema")
         };
@@ -200,6 +210,8 @@ mod tests {
         assert!(decode_datagram(&modern_packet(), Schema::Legacy).is_err());
         let mut payload = postcard::to_stdvec(&TelemetryFrame::default()).unwrap();
         payload.push(99);
+        let crc = wire::crc16(&payload);
+        payload.extend_from_slice(&crc.to_le_bytes());
         let mut packet = vec![0; payload.len() + payload.len() / 254 + 2];
         let used = cobs::encode(&payload, &mut packet);
         packet.truncate(used + 1);
@@ -209,6 +221,19 @@ mod tests {
             Err(DecodeError::TrailingPayload)
         ));
         assert!(decode_datagram(&modern_packet(), Schema::Modern).is_ok());
+    }
+
+    #[test]
+    fn rejects_corrupted_and_unchecked_frames() {
+        let mut packet = modern_packet();
+        packet[3] ^= 0x10;
+        assert!(decode_datagram(&packet, Schema::Modern).is_err());
+        // A pre-CRC (postcard + COBS only) frame is refused, not misread.
+        let unchecked = postcard::to_stdvec_cobs(&TelemetryFrame::default()).unwrap();
+        assert!(matches!(
+            decode_datagram(&unchecked, Schema::Modern),
+            Err(DecodeError::BadCrc)
+        ));
     }
 
     #[test]

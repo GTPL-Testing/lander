@@ -6,3 +6,7 @@ logs/
 .DS_Store
 web/screenshots/
 __pycache__/
+
+# Legacy stand procedures write these into the working directory
+serial_log.csv
+rcs_log.csv

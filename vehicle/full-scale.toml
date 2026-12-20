@@ -8,42 +8,48 @@
 #
 # Known disagreements with consumers (not rewired yet; fix when each one reads this file):
 #   wet mass:   Lander state/control/autopilot 80.0, guidance main.rs 50+30 = 80.0
-#   dry mass:   Lander state/navigator/autopilot 50.0; Lander guidance.rs and sim algorithms.rs 61.0;
+#   dry mass:   Lander state/navigator/autopilot 50.0; Lander guidance.rs 61.0;
 #               rust_lossless main.rs 50.0
 #   thrust:     Lander control.rs 300..1200 N, Lander autopilot.rs max 1000 N, Lander guidance.rs
-#               300..1000 N, sim guidance 400..900 N, rust_lossless main.rs 400..1000 N
+#               300..1000 N, rust_lossless main.rs 400..1000 N
 #   inertia:    Lander control.rs uses the frame-only 6.65 / 6.65 / 2.3; MPC demo plant 50 / 50 / 3
-#   lever arm:  MPC mpc_crate.rs hard-codes 0.286 m; the plant gives 0.54 (dry) to 0.59 (wet)
-#   Isp:        guidance and Lander use alpha = 1 / (g * 180 s)
+#   lever arm:  MPC mpc_crate.rs hard-codes 0.286 m; the plant gives 0.54 (dry) to 0.58 (wet)
+#   Isp:        guidance and Lander use alpha = 1 / (g * 180 s); the plant realizes about 216 s
 
 name = "full-scale"
 description = "Full-scale hybrid lander, about 80 kg wet"
 
 [mass]
-# Sum of the plant's frame, tank, TVC module, N2, N2O and fuel grain masses.
-wet_kg = 79.88
-# Wet minus 5.0 kg N2, 16.0 kg N2O and 3.0 kg fuel grain (`Rocket::get_dry_mass`).
+# Sum of the plant's frame, tank, TVC module, N2, N2O and fuel grain masses (`Rocket::get_mass`).
+# The grain is 3.02 kg: the fluid model's grain geometry (177 mm OD, 50 mm port, 156 mm long).
+wet_kg = 79.90
+# Wet minus 5.0 kg N2 (storage plus run-tank ullage), 16.0 kg N2O and the grain (`Rocket::get_dry_mass`).
 dry_kg = 55.88
-# Diagonal of the plant's inertia about the CoM (`Rocket::get_moi`), kg m^2.
-inertia_wet_kg_m2 = [63.58, 63.64, 3.74]
-inertia_dry_kg_m2 = [40.20, 40.24, 3.68]
+# Diagonal of the plant's inertia about the CoM (`Rocket::mass_properties`), TVC at neutral, kg m^2.
+# Off-diagonal terms are small (Ixy 0.35, Ixz 0.09/0.08, Iyz 0.03) and come from the frame's tensor.
+# The 63.6/40.2 previously here came from the old parallel-axis sum, which shifted each part by
+# (offset + CoM) instead of (offset - CoM).
+inertia_wet_kg_m2 = [25.10, 25.10, 3.78]
+inertia_dry_kg_m2 = [21.06, 21.06, 3.63]
 
 [propulsion]
 kind = "hybrid"
-# The plant has no hard thrust limits of its own; these are the sim's MPC bounds
-# (sim algorithms.rs). The flow-rate solver tops out at 0.56 kg/s total mass flow.
+# The plant has no hard thrust limits of its own; these are the bounds the flight software's MPC
+# uses. The throttle valve wide open gives about 1340 N.
 min_thrust_n = 400.0
 max_thrust_n = 1000.0
-# The plant's Isp is a polynomial in O/F (fluid_dynamics.rs `isp_coeff`): about 175 s at O/F 3,
-# 197 s at O/F 5 and 216 s at O/F 7. TODO: replace with the O/F the plant realizes in a nominal run.
-isp_s = 196.7
+# The plant's Isp is a polynomial in O/F (fluid_dynamics.rs `isp_coeff`). At the hover thrust the
+# plant realizes O/F about 7.0 and an exhaust velocity of 2118 m/s, i.e. 216 s
+# (204 s at 400 N, 218 s at 1000 N).
+isp_s = 216.0
 
 [tvc]
 # `tvc_range` in Rocket::default.
 max_gimbal_deg = 15.0
 # Distance from the gimbal point to the CoM along the thrust axis (frame_com_to_gimbal - com_offset).
-lever_arm_wet_m = 0.589
+lever_arm_wet_m = 0.580
 lever_arm_dry_m = 0.543
+# The plant slews the gimbal at most 1.5 rad/s per axis (actuator 0.14986 m/s on a 0.1 m lever).
 
 [rcs]
 # device_sim.rs `RCS::default`; placeholders there until load-cell data exists.

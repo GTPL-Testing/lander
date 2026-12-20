@@ -22,7 +22,7 @@ The bridge talks to up to two endpoints at once: `--vehicle` (Lander or sim) and
 | `gs-bridge` | `crates/gs-bridge` | Ground-side server. Owns the UDP socket, heartbeats the vehicle, fans telemetry out to browsers, forwards commands, records the session, serves the UI. Also contains `gs-mock`, a fake vehicle for UI work. |
 | `gs-stand` | `crates/gs-stand` | Test-stand adapter, runs on the Jetson. Talks to the two Arduinos over USB serial and drives the MTV servos; exposes it all over the same UDP protocol as the vehicle. Runs the timed sequences (hotfire, cold flow, RCS) from `stand/sequences/*.toml`. |
 | web UI | `web/` | Vite + React + TypeScript. Flight view, test-stand view, command panel. |
-| legacy | `jetson stuff/` | The original Arduino sketch (still the firmware `gs-stand` talks to) and the Python procedures `gs-stand` replaces. Kept as the reference for the serial protocol and pin map. |
+| firmware + legacy | `stand/arduino/`, `stand/legacy-python/` | The Arduino sketch (still the firmware `gs-stand` talks to) and the Python procedures `gs-stand` replaces. Kept as the reference for the serial protocol and pin map. |
 | vehicle side | `monoprop-flight-software`, `Lander/src/telemetry.rs` | `GroundLink`: telemetry out, commands in. The FSM has an abort path, phase overrides, live tuning and jog. |
 | sim side | `simulations`, `rust_rocket_sim --ground-station` | Real-time mode that uses the same Lander telemetry code, plus truth state and stand telemetry from the propulsion model. |
 
@@ -63,12 +63,15 @@ The stand has its own arming, independent of the vehicle: `StandMode` is `Safe`,
 
 | Command | Accepted when |
 |---|---|
-| `Stand(Arm)` | Safe, and both Arduino links are up |
+| `Stand(Arm)` | Safe, both Arduino links are up, and the MTV backend is healthy |
 | `Stand(Disarm)` | Safe or Armed. Runs the safing list. |
 | `Stand(Abort)` | always. Ends any sequence, igniter off, safing list, MTV closed. |
 | `SetValve`, `Stand(SetMtvPercent)`, `Stand(SetOutput{Igniter})` | Armed |
 | `Stand(SetOutput{DaqSync})` | Safe or Armed |
-| `Stand(StartSequence)` | Armed. Mode becomes Sequence until the last step fires or Abort. |
+| `Stand(StartSequence)` | Armed, MTV backend healthy, and every load cell the sequence streams has reported ready. Mode becomes Sequence until the last step fires (then MTV closed, the sequence's `on_complete` list, back to Armed) or Abort. |
+
+Losing the actuation Arduino link ends any sequence, goes Safe and commands the MTV closed (the MTV
+is on the Jetson's PWM, so it is still reachable).
 
 Safing list (`stand/config.toml`, default): OMV, IGV, OFILL, PUMV, PUISO, PUFILL closed; igniter off;
 MTV to 0 %; vents (OVENT, PUVENT, LFVENT) **opened**. This matches the Arduino's `reset all` and the
