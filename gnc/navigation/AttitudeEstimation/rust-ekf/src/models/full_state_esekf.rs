@@ -2,48 +2,9 @@ use crate::es_ekf::model::ESEKFModel;
 use ndarray::{array, Array1, Array2};
 use nalgebra::{UnitQuaternion, Vector3, Quaternion};
 
-/// IMU noise characteristics for the VectorNav VN-200, taken from the
-/// datasheet (https://www.vectornav.com/products/detail/vn-200):
-///
-///   - Accel noise density:         < 0.14 mg/sqrt(Hz)
-///   - Accel in-run bias stability: < 0.04 mg
-///   - Gyro noise density:            0.0035 deg/s/sqrt(Hz)
-///   - Gyro in-run bias stability:  < 10 deg/hr (5 deg/hr typical)
-///
-/// These match the simulated IMU in
-/// Algorithms/RocketSimulation/rust_rocket_sim/src/device_sim.rs, which uses
-/// accel sigma 0.00137 m/s^2/sqrt(Hz) and gyro sigma 6.1e-5 rad/s/sqrt(Hz).
-///
-/// IMU sample rate: the datasheet supports IMU output up to 1 kHz; the
-/// simulated IMU runs at 300 Hz (device_sim.rs) and the recorded
-/// flight_data.csv is logged at 100 Hz. Because the rate varies by source,
-/// nothing here hardcodes it — pass the actual sample period `dt` to
-/// [`RocketState::process_noise`].
-pub mod vn200 {
-    /// Accel noise density [m/s^2/sqrt(Hz)]: 0.14 mg/sqrt(Hz) * 9.80665.
-    pub const ACCEL_NOISE_DENSITY: f64 = 0.14e-3 * 9.80665;
-
-    /// Gyro noise density [rad/s/sqrt(Hz)]: 0.0035 deg/s/sqrt(Hz).
-    pub const GYRO_NOISE_DENSITY: f64 = 0.0035 * std::f64::consts::PI / 180.0;
-
-    /// Accel in-run bias stability [m/s^2]: 0.04 mg * 9.80665.
-    pub const ACCEL_BIAS_INSTABILITY: f64 = 0.04e-3 * 9.80665;
-
-    /// Gyro in-run bias stability [rad/s]: 10 deg/hr (datasheet worst case).
-    pub const GYRO_BIAS_INSTABILITY: f64 = 10.0 / 3600.0 * std::f64::consts::PI / 180.0;
-
-    /// Assumed correlation time [s] of the in-run bias wander. The datasheet
-    /// gives bias *instability*, not a random-walk density; the standard
-    /// first-order Gauss-Markov approximation converts one to the other as
-    /// sigma_rw = instability / sqrt(tau).
-    pub const BIAS_CORRELATION_TIME: f64 = 100.0;
-
-    /// Accel bias random-walk density [m/s^2/sqrt(s)] = instability / sqrt(tau).
-    pub const ACCEL_BIAS_RANDOM_WALK: f64 = ACCEL_BIAS_INSTABILITY / 10.0; // sqrt(100)
-
-    /// Gyro bias random-walk density [rad/s/sqrt(s)] = instability / sqrt(tau).
-    pub const GYRO_BIAS_RANDOM_WALK: f64 = GYRO_BIAS_INSTABILITY / 10.0; // sqrt(100)
-}
+/// VN-200 noise constants; the single definition lives in [`crate::constants::vn200`].
+/// Re-exported here so `rust_ekf::models::full_state_esekf::vn200` keeps working.
+pub use crate::constants::vn200;
 
 pub struct RocketState;
 
@@ -147,9 +108,9 @@ impl RocketState {
         p
     }
 
-    /// World magnetic field vector used in the simulation, in the nalgebra version of rust-ekf
+    /// World magnetic field [T] (see [`crate::constants::MAG_FIELD_WORLD`]).
     pub fn mag_world() -> nalgebra::Vector3<f64> {
-        nalgebra::Vector3::new(-2.0e-6, 22.0e-6, -44.3e-6)
+        crate::constants::mag_field_world()
     }
 
     /// Predicted magnetometer measurement (3D, body frame): the known world
@@ -354,6 +315,16 @@ impl ESEKFModel for RocketState {
 
         injected
     }
+
+    /// Reset Jacobian G (15x15): identity except the attitude block, I - skew(dtheta / 2).
+    /// The injection above is local (q <- q * dq), so after it the attitude error is expressed
+    /// in the corrected frame and P must be rotated with it (Sola eq. 287).
+    fn reset_jacobian(&self, _nominal: &Array1<f64>, error: &Array1<f64>) -> Option<Array2<f64>> {
+        let half_dtheta = Vector3::new(error[6], error[7], error[8]) * 0.5;
+        let mut g = Array2::<f64>::eye(15);
+        Self::set_block(&mut g, 6, 6, &(Array2::<f64>::eye(3) - Self::skew(&half_dtheta)));
+        Some(g)
+    }
 }
 
 #[cfg(test)]
@@ -507,7 +478,7 @@ mod tests {
 
     /// World magnetic field used by the simulator (device_sim.rs), in teslas.
     fn sim_mag_world() -> nalgebra::Vector3<f64> {
-        nalgebra::Vector3::new(-2.0e-6, 22.0e-6, -44.3e-6)
+        RocketState::mag_world()
     }
 
     #[test]
@@ -673,15 +644,12 @@ mod tests {
         let min_eig = eig.eigenvalues.iter().cloned().fold(f64::INFINITY, f64::min);
         assert!(min_eig > -1e-6, "P is not PSD: min eigenvalue = {min_eig}");
 
-        // Documented limitation: the (I-KH)P update is not Joseph-stabilized, so P
-        // is only approximately symmetric. This bounds how bad that is in practice.
-        let mut max_asym = 0.0f64;
+        // Joseph-form update plus explicit symmetrization: P is exactly symmetric.
         for i in 0..15 {
             for j in 0..15 {
-                max_asym = max_asym.max((p[[i, j]] - p[[j, i]]).abs());
+                assert_eq!(p[[i, j]], p[[j, i]], "P[{i},{j}] != P[{j},{i}]");
             }
         }
-        assert!(max_asym < 1e-2, "P asymmetry unexpectedly large: {max_asym}");
     }
 
     #[test]

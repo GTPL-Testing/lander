@@ -12,6 +12,10 @@
 //! A new estimator: write a struct implementing `BareESEKFModel<E>` (copy `full_state.rs` as a
 //! starting point), add its measurements as `impl BareESEKF<YourModel, E>` blocks that call
 //! `update`, and use `BareESEKF<YourModel, E>`.
+//!
+//! Note: this duplicates the team's canonical no_std estimator, the `Estimation` crate (moving to
+//! `crates/estimation`): same 15-state error state, Joseph update, reset Jacobian, Cholesky solve,
+//! gates and TRIAD alignment. New flight code should use `Estimation`; see the crate README.
 
 pub mod filter;
 pub mod full_state;
