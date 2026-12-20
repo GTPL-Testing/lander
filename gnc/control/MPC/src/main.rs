@@ -149,7 +149,9 @@ fn main() {
         // let (u_warm_vec, x_new, mut u_apply) = mpc_main(&x, &mut u_warm_vec, &xref_traj_vec, &q, &r, &qn, &u_min, &u_max, 2, 0.05);
         
         // OR we solve using OpEn
-        let (mut u_apply, u_warm) = mpc_crate::OpEnSolve(&x, &u_warm.axis_iter(ndarray::Axis(0)).map(|row| row.to_owned()).collect(), &xref_traj_vec, &q, &r, &qn, &smoothing_weight, &mut panoc_cache, m_rocket ,thrust_min, thrust_max, gimbal_limit);
+        // OpEnSolve now takes the inertia and step size; use the same values as `real_dynamics`.
+        let moi = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, 3.0]));
+        let (mut u_apply, u_warm, _debug_info) = mpc_crate::OpEnSolve(&x, &u_warm.axis_iter(ndarray::Axis(0)).map(|row| row.to_owned()).collect(), &xref_traj_vec, &q, &r, &qn, &smoothing_weight, &mut panoc_cache, m_rocket, &moi, thrust_min, thrust_max, gimbal_limit, dt);
 
         // exponential filter
         if k >= 1 {
