@@ -1,11 +1,12 @@
-//! `gs-mock`: a fake vehicle (default) or a fake test-stand adapter (`--stand`) for UI
-//! development. Speaks the real protocol through `gs_protocol::VehicleLink` and enforces
-//! the same command rules as the flight software / `gs-stand`. Run one of each on
-//! different ports to exercise a bridge started with both `--vehicle` and `--stand`.
+//! `gs-mock`: a fake vehicle for UI development. Speaks the real protocol through
+//! `gs_protocol::VehicleLink` and enforces the same command rules as the flight software.
+//!
+//! The fake test stand is `gs-stand --fake-arduino` (the real stand runner against in-process
+//! fake Arduinos, loading the real `stand/sequences/*.toml`). gs-mock's own stand mode, with a
+//! hand-copied sequence list, was removed so there is one stand simulator.
 
 mod physics;
 mod stand;
-mod test_stand;
 mod vehicle;
 
 use std::time::{Duration, Instant};
@@ -13,23 +14,20 @@ use std::time::{Duration, Instant};
 use clap::{ArgAction, Parser};
 use gs_protocol::{Downlink, VehicleLink};
 
-use crate::test_stand::TestStand;
 use crate::vehicle::Vehicle;
 
 const FLIGHT_PERIOD: Duration = Duration::from_millis(20);
-const STAND_PERIOD: Duration = Duration::from_millis(50);
 const STAND_PERIOD_S: f64 = 0.05;
-const STAND_STATUS_PERIOD_S: f64 = 0.2;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Fake GTPL vehicle or test stand for ground-station UI development")]
+#[command(version, about = "Fake GTPL vehicle for ground-station UI development")]
 struct Args {
     /// UDP port to listen on for the bridge's heartbeats and commands.
     #[arg(long, default_value_t = gs_protocol::DEFAULT_VEHICLE_PORT)]
     port: u16,
 
-    /// Behave as the test-stand adapter (gs-stand) instead of a vehicle.
-    #[arg(long)]
+    /// Removed: use `cargo run -p gs-stand -- --fake-arduino` for a fake test stand.
+    #[arg(long, hide = true)]
     stand: bool,
 
     /// Vehicle only: return to Standby 5 s after landing or termination
@@ -40,17 +38,20 @@ struct Args {
 
 fn main() -> std::io::Result<()> {
     let args = Args::parse();
+    if args.stand {
+        eprintln!(
+            "[mock] `gs-mock --stand` was removed. For a fake test stand run\n  \
+             cargo run -p gs-stand -- --fake-arduino [--time-scale 8]\n\
+             (listens on UDP 8889; point the bridge at it with --stand 127.0.0.1:8889)"
+        );
+        std::process::exit(2);
+    }
     let link = VehicleLink::bind(args.port)?;
-    let role = if args.stand { "test stand" } else { "vehicle" };
     eprintln!(
-        "[mock] {role} listening on UDP {}; telemetry starts when a bridge heartbeats",
+        "[mock] vehicle listening on UDP {}; telemetry starts when a bridge heartbeats",
         args.port
     );
-    if args.stand {
-        run_stand(link)
-    } else {
-        run_vehicle(link, args.auto_reset)
-    }
+    run_vehicle(link, args.auto_reset)
 }
 
 fn run_vehicle(mut link: VehicleLink, auto_reset: bool) -> ! {
@@ -75,34 +76,6 @@ fn run_vehicle(mut link: VehicleLink, auto_reset: bool) -> ! {
         if vehicle.time_s() >= next_stand_s {
             next_stand_s += STAND_PERIOD_S;
             link.send(&Downlink::Stand(vehicle.stand_telemetry()));
-        }
-
-        pacer.wait();
-    }
-}
-
-fn run_stand(mut link: VehicleLink) -> ! {
-    let mut stand = TestStand::new();
-    let mut ground = None;
-    let mut next_status_s = 0.0;
-    let mut pacer = Pacer::new(STAND_PERIOD);
-
-    loop {
-        while let Some(command) = link.poll() {
-            let result = stand.handle_command(&command.kind);
-            link.ack(&command, stand.time_s(), result);
-        }
-        log_ground_change(&link, &mut ground);
-
-        stand.step(STAND_PERIOD.as_secs_f64());
-
-        for message in stand.drain_outbox() {
-            link.send(&message);
-        }
-        link.send(&Downlink::Stand(stand.telemetry()));
-        if stand.time_s() >= next_status_s {
-            next_status_s += STAND_STATUS_PERIOD_S;
-            link.send(&Downlink::StandStatus(stand.status()));
         }
 
         pacer.wait();

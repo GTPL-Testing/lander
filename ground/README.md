@@ -33,7 +33,7 @@ How the pieces fit, the link rules and the WebSocket API are in [docs/DESIGN.md]
 | Path | What |
 |---|---|
 | `crates/gs-protocol` | Wire types and encoding, shared with the flight software and the sim |
-| `crates/gs-bridge` | `gs-bridge` (UDP ⇄ WebSocket server, recorder, replay) and `gs-mock` (fake vehicle, or fake stand with `--stand`) |
+| `crates/gs-bridge` | `gs-bridge` (UDP ⇄ WebSocket server, recorder, replay) and `gs-mock` (fake vehicle; the fake stand is `gs-stand --fake-arduino`) |
 | `crates/gs-stand` | Test-stand adapter for the Jetson: Arduino serial protocol, MTV servos, timed sequences. [README](crates/gs-stand/README.md) |
 | `stand/` | `config.toml` (ports, pins, MTV calibration, load-cell scaling, safing list) and `sequences/*.toml` |
 | `stand/arduino/` | The Arduino sketch `test_stand/test_stand.ino` (the firmware on both stand boards), the load-cell calibration sketch and the vendored HX711 library |
@@ -50,7 +50,7 @@ cd web && npm install && npm run build && cd ..
 
 # fake vehicle and fake test stand, for trying the UI with nothing else set up
 cargo run --release --bin gs-mock                    # vehicle on UDP 8888
-cargo run --release --bin gs-mock -- --stand --port 8889
+cargo run --release --bin gs-stand -- --fake-arduino # real stand runner, fake Arduinos, UDP 8889
 
 # the bridge (serves the UI on http://localhost:8080)
 cargo run --release --bin gs-bridge -- --stand 127.0.0.1:8889
