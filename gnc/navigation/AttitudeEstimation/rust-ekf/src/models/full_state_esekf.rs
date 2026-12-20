@@ -116,7 +116,7 @@ impl RocketState {
     /// Predicted magnetometer measurement (3D, body frame): the known world
     /// magnetic field rotated into the body frame, m_body = R^T * m_world.
     ///
-    /// Fusing this makes yaw observable — GPS position alone leaves rotation
+    /// Fusing this makes yaw observable; GPS position alone leaves rotation
     /// about the world vertical (and gyro-Z bias) unobserved, so yaw drifts.
     pub fn mag_prediction(state: &Array1<f64>, mag_world: &Vector3<f64>) -> Array1<f64> {
         let quat = UnitQuaternion::from_quaternion(Quaternion::new(

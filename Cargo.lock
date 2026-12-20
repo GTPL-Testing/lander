@@ -7526,10 +7526,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rcs"
-version = "0.1.0"
-
-[[package]]
 name = "re_analytics"
 version = "0.28.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

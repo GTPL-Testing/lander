@@ -97,7 +97,7 @@ The filter lives in [`src/es_ekf/filter.rs`](src/es_ekf/filter.rs); the model in
 
    The mean error is not propagated: it stays 0 because the nominal absorbs it.
 
-### 3.2 Update (slow loop) — `update(z, R)` / `update_with` / `update_gated`
+### 3.2 Update (slow loop): `update(z, R)` / `update_with` / `update_gated`
 
 ```
 y   = z - h(x_nom)                    # innovation
@@ -114,7 +114,7 @@ a zero or negative R with an uninformative H, or a corrupted P) the update retur
 `UpdateOutcome::RejectedSingular` and leaves the state and `P` untouched. Non-finite
 measurements return `RejectedNonFinite`, gated outliers `RejectedGate { nis }`.
 
-### 3.3 Inject + reset — `inject_error(x_nom, dx)` and `reset_jacobian`
+### 3.3 Inject + reset: `inject_error(x_nom, dx)` and `reset_jacobian`
 
 ```
 p, v, biases : added directly

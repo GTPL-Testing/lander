@@ -56,7 +56,7 @@ impl<T: ESEKFModel> ErrorStateKalmanFilter<T> {
     }
 
     /// Fast loop: integrate IMU data forward. Returns false (and leaves the
-    /// state untouched) if the IMU sample or dt is non-finite — a NaN here
+    /// state untouched) if the IMU sample or dt is non-finite; a NaN here
     /// would otherwise poison the whole state vector in one step.
     pub fn predict(&mut self, imu_data: &[f64], dt: f64) -> bool {
         if !dt.is_finite() || dt <= 0.0 || imu_data.iter().any(|v| !v.is_finite()) {
