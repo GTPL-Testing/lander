@@ -1,0 +1,45 @@
+# Rust
+target/
+# Cargo.lock is committed: this repo builds binaries (flight software, firmware, sim, ground tools)
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+pyvenv.cfg
+.ipynb_checkpoints/
+
+# C/C++ and CMake
+build/
+CMakeFiles/
+CMakeCache.txt
+*.o
+*.a
+*.obj
+
+# Firmware outputs (publish as release assets instead)
+*.hex
+*.elf
+*.bin
+.pio/
+
+# MATLAB
+*.asv
+*.mex*
+
+# Node
+node_modules/
+dist/
+
+# Logs and run outputs
+logs/
+*.mcap
+flight_log*.csv
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+*~
+.~lock*
