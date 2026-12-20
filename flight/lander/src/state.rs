@@ -190,6 +190,8 @@ pub struct ControlLoopState {
     pub last_valid_imu_sample: Option<ImuSample>,
     pub last_valid_imu_time: f64,
     pub imu_rejecting: bool,
+    /// The navigator reports it is not propagating with fresh IMU data (see Navigator::is_degraded).
+    pub nav_degraded: bool,
     pub start_time: f64,
     pub vehicle_state: VehicleState,
     pub flight_terminated: bool,
@@ -226,6 +228,7 @@ impl Default for ControlLoopState {
             last_valid_imu_sample: None,
             last_valid_imu_time: 0.0,
             imu_rejecting: false,
+            nav_degraded: true,
             start_time: 0.0,
             vehicle_state,
             flight_terminated: false,

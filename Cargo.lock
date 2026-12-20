@@ -29,6 +29,7 @@ dependencies = [
 name = "Lander"
 version = "0.1.0"
 dependencies = [
+ "Estimation",
  "MPC",
  "gs-protocol",
  "imu",
@@ -38,7 +39,6 @@ dependencies = [
  "ndarray 0.15.6",
  "ndarray-linalg",
  "optimization_engine",
- "rust-ekf",
  "rust_lossless",
  "serde",
  "serde_json",

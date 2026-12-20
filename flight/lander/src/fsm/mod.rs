@@ -186,8 +186,11 @@ impl FlightStateMachine {
         self.actuator_controller.reset_tvc(now);
         let mut navigator = crate::algorithms::navigator::Navigator::new();
         navigator.initialize(&vehicle_state);
-        let ekf = navigator.ekf_es;
-        self.autopilot.navigator_mut().inject_state(ekf.nominal_state, ekf.error_covariance, ekf.process_noise);
+        self.autopilot.navigator_mut().inject_state(
+            navigator.state_vector(),
+            navigator.covariance(),
+            navigator.process_noise_density(),
+        );
         let mass = vehicle_state.mass;
         self.state = ControlLoopState {
             vehicle_state,

@@ -130,6 +130,15 @@ impl Autopilot {
             state.sensor_fusion_state = self.navigator.get_state_vector();
             state.vehicle_state = updated_state;
         }
+        let degraded = self.navigator.is_degraded();
+        if degraded != state.nav_degraded {
+            state.nav_degraded = degraded;
+            state.diagnostics_queue.push(if degraded {
+                format!("Navigation degraded: no new IMU sample (t = {:.3}s)", now)
+            } else {
+                "Navigation receiving IMU samples".to_string()
+            });
+        }
         
         if sensor_data.uwb_data.is_some() || sensor_data.gps_data.is_some() {
             state.last_position_update = now;
