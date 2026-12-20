@@ -56,6 +56,10 @@ let ok = filter.predict(&accel, &gyro, dt);
 let used = filter.update_gps(&position, SIGMA_POS);         // any 3-D position fix (UWB or GPS)
 let used = filter.update_mag(&mag, &mag_reference(), SIGMA_MAG); // raw reading, any unit: only its direction is used
 let used = filter.update_height(height, SIGMA_HEIGHT);      // barometer or downward lidar
+let used = filter.update_mag_heading(&mag, &field_enu, SIGMA_HEADING); // magnetometer for yaw only
+
+// steps of varying length: Q from densities, every block grows with dt
+let ok = filter.predict_with_noise(&accel, &gyro, dt, &ImuDensities::vn200().process_noise(dt));
 
 // estimate: filter.x.p, filter.x.v, filter.x.q, filter.x.ab, filter.x.wb; covariance filter.p
 // for telemetry: filter.position_f32(), velocity_f32(), orientation_xyzw_f32(), angular_velocity_f32(&gyro)

@@ -25,3 +25,21 @@ impl Esekf {
         true
     }
 }
+
+impl Esekf {
+    /// IMU step like `predict`, with a caller-supplied process noise Q for this step (for example
+    /// `ImuDensities::process_noise(dt)`, or a tuned matrix scaled by dt). Returns false, changing
+    /// nothing, on a non-finite reading, a bad dt or a non-finite Q.
+    pub fn predict_with_noise(&mut self, am: &V3, wm: &V3, dt: f64, q: &Mat<15, 15>) -> bool {
+        if !(dt > 0.0) || !dt.is_finite() || !am.iter().chain(wm.iter()).all(|v| v.is_finite()) {
+            return false;
+        }
+        if !q.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let f = error_jacobian(&self.x, am, wm, dt);
+        self.x = propagate_nominal(&self.x, am, wm, dt);
+        self.p = symmetrized(&(f * self.p * f.transpose() + q));
+        true
+    }
+}

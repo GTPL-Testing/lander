@@ -53,6 +53,8 @@ mod t_esekf_height;
 mod t_esekf_lidar;
 #[path = "unit/esekf_gps_offset.rs"]
 mod t_esekf_gps_offset;
+#[path = "unit/esekf_heading.rs"]
+mod t_esekf_heading;
 #[path = "unit/system.rs"]
 mod t_system;
 
@@ -109,6 +111,8 @@ fn main() {
     t_esekf_lidar::run();
     support::section("esekf/gps_offset");
     t_esekf_gps_offset::run();
+    support::section("esekf/heading");
+    t_esekf_heading::run();
     support::section("system: the whole filter on simulated flights");
     t_system::run();
     support::finish();
