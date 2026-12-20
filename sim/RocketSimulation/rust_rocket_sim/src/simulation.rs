@@ -1,8 +1,5 @@
-use crate::lossless::*;
 use crate::rocket_dynamics::*;
 use crate::device_sim::*;
-use crate::algorithms::*;
-use crate::algorithms::lossless::*;
 use crate::sloshing_sim::*;
 use crate::fluid_dynamics::*;
 use crate::mass_properties::MassPropertiesError;
@@ -22,7 +19,6 @@ impl std::fmt::Debug for Simulation {
 pub struct Simulation {
     pub rocket: Rocket,
     pub fsm: Lander::fsm::FlightStateMachine,
-    pub rcs_controller: RcsController,
     pub held_control: Vector3<f64>,
     pub debug: bool,
     pub dt: f64,
@@ -45,7 +41,6 @@ impl Default for Simulation {
         Self {
             rocket: Rocket::default(),
             fsm: Lander::fsm::FlightStateMachine::new(),
-            rcs_controller: RcsController::default(),
             held_control: Vector3::new(0.0, 0.0, 80.0 * 9.81),
             dt: 0.01,
             current_time: 0.0,
@@ -161,8 +156,6 @@ impl Simulation {
             }
         }
 
-        let (_, _, yaw) = self.rocket.attitude.euler_angles();
-        self.rcs_controller.update(yaw, self.rocket.ang_vel.z, -10.0);
     }
 
     /// What the flight computer sees this tick (also used for ground-station telemetry)

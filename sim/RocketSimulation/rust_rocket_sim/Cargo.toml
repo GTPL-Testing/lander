@@ -11,7 +11,6 @@ path = "src/main.rs"
 [dependencies]
 rerun = "0.28"
 nalgebra.workspace = true
-clarabel.workspace = true
 rand.workspace = true
 rand_distr.workspace = true
 ndarray.workspace = true

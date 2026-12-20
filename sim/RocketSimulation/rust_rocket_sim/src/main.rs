@@ -9,16 +9,13 @@ mod noise_tests;
 #[cfg(test)]
 mod simulation_evidence_tests;
 pub mod device_sim;
-pub mod algorithms;
 pub mod sloshing_sim;
 pub mod fluid_dynamics;
 pub mod wind_sim;
 pub mod aero_tables;
 pub mod simulation;
-pub mod mpc_test;
 use crate::rocket_dynamics::*;
 use crate::device_sim::*;
-use crate::algorithms::*;
 use crate::sloshing_sim::*;
 use crate::fluid_dynamics::*;
 use crate::wind_sim::*;
@@ -28,8 +25,8 @@ use nalgebra::{Matrix3, Vector3, Vector4, UnitQuaternion};
 use ndarray::{Array1, Array2};
 use std::fs::File;
 use std::io::{Write, BufWriter, Result};
-pub mod mpc_tuning; // 🚀 ADD THIS LINE
-use crate::mpc_tuning::MPC_Simulation; // 🚀 ADD THIS IMPORT
+pub mod mpc_tuning;
+use crate::mpc_tuning::MPC_Simulation;
 pub mod ground_station;
 pub mod monoprop;
 pub mod monoprop_controller;
