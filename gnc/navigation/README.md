@@ -55,7 +55,7 @@ static-attitude convergence and a replay of the recorded flight fixture.
   test site's. Set it from the World Magnetic Model before flying on real data.
 - **IMU noise**: datasheet values; replace with an Allan-deviation characterization of the flight IMU.
 - **Lander navigator tuning** (in `flight/lander`, not changed here): it builds an ad-hoc diagonal
-  Q (0.001 to 0.005 per step) instead of `RocketState::process_noise(dt)`, and its magnetometer R
+  Q (1e-4 to 5e-3 per step) instead of `RocketState::process_noise(dt)`, and its magnetometer R
   uses the noise density (14 nT) as a per-sample sigma, where the replay tools use about 2.4e-7 T.
   Moot once the navigator moves to `Estimation`, otherwise worth fixing there.
 - **Attitude transition**: first-order `I - skew(w) dt`; use the exact exponential at high rates.
