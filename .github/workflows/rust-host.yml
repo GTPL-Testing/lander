@@ -12,7 +12,9 @@ on:
       - sim/**
       - flight/**
       - ground/crates/**
-      - legacy/Monoprop/Common/**
+      - firmware/common/**
+      - firmware/flight-core/**
+      - firmware/teensy41-firmware/**
       - .github/workflows/rust-host.yml
   pull_request:
     paths:
@@ -24,7 +26,9 @@ on:
       - sim/**
       - flight/**
       - ground/crates/**
-      - legacy/Monoprop/Common/**
+      - firmware/common/**
+      - firmware/flight-core/**
+      - firmware/teensy41-firmware/**
       - .github/workflows/rust-host.yml
   workflow_dispatch:
 
@@ -57,3 +61,6 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      - name: Ground control against the prototype firmware
+        run: cargo test -p GroundControl --features firmware-tests --locked

@@ -58,21 +58,22 @@ The flight software is structured into four distinct, modular components designe
     *   **MPC Tracking Control (50 Hz)**: Triggers optimization controller updates.
 
 ### 3. Autopilot
-*   **Navigator (EKF)**: Fuses VN-300 IMU, GPS, and UWB telemetry inside a 15-state Error-State Kalman Filter (ES-EKF) to estimate vehicle position, velocity, attitude (quaternion), and sensor biases.
-*   **Guidance (Lossless)**: Dynamically plans fuel-optimal reference trajectories using lossless convexification algorithms.
-*   **MPC Controller (PANOC)**: Tracks the reference trajectory using a Non-linear Model Predictive Control optimization solver.
+*   **Navigator (ES-EKF)**: `crates/estimation`'s error-state Kalman filter (15-state error, 16-state nominal: position, velocity, attitude quaternion, accelerometer and gyro biases). It predicts only when a new IMU sample arrives (process noise scaled by the sample interval), fuses GPS and UWB only when a reading arrives (once per fix, by acquisition time), re-opens its position uncertainty if five fixes in a row fail the innovation gate, and uses the magnetometer for heading only (it cannot tilt the attitude). The world magnetic field, magnetometer noise and IMU noise densities are in `NavigatorConfig`. With no IMU sample for more than 50 ms the navigator reports itself degraded; the FSM flags it in the state and refuses to arm.
+*   **Guidance (Lossless)**: Plans fuel-optimal reference trajectories with lossless convexification (`rust_lossless`), with the vehicle's thrust range, dry mass, Isp and gimbal limit. The flight binary runs it on its own thread (`AsyncGuidance`), so a slow solve cannot stall the control loop; a trajectory starts at the time of the state it was planned from. The MPC attitude reference points the vehicle along the guidance thrust direction.
+*   **MPC Controller**: Tracks the reference trajectory with a nonlinear MPC (`mpc_step` from the `MPC` crate). Its prediction model (`PlantModel`) gets the current mass, dry mass, inertia and gimbal lever arm (interpolated by remaining propellant) and mass flow from the vehicle parameters. A solve that reports `InvalidInput` or `SolverFailed` is not flown: the last command is held.
 
 ### 4. Actuator Controller
-*   **Roll Control**: Runs the reaction control system (RCS) controller to regulate vehicle roll.
-*   **Slew-Rate Clamping**: Limits maximum change rate on gimbal and thrust command signals to prevent actuator slamming and protect flight hardware.
+*   **Roll Control**: Runs the reaction control system (RCS) roll controller in Ascent, Hover and Descent only. On the pad and after landing the RCS valves stay closed.
+*   **Slew limiting**: The TVC model limits how fast the gimbal and thrust commands change (2 deg and 40 N per 20 ms step for the full-scale vehicle).
+*   **Absolute limits**: After slew limiting, gimbal angles are clamped to the vehicle's gimbal limit and, in flight, thrust to the engine's range (400 to 1000 N for the full-scale vehicle). Outside flight the thrust command is zero.
 
 ---
 
 ## Flight Phases & Transitions
 
 The Lander transitions through the following discrete flight phases:
-1.  **`Standby`**: Resting on the launch pad. Trajectory generation is pre-calculated. Thrust is locked to zero. Awaiting manual operator arm command.
-2.  **`Armed`**: Safety interlocks removed. Actuators are ready. Awaiting manual operator launch command.
+1.  **`Standby`**: Resting on the launch pad. Thrust is locked to zero. Awaiting the operator's arm command, which is refused while any preflight check fails: no IMU sample yet or a stale one, navigation degraded, no position fix (GPS/UWB) in the last second, no chamber and tank pressures in the last second, tilt over the limit, or Jog mode. The current faults are in `ControlLoopState::preflight_faults` and reported as diagnostics when they change.
+2.  **`Armed`**: Awaiting the operator's launch command, which re-runs the preflight checks. If a preflight check fails while Armed, the vehicle disarms back to Standby.
 3.  **`Ascent`**: Thrust is active. The vehicle climbs to the target altitude (50m) tracking the lossless convex trajectory.
 4.  **`Hover`**: Holds target hover position for 20 seconds.
 5.  **`Descent`**: Triggers a guided descent trajectory to perform a controlled decelerating landing back at the pad.
@@ -82,19 +83,20 @@ The Lander transitions through the following discrete flight phases:
 
 ## Actuator Safety & Fallbacks
 
-*   **NaN / Infinity Check**: Instantly detects optimization failures or numerical errors in the MPC output and falls back to the last valid control commands.
-*   **Actuator Clamping Limits**:
-    *   **Gimbal Servos**: TVC angles are rate-limited to $100^\circ/\text{s}$ (max $2^\circ$ change per 20ms step).
-    *   **Throttle Valve**: Thrust change rates are limited to $2000\,\text{N}/\text{s}$ (max $40\,\text{N}$ change per 20ms step).
+*   **NaN / Infinity Check**: Detects optimization failures or numerical errors in the MPC output and holds the last valid control commands.
+*   **Rate limits**: gimbal angles change at most 2 deg per 20 ms step (100 deg/s) and thrust at most 40 N per step (2000 N/s).
+*   **Absolute limits**: gimbal within the vehicle's gimbal limit (15 deg full-scale); thrust within the engine's range in flight and zero outside it. These are applied after the TVC model, so a custom TVC model cannot exceed them.
 *   **Thrust Cost Penalty**: The MPC cost formulation penalizes high-frequency thrust changes to prevent actuator oscillations.
+*   **Actuator output**: step output goes to an `ActuatorSink` (`src/actuators.rs`). There are no actuator drivers yet, so the binary uses `LoggingActuatorSink`, which prints commands instead of driving hardware.
 
 ---
 
 ## Real-Time Execution & Safety Contingencies
 
 *   **Real-Time Priority**: Thread scheduling on Linux targets is configured to `SCHED_FIFO` with a priority of `80` to minimize loop execution jitter.
-*   **GPS/UWB Denial Emergency Landing**: If absolute position data (GPS/UWB) is lost for more than 5 seconds during active flight, the FSM transitions directly to `Descent` to attempt an emergency soft landing using EKF dead reckoning. If absolute position denial exceeds 15 seconds, a hard safety flight termination is triggered.
-*   **Decoupled Master Timing**: Governed by a dedicated monotonic `Clock` struct owned by the FSM loop, ensuring timing references are independent of logging or OS scheduling anomalies.
+*   **Flight termination** runs only in Ascent, Hover and Descent: no IMU sample for 1 s, no GPS/UWB fix for 15 s, no pressures for 0.5 s, tilt from vertical (any axis) over the limit, or trajectory deviation over the limit. On the pad the same conditions block arming instead (see Flight Phases).
+*   **GPS/UWB Denial Emergency Landing**: If absolute position data (GPS/UWB) is lost for more than 5 seconds during active flight, the FSM transitions directly to `Descent` to attempt an emergency soft landing using EKF dead reckoning.
+*   **Loop timing**: the binary's 500 Hz loop sleeps to absolute 2 ms deadlines on the monotonic clock (`src/timing.rs`), counts ticks that overrun, skips ahead after a stall instead of replaying late ticks, and reports overruns every 10 s.
 
 ---
 
@@ -118,14 +120,15 @@ The flight binary also talks to the GTPL ground station (`ground-station` repo) 
 
     | Command | Accepted when |
     |---|---|
-    | `Arm` | Standby, control mode Auto |
-    | `Disarm`, `Launch` | Armed |
+    | `Arm` | Standby, control mode Auto, preflight checks pass |
+    | `Disarm` | Armed |
+    | `Launch` | Armed, preflight checks pass |
     | `Abort` | always (flight terminated, reason "Operator abort") |
     | `SetPhase(Hover \| Descent)` | Ascent, Hover or Descent. `Hover` re-enters Hover for one hover duration |
     | `SetFlightParams` | always; range-checked (hover altitude 1-200 m, hover duration 0-120 s, max tilt 5-60 deg, max trajectory deviation 1-50 m) |
     | `SetMpcWeights` | always; diagonals of Q/R/QN, finite and non-negative. `None` restores the built-in per-phase weights |
     | `SetControlMode(Jog)` | Standby only; any phase change forces Auto |
-    | `Jog` | control mode Jog; clamped to gimbal +/-15 deg, thrust 0-1200 N; expires after 0.5 s without refresh |
+    | `Jog` | control mode Jog; clamped to the gimbal limit (+/-15 deg) and thrust 0 to the engine maximum (1000 N), from the vehicle parameters; expires after 0.5 s without refresh |
     | `SetValve` | Standby only. Stored in `valve_overrides` and echoed in `Stand` telemetry; nothing actuates valves yet |
 
 *   **Running with the GUI**: start the bridge from the `ground-system` repo (`cargo run --release --bin gs-bridge`, UI on http://localhost:8080, see its README), then `cargo run` here (or `cargo run -- 8890` for another port). The GUI connects as soon as the bridge's first heartbeat arrives.
@@ -156,7 +159,7 @@ During flight, the computer writes real-time telemetry into `flight_log_*.mcap` 
     ```bash
     cargo run
     ```
-3.  **Commanding**: Type `arm` followed by `launch` in the terminal to takeoff.
+3.  **Commanding**: Type `arm` followed by `launch` in the terminal to take off. Arming is refused (with the reasons printed) until the preflight checks pass. GPS/UWB and the pressure transducers have no drivers in the binary yet, so their readings are absent (never zeros) and arming stays blocked on hardware; use the simulator for closed-loop runs.
 4.  **VN-300 IMU**: the flight software reads a VectorNav VN-300 over a serial port and sends it its binary output configuration at start-up. Point it at the right device with environment variables:
 
     | Variable | Default | Meaning |

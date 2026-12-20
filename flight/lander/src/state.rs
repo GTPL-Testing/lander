@@ -1,6 +1,7 @@
 use ndarray::Array1;
 use nalgebra::{Vector3, UnitQuaternion};
 use std::collections::BTreeMap;
+use std::ops::{Deref, RangeBounds};
 
 /// IMU data in SI units and the Z-up body frame, from any IMU driver (see the `imu` crate).
 pub use imu::ImuSample;
@@ -10,6 +11,12 @@ pub struct SensorData {
     pub timestamp: f64,
     pub imu_data: Option<ImuSample>,
     pub gps_data: Option<[f64; 3]>,
+    /// When `gps_data` was measured, on the same monotonic clock as timestamp. A source that holds
+    /// its last fix between updates must set it, so the navigator fuses each fix once; None means
+    /// "new this tick" and the fix is fused every time it is passed.
+    pub gps_acquired_at: Option<f64>,
+    /// Successful acquisition time on the same monotonic clock as timestamp.
+    pub uwb_acquired_at: Option<f64>,
     pub uwb_data: Option<[f64; 3]>,
     pub chamber_pressure: Option<f64>,
     pub tank_pressure: Option<f64>,
@@ -82,11 +89,47 @@ pub struct JogSetpoint {
 }
 
 pub const JOG_TIMEOUT_S: f64 = 0.5;
-pub const JOG_MAX_GIMBAL_RAD: f64 = 15.0 * std::f64::consts::PI / 180.0;
-pub const JOG_MAX_THRUST_N: f64 = 1200.0;
+/// How long the FSM tolerates having no valid IMU sample [s]. The IMU is flight
 /// critical, but drivers return no sample on ticks where nothing new has arrived, so a single empty
 /// tick must not end the flight. Within this window the last valid sample is held.
 pub const IMU_TIMEOUT_S: f64 = 1.0;
+/// In flight: how long chamber and tank pressure may both be missing before the flight is
+/// terminated [s]. Drivers return nothing on ticks without a new reading.
+pub const PRESSURE_TIMEOUT_S: f64 = 0.5;
+/// In flight: dead-reckoning limit without a GPS or UWB fix before termination [s].
+pub const POSITION_TIMEOUT_S: f64 = 15.0;
+/// On the pad: arming needs a position fix and pressure readings at least this recent [s].
+pub const PREFLIGHT_SENSOR_MAX_AGE_S: f64 = 1.0;
+
+/// Reference acceleration for specific impulse in seconds, not local vehicle gravity.
+/// Rounded to 9.81 to preserve the original guidance and mass-depletion model.
+pub const STANDARD_GRAVITY_M_S2: f64 = 9.81;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PropulsionParameters {
+    /// Engine specific impulse [s].
+    pub specific_impulse_s: f64,
+}
+
+/// The full-scale vehicle's Isp from the `vehicle` crate.
+impl Default for PropulsionParameters {
+    fn default() -> Self {
+        Self { specific_impulse_s: vehicle::full_scale().propulsion.isp_s.unwrap_or(f64::INFINITY) }
+    }
+}
+
+impl PropulsionParameters {
+    /// Propellant consumption per unit impulse [kg / (N s)].
+    pub fn alpha(&self) -> f64 {
+        1.0 / (self.specific_impulse_s * STANDARD_GRAVITY_M_S2)
+    }
+
+    /// Propellant consumption rate [kg/s] for a non-negative thrust magnitude [N].
+    pub fn mass_flow_rate(&self, thrust_n: f64) -> f64 {
+        // Keep the original division order for the compatibility profile.
+        thrust_n / (self.specific_impulse_s * STANDARD_GRAVITY_M_S2)
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct VehicleState {
@@ -100,14 +143,50 @@ pub struct VehicleState {
 
 impl Default for VehicleState {
     fn default() -> Self {
+        let vehicle = crate::vehicle::VehicleParameters::default();
         Self {
             position: Vector3::zeros(),
             velocity: Vector3::zeros(),
             attitude: UnitQuaternion::identity(),
             angular_velocity: Vector3::zeros(),
-            mass: 80.0,
-            dry_mass: 50.0,
+            mass: vehicle.initial_mass_kg(),
+            dry_mass: vehicle.dry_mass_kg(),
         }
+    }
+}
+
+/// FSM diagnostic messages.
+///
+/// Consumers (the flight loop, the ground link, the simulator) read and `drain(..)` the queue as
+/// before. The MCAP recorder keeps its own copy of every pushed message, so a caller draining the
+/// queue directly can no longer hide messages from the recording.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticsQueue {
+    pending: Vec<String>,
+    unrecorded: Vec<String>,
+}
+
+impl DiagnosticsQueue {
+    pub fn push(&mut self, msg: String) {
+        self.unrecorded.push(msg.clone());
+        self.pending.push(msg);
+    }
+
+    /// Remove messages for a consumer. Does not affect what the recorder still has to write.
+    pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> std::vec::Drain<'_, String> {
+        self.pending.drain(range)
+    }
+
+    /// Messages pushed since the last call, for the recorder only.
+    pub fn take_unrecorded(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unrecorded)
+    }
+}
+
+impl Deref for DiagnosticsQueue {
+    type Target = [String];
+    fn deref(&self) -> &[String] {
+        &self.pending
     }
 }
 
@@ -122,6 +201,15 @@ pub struct ControlLoopState {
     pub last_valid_imu_sample: Option<ImuSample>,
     pub last_valid_imu_time: f64,
     pub imu_rejecting: bool,
+    /// The navigator reports it is not propagating with fresh IMU data (see Navigator::is_degraded).
+    pub nav_degraded: bool,
+    /// Last time both chamber and tank pressure were present, and whether that ever happened.
+    pub last_pressure_time: f64,
+    pub pressure_seen: bool,
+    /// Whether a GPS or UWB fix has ever been received (`last_position_update` holds the time).
+    pub position_seen: bool,
+    /// Reasons the vehicle cannot arm right now, refreshed every step on the pad (Standby/Armed).
+    pub preflight_faults: Vec<String>,
     pub start_time: f64,
     pub vehicle_state: VehicleState,
     pub flight_terminated: bool,
@@ -135,7 +223,7 @@ pub struct ControlLoopState {
     pub last_rcs_command: f64,
     pub mass: f64,
     pub termination_reason: Option<String>,
-    pub diagnostics_queue: Vec<String>,
+    pub diagnostics_queue: DiagnosticsQueue,
     pub control_mode: ControlMode,
     pub jog_setpoint: Option<JogSetpoint>,
     /// Operator valve commands from the ground station, keyed by P&ID tag ("OMV", "O-ISO", ...).
@@ -146,6 +234,8 @@ pub struct ControlLoopState {
 
 impl Default for ControlLoopState {
     fn default() -> Self {
+        let vehicle_state = VehicleState::default();
+        let mass = vehicle_state.mass;
         Self {
             sensor_fusion_state: None,
             trajectory_state: None,
@@ -156,19 +246,24 @@ impl Default for ControlLoopState {
             last_valid_imu_sample: None,
             last_valid_imu_time: 0.0,
             imu_rejecting: false,
+            nav_degraded: true,
+            last_pressure_time: 0.0,
+            pressure_seen: false,
+            position_seen: false,
+            preflight_faults: Vec::new(),
             start_time: 0.0,
-            vehicle_state: VehicleState::default(),
+            vehicle_state,
             flight_terminated: false,
             flight_phase: FlightPhase::Standby,
             last_state_time: 0.0,
             trajectory_generation_time: 0.0,
             last_gimbal_theta: 0.0,
             last_gimbal_phi: 0.0,
-            last_thrust: 80.0 * 9.81,
+            last_thrust: mass * STANDARD_GRAVITY_M_S2,
             last_rcs_command: 0.0,
-            mass: 80.0,
+            mass,
             termination_reason: None,
-            diagnostics_queue: Vec::new(),
+            diagnostics_queue: DiagnosticsQueue::default(),
             control_mode: ControlMode::Auto,
             jog_setpoint: None,
             valve_overrides: BTreeMap::new(),
