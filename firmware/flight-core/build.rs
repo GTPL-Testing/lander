@@ -76,6 +76,16 @@ const KEYS: &[(&str, &str, Kind, &str)] = &[
     ("control", "rate_hz", Kind::Noise, "f64"),
     ("control", "guidance_rate_hz", Kind::Noise, "f64"),
     ("telemetry", "period_us", Kind::Count, "u64"),
+    ("actuator", "max_gimbal_rate_rad_s", Kind::Noise, "f64"),
+    ("actuator", "max_thrust_rate_per_s", Kind::Noise, "f64"),
+    ("actuator", "max_body_rate_rps", Kind::Noise, "f64"),
+    ("link", "command_timeout_us", Kind::Count, "u64"),
+    ("link", "launch_grace_us", Kind::Count, "u64"),
+    ("link", "sequence_reset_us", Kind::Count, "u64"),
+    ("link_loss", "descent_throttle_fraction", Kind::Noise, "f64"),
+    ("link_loss", "ramp_s", Kind::Noise, "f64"),
+    ("link_loss", "terminate_s", Kind::Noise, "f64"),
+    ("launch", "allow_imu_only", Kind::Bool, "bool"),
 ];
 
 fn number(v: &toml::Value) -> Option<f64> {
@@ -238,6 +248,12 @@ fn main() -> Result<(), String> {
         if get("control", key)? > get("imu", "rate_hz")? {
             return Err(format!("control.{} exceeds the loop rate", key));
         }
+    }
+    if get("link_loss", "descent_throttle_fraction")? > 1.0 {
+        return Err("link_loss.descent_throttle_fraction must be in (0, 1]".into());
+    }
+    if get("link_loss", "terminate_s")? <= get("link_loss", "ramp_s")? {
+        return Err("link_loss.terminate_s must exceed link_loss.ramp_s".into());
     }
     if get("vehicle", "dry_mass_kg")? > get("vehicle", "mass_kg")? {
         return Err("vehicle.dry_mass_kg exceeds mass_kg".into());

@@ -4,6 +4,17 @@
 #include <ESPmDNS.h>
 #include <esp_wifi.h>
 
+// Wi-Fi credentials and the ground station address live in a gitignored
+// header so they never reach the repository.
+#if __has_include("bridge_secrets.h")
+#include "bridge_secrets.h"
+#else
+#error "Copy include/bridge_secrets.example.h to include/bridge_secrets.h and fill it in"
+#endif
+#if !defined(BRIDGE_WIFI_SSID) || !defined(BRIDGE_WIFI_PASSWORD) || !defined(BRIDGE_GROUND_IP)
+#error "bridge_secrets.h must define BRIDGE_WIFI_SSID, BRIDGE_WIFI_PASSWORD and BRIDGE_GROUND_IP"
+#endif
+
 #ifndef BRIDGE_ECHO_TEST
 #define BRIDGE_ECHO_TEST 0
 #endif
@@ -16,9 +27,9 @@ constexpr bool ECHO_TEST = BRIDGE_ECHO_TEST != 0;
 // TODO: Confirm Postcard COBS compatibility.
 // Changes to these values require rebuilding and uploading the firmware.
 
-// Wi-Fi credentials and hostname
-constexpr char WIFI_SSID[] = "24E";
-constexpr char WIFI_PASSWORD[] = "pancakes";
+// Wi-Fi credentials (from bridge_secrets.h) and hostname
+constexpr char WIFI_SSID[] = BRIDGE_WIFI_SSID;
+constexpr char WIFI_PASSWORD[] = BRIDGE_WIFI_PASSWORD;
 constexpr char MDNS_HOSTNAME[] = "monoprop-bridge";
 
 // ESP32 network configuration (true = DHCP, false = static IP)
@@ -29,11 +40,11 @@ const IPAddress ESP_STATIC_IP(192, 168, 1, 50);
 const IPAddress ROUTER_GATEWAY(192, 168, 1, 1);
 const IPAddress ROUTER_SUBNET(255, 255, 255, 0);
 
-// Ground station destination
-// false = fixed IP, true = learn IP from incoming UDP packets
-// use the ground laptop's actual address
-constexpr bool USE_DYNAMIC_GROUND_IP = false;
-const IPAddress GROUND_STATIC_IP(10, 51, 128, 157);
+// Ground station (from bridge_secrets.h or -DBRIDGE_GROUND_IP=a,b,c,d).
+// Telemetry goes only here, and only UDP packets from this address are
+// forwarded to the Teensy. There is deliberately no "learn the sender"
+// mode: anyone on the network could otherwise take over the uplink.
+const IPAddress GROUND_IP(BRIDGE_GROUND_IP);
 
 // UDP ports matching the current Monoprop/GroundControl defaults
 constexpr uint16_t ESP_LISTEN_PORT = 8888;
@@ -111,8 +122,8 @@ static_assert(UART_WORK_PER_PASS > 0 && UART_TX_BUF_SZ > 128,
 // RUNTIME STATES
 // ============================================================================
 WiFiUDP udp;
-IPAddress targetGroundIP = GROUND_STATIC_IP;
-bool hasGroundTarget = !USE_DYNAMIC_GROUND_IP;
+const IPAddress targetGroundIP = GROUND_IP;
+constexpr bool hasGroundTarget = true;
 bool udpReady = false;
 bool mdnsReady = false;
 bool linkReady = false;
@@ -154,6 +165,7 @@ struct Diagnostics {
   uint32_t batchSplits = 0;
   uint32_t noTarget = 0;
   uint32_t configErrors = 0;
+  uint32_t rejectedSender = 0; // datagrams from an address other than GROUND_IP
 } stats;
 
 // ============================================================================
@@ -200,8 +212,6 @@ void stopServices() {
   udpReady = false;
   if (mdnsReady) MDNS.end();
   mdnsReady = false;
-  hasGroundTarget = !USE_DYNAMIC_GROUND_IP;
-  targetGroundIP = GROUND_STATIC_IP;
   discardBufferedData();
 }
 
@@ -365,7 +375,14 @@ void serviceUplink() {
         return;
       }
 
+      // Allow-list: only the configured ground station may command the vehicle.
       const IPAddress sender = udp.remoteIP();
+      if (sender != GROUND_IP) {
+        ++stats.rejectedSender;
+        udp.flush();
+        return;
+      }
+
       const int len = udp.read(groundRxBuf, size_t(packetSize));
       udp.flush();
 
@@ -376,11 +393,6 @@ void serviceUplink() {
 
       groundRxLen = size_t(len);
       groundTxOffset = 0;
-
-      if constexpr (USE_DYNAMIC_GROUND_IP) {
-        targetGroundIP = sender;
-        hasGroundTarget = true;
-      }
     }
   }
 
@@ -413,12 +425,12 @@ void serviceEcho() {
   ++stats.rxPackets;
   if (size_t(size) > MAX_UDP_PAYLOAD) {
     ++stats.oversized;
-    udp.clear();
+    udp.flush(); // Arduino-ESP32 2.x: discards the rest of the datagram
     return;
   }
   const IPAddress sender = udp.remoteIP();
   const int received = udp.read(groundRxBuf, size_t(size));
-  udp.clear();
+  udp.flush(); // Arduino-ESP32 2.x: discards the rest of the datagram
   if (received != size) {
     ++stats.readErrors;
     return;
@@ -446,7 +458,7 @@ void reportDiagnostics(uint32_t now) {
         "bindErr=%lu mdnsErr=%lu configErr=%lu\n"
         "[Data] tx=%lu txErr=%lu rx=%lu oversize=%lu readErr=%lu "
         "uartRx=%lu uartTx=%lu dropUART=%lu dropUp=%lu "
-        "noTarget=%lu splits=%lu\n",
+        "noTarget=%lu splits=%lu rejectedSender=%lu\n",
         ECHO_TEST, linkReady, udpReady, uartReady,
         (unsigned long)stats.linkResets,
         (unsigned long)stats.retries,
@@ -463,7 +475,8 @@ void reportDiagnostics(uint32_t now) {
         (unsigned long)stats.discardedUART,
         (unsigned long)stats.discardedUplink,
         (unsigned long)stats.noTarget,
-        (unsigned long)stats.batchSplits
+        (unsigned long)stats.batchSplits,
+        (unsigned long)stats.rejectedSender
     );
 
     diagnosticLen = len > 0 ? size_t(len) : 0;
@@ -536,7 +549,8 @@ void setup() {
     ++stats.configErrors;
   }
 
-  Serial.println("[Bridge] Starting...");
+  Serial.printf("[Bridge] Starting... ground=%s (only sender forwarded to Teensy)\n",
+                GROUND_IP.toString().c_str());
   if constexpr (ECHO_TEST) {
     Serial.println("[Echo] BENCH TEST ONLY: DHCP, UDP 8888 -> sender IP:9999; Teensy UART DISABLED");
   }

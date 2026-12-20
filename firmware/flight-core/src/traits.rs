@@ -19,7 +19,7 @@ pub trait Navigator {
 }
 
 pub trait GuidancePlanner {
-    fn update(&mut self, _state: &VehicleState, _phase: FlightPhase, _now_s: f32) {}
+    fn update(&mut self, _state: &VehicleState, _phase: FlightPhase, _now_us: u64) {}
 }
 
 pub trait Controller {

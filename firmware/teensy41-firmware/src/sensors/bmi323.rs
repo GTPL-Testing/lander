@@ -38,6 +38,10 @@ const TEMP_LSB_TO_C: f32 = 1.0 / 512.0;
 const TEMP_OFFSET_C: f32 = 23.0;
 const BMI323_INVALID_DATA_WORD: i16 = i16::MIN;
 const BMI323_IMU_READY_MASK: u16 = (1 << 7) | (1 << 6);
+/// Words in the accel + gyro + temperature burst (registers 0x03..=0x09).
+pub const BURST_WORDS: usize = (BMI323_TEMP_REG - BMI323_ACCEL_X_REG + 1) as usize;
+const BURST_FRAME_BYTES: usize = 2 + 2 * BURST_WORDS;
+const _: () = assert!(BMI323_GYRO_X_REG == BMI323_ACCEL_X_REG + 3);
 
 /// Device register settings. The current sample scaling assumes the default ranges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,25 +142,15 @@ where
                 ..Bmi323Sample::default()
             });
         }
-        let raw_accel = [
-            self.read_word(BMI323_ACCEL_X_REG)
-                .map_err(|_| Bmi323Error::Transport)? as i16,
-            self.read_word(BMI323_ACCEL_X_REG + 1)
-                .map_err(|_| Bmi323Error::Transport)? as i16,
-            self.read_word(BMI323_ACCEL_X_REG + 2)
-                .map_err(|_| Bmi323Error::Transport)? as i16,
-        ];
-        let raw_gyro = [
-            self.read_word(BMI323_GYRO_X_REG)
-                .map_err(|_| Bmi323Error::Transport)? as i16,
-            self.read_word(BMI323_GYRO_X_REG + 1)
-                .map_err(|_| Bmi323Error::Transport)? as i16,
-            self.read_word(BMI323_GYRO_X_REG + 2)
-                .map_err(|_| Bmi323Error::Transport)? as i16,
-        ];
-        let raw_temp = self
-            .read_word(BMI323_TEMP_REG)
-            .map_err(|_| Bmi323Error::Transport)? as i16;
+        // One burst over accel X..Z, gyro X..Z and temperature (0x03..=0x09)
+        // so all six axes come from the same sample. Separate reads could
+        // straddle a data-register update and mix two samples.
+        let words = self
+            .read_burst::<BURST_WORDS>(BMI323_ACCEL_X_REG)
+            .map_err(|_| Bmi323Error::Transport)?;
+        let raw_accel = [words[0] as i16, words[1] as i16, words[2] as i16];
+        let raw_gyro = [words[3] as i16, words[4] as i16, words[5] as i16];
+        let raw_temp = words[6] as i16;
 
         Ok(Bmi323Sample {
             imu: ImuData {
@@ -190,6 +184,21 @@ where
         let mut frame = [register | BMI323_SPI_READ_BIT, 0x00, 0x00, 0x00];
         self.spi.transfer(&mut frame)?;
         Ok(u16::from_le_bytes([frame[2], frame[3]]))
+    }
+
+    /// Read `N` consecutive 16-bit registers in one SPI transaction: address
+    /// byte, one dummy byte, then little-endian words (BMI323 auto-increment).
+    fn read_burst<const N: usize>(&mut self, start: u8) -> Result<[u16; N], E> {
+        let mut frame = [0u8; BURST_FRAME_BYTES];
+        debug_assert!(2 + 2 * N <= BURST_FRAME_BYTES);
+        let frame = &mut frame[..2 + 2 * N];
+        frame[0] = start | BMI323_SPI_READ_BIT;
+        self.spi.transfer(frame)?;
+        let mut words = [0u16; N];
+        for (i, word) in words.iter_mut().enumerate() {
+            *word = u16::from_le_bytes([frame[2 + 2 * i], frame[3 + 2 * i]]);
+        }
+        Ok(words)
     }
 
     fn write_word(&mut self, register: u8, value: u16) -> Result<(), E> {

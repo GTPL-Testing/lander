@@ -1,0 +1,5 @@
+// Confirmed TVC trim in microseconds; X=bottom/p8, Y=top/p7.
+// Replace the two constants in teensy41-firmware/src/config.rs, then rebuild/flash.
+// Neutral=1500 us; applied X=1466 us, Y=1450 us.
+pub const TVC_X_TRIM_US: i16 = -34;
+pub const TVC_Y_TRIM_US: i16 = -50;

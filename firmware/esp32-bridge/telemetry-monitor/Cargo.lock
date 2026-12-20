@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "Estimation"
 version = "0.1.0"
-source = "git+https://github.com/Propulsive-Landers-GT/monoprop-flight-software.git?rev=7a956b612d71d02ea7ea9811ab0a9aafbddfb239#7a956b612d71d02ea7ea9811ab0a9aafbddfb239"
+source = "git+https://github.com/GTPL-Testing/monoprop-flight-software.git?tag=estimation-7a956b6#7a956b612d71d02ea7ea9811ab0a9aafbddfb239"
 dependencies = [
  "nalgebra",
 ]
@@ -305,7 +305,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "monoprop-common"
 version = "0.1.0"
 dependencies = [
+ "cobs",
  "monoprop-flight-core",
+ "postcard",
  "serde",
 ]
 

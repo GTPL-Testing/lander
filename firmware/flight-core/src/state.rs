@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 pub const MPC_HORIZON_STEPS: usize = 10;
-pub const DEFAULT_MPC_STEP_DT_S: f32 = 0.1;
+pub const DEFAULT_MPC_STEP_DT_US: u64 = 100_000;
+/// Maximum polar radius in the two gimbal-angle command coordinates.
 pub const MAX_TVC_GIMBAL_DEG: f32 = 15.0;
 pub const MAX_TVC_GIMBAL_RAD: f32 = MAX_TVC_GIMBAL_DEG * core::f32::consts::PI / 180.0;
-pub const JOG_TIMEOUT_S: f32 = 0.5;
+pub const JOG_TIMEOUT_US: u64 = 500_000;
 /// Five nominal 100 Hz periods without a fresh IMU sample terminates active flight.
 pub const IMU_TIMEOUT_US: u64 = crate::config::CONFIG.imu_stale_timeout_us;
 
@@ -38,9 +39,6 @@ pub struct SensorData {
 }
 
 impl SensorData {
-    pub fn timestamp_s(&self) -> f32 {
-        (self.timestamp_us as f64 * 1.0e-6) as f32
-    }
     pub fn has_position_measurement(&self) -> bool {
         self.gps_data.is_some() || self.lidar_range_m.is_some()
     }
@@ -93,7 +91,10 @@ pub enum TerminationReason {
     MissingImu,
     PositionTimeout,
     ExcessiveTilt,
+    /// Ground commands stopped in flight and the onboard fallback ran out of time.
     LinkTimeout,
+    /// Operator `kill`. Like every termination it latches until an explicit reset.
+    OperatorKill,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +105,15 @@ pub enum FlightError {
     NonFiniteInput,
     InvalidLimits,
     NavigationNotReady,
+    /// The mission needs an altitude source accurate enough for automatic
+    /// hover/landing transitions, and none is enabled (see `FlightCore::height_source_ok`).
+    NoHeightSource,
+    /// A command value is finite but outside its documented unit range.
+    InputOutOfRange,
+    /// The link-loss fallback owns the vehicle until it lands or terminates.
+    LinkLossActive,
+    /// `reset_termination` was requested but nothing is latched.
+    NotTerminated,
 }
 
 /// Operator-tunable flight safety and mission parameters for the Monoprop vehicle.
@@ -115,6 +125,12 @@ pub struct FlightLimits {
     pub max_tilt_deg: f32,
     pub position_denial_descent_s: f32,
     pub position_denial_terminate_s: f32,
+    /// Link-loss fallback: throttle held, as a fraction of the throttle at loss.
+    pub link_loss_descent_throttle_fraction: f32,
+    /// Link-loss fallback: seconds to ramp from the loss throttle to the held fraction.
+    pub link_loss_ramp_s: f32,
+    /// Link-loss fallback: seconds after loss when the motors are cut (`LinkTimeout`).
+    pub link_loss_terminate_s: f32,
 }
 
 impl Default for FlightLimits {
@@ -126,6 +142,11 @@ impl Default for FlightLimits {
             max_tilt_deg: 30.0,
             position_denial_descent_s: 5.0,
             position_denial_terminate_s: 15.0,
+            link_loss_descent_throttle_fraction: crate::config::CONFIG
+                .link_loss_descent_throttle_fraction
+                as f32,
+            link_loss_ramp_s: crate::config::CONFIG.link_loss_ramp_s as f32,
+            link_loss_terminate_s: crate::config::CONFIG.link_loss_terminate_s as f32,
         }
     }
 }
@@ -143,6 +164,9 @@ impl FlightLimits {
                 self.position_denial_descent_s,
                 120.0,
             )
+            || !in_range(self.link_loss_descent_throttle_fraction, 0.0, 1.0)
+            || !in_range(self.link_loss_ramp_s, 0.0, 30.0)
+            || !in_range(self.link_loss_terminate_s, self.link_loss_ramp_s, 60.0)
         {
             return Err(FlightError::InvalidLimits);
         }
@@ -151,13 +175,13 @@ impl FlightLimits {
 }
 
 /// Ground jog setpoint for Ready/Armed checkout, clamped to physical limits.
-/// Ignored once older than `JOG_TIMEOUT_S` (deadman timer).
+/// Ignored once older than `JOG_TIMEOUT_US` (deadman timer).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct JogSetpoint {
     pub gimbal_rad: [f32; 2],
     pub thrust_norm: f32,
     pub differential_norm: f32,
-    pub timestamp_s: f32,
+    pub timestamp_us: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -202,13 +226,13 @@ impl VehicleState {
 
     /// True 3D tilt angle between body +Z and world +Z in radians.
     pub fn tilt_from_vertical_rad(&self) -> f32 {
-        acos_f32(self.cos_tilt_from_vertical())
+        libm::acosf(self.cos_tilt_from_vertical())
     }
 
     /// Euclidean speed in m/s.
     pub fn speed_mps(&self) -> f32 {
         let [vx, vy, vz] = self.velocity_mps;
-        sqrt_f32(vx * vx + vy * vy + vz * vz)
+        libm::sqrtf(vx * vx + vy * vy + vz * vz)
     }
 }
 
@@ -216,7 +240,7 @@ impl VehicleState {
 pub struct ActuatorCommand {
     /// Collective normalized throttle in `[0.0, 1.0]`.
     pub thrust_norm: f32,
-    /// TVC gimbal angles `[theta_x_rad, phi_y_rad]` in radians (nominal range `+/- 15 deg`).
+    /// TVC angles `[theta_x_rad, phi_y_rad]`; their vector magnitude is limited to 15 deg.
     pub gimbal_rad: [f32; 2],
     /// Optional body-rate command or differential yaw/roll mixing input `[wx, wy, wz]` in rad/s.
     pub body_rate_cmd_rps: [f32; 3],
@@ -233,6 +257,12 @@ impl Default for ActuatorCommand {
 }
 
 impl ActuatorCommand {
+    /// The single wire unit for throttle: normalized collective in `[0.0, 1.0]`.
+    /// Commands outside this range are rejected, never rescaled.
+    pub fn thrust_in_range(&self) -> bool {
+        (0.0..=1.0).contains(&self.thrust_norm)
+    }
+
     pub fn is_finite(&self) -> bool {
         self.thrust_norm.is_finite()
             && self.gimbal_rad[0].is_finite()
@@ -248,46 +278,88 @@ impl ActuatorCommand {
         };
         Self {
             thrust_norm: self.thrust_norm.clamp(0.0, 1.0),
-            gimbal_rad: [
-                self.gimbal_rad[0].clamp(-limit, limit),
-                self.gimbal_rad[1].clamp(-limit, limit),
-            ],
+            gimbal_rad: crate::gimbal::limit_radius(self.gimbal_rad, limit),
             body_rate_cmd_rps: self.body_rate_cmd_rps,
         }
     }
 }
 
-/// Buffered 10-step control sequence generated by the ground MPC solver.
-/// Allows the Teensy to step through subsequent horizon setpoints if wireless
-/// packets experience jitter before the link timeout expires.
+/// Buffered control sequence from the ground: either a 10-step MPC horizon or
+/// a single command held for the link timeout. The vehicle steps through the
+/// horizon to ride out packet jitter, and drops the sequence at
+/// `expires_at_us`: an old command is never stretched past its horizon.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MpcCommandSequence {
     pub seq_id: u32,
-    pub received_at_s: f32,
-    pub step_dt_s: f32,
+    pub received_at_us: u64,
+    pub step_dt_us: u64,
+    /// First instant at which the sequence is no longer valid.
+    pub expires_at_us: u64,
     pub thrust_seq: [f32; MPC_HORIZON_STEPS],
     pub gimbal_theta_seq: [f32; MPC_HORIZON_STEPS],
     pub gimbal_phi_seq: [f32; MPC_HORIZON_STEPS],
+    pub body_rate_cmd_rps: [f32; 3],
 }
 
 impl Default for MpcCommandSequence {
     fn default() -> Self {
-        Self {
-            seq_id: 0,
-            received_at_s: 0.0,
-            step_dt_s: DEFAULT_MPC_STEP_DT_S,
-            thrust_seq: [0.0; MPC_HORIZON_STEPS],
-            gimbal_theta_seq: [0.0; MPC_HORIZON_STEPS],
-            gimbal_phi_seq: [0.0; MPC_HORIZON_STEPS],
-        }
+        Self::horizon(
+            0,
+            0,
+            DEFAULT_MPC_STEP_DT_US,
+            [0.0; MPC_HORIZON_STEPS],
+            [0.0; MPC_HORIZON_STEPS],
+            [0.0; MPC_HORIZON_STEPS],
+        )
     }
 }
 
 impl MpcCommandSequence {
+    /// A full horizon: valid for `MPC_HORIZON_STEPS * step_dt_us` after receipt.
+    pub fn horizon(
+        seq_id: u32,
+        received_at_us: u64,
+        step_dt_us: u64,
+        thrust_seq: [f32; MPC_HORIZON_STEPS],
+        gimbal_theta_seq: [f32; MPC_HORIZON_STEPS],
+        gimbal_phi_seq: [f32; MPC_HORIZON_STEPS],
+    ) -> Self {
+        Self {
+            seq_id,
+            received_at_us,
+            step_dt_us,
+            expires_at_us: received_at_us
+                .saturating_add(step_dt_us.saturating_mul(MPC_HORIZON_STEPS as u64)),
+            thrust_seq,
+            gimbal_theta_seq,
+            gimbal_phi_seq,
+            body_rate_cmd_rps: [0.0; 3],
+        }
+    }
+
+    /// One command held constant for `hold_us` after receipt.
+    pub fn hold(seq_id: u32, command: ActuatorCommand, received_at_us: u64, hold_us: u64) -> Self {
+        Self {
+            seq_id,
+            received_at_us,
+            step_dt_us: hold_us.max(1),
+            expires_at_us: received_at_us.saturating_add(hold_us),
+            thrust_seq: [command.thrust_norm; MPC_HORIZON_STEPS],
+            gimbal_theta_seq: [command.gimbal_rad[0]; MPC_HORIZON_STEPS],
+            gimbal_phi_seq: [command.gimbal_rad[1]; MPC_HORIZON_STEPS],
+            body_rate_cmd_rps: command.body_rate_cmd_rps,
+        }
+    }
+
+    /// True from receipt until (not including) `expires_at_us`.
+    pub fn is_live(&self, now_us: u64) -> bool {
+        now_us >= self.received_at_us && now_us < self.expires_at_us
+    }
+
     pub fn is_finite(&self) -> bool {
-        self.received_at_s.is_finite()
-            && self.step_dt_s.is_finite()
-            && self.step_dt_s > 0.0
+        self.step_dt_us > 0
+            && self.expires_at_us > self.received_at_us
+            && self.body_rate_cmd_rps.iter().all(|v| v.is_finite())
             && self.thrust_seq.iter().all(|v| v.is_finite())
             && self.gimbal_theta_seq.iter().all(|v| v.is_finite())
             && self.gimbal_phi_seq.iter().all(|v| v.is_finite())
@@ -298,36 +370,40 @@ impl MpcCommandSequence {
         ActuatorCommand {
             thrust_norm: self.thrust_seq[idx],
             gimbal_rad: [self.gimbal_theta_seq[idx], self.gimbal_phi_seq[idx]],
-            body_rate_cmd_rps: [0.0; 3],
+            body_rate_cmd_rps: self.body_rate_cmd_rps,
         }
     }
 
-    /// Selects the horizon step corresponding to `now_s - self.received_at_s`.
-    pub fn command_at(&self, now_s: f32) -> (usize, ActuatorCommand) {
-        let elapsed_s = (now_s - self.received_at_s).max(0.0);
-        let idx = if self.step_dt_s > 1.0e-6 {
-            ((elapsed_s / self.step_dt_s) as usize).min(MPC_HORIZON_STEPS - 1)
+    /// Selects the horizon step corresponding to `now_us - self.received_at_us`.
+    /// Callers must check `is_live` first; this clamps to the last step.
+    pub fn command_at(&self, now_us: u64) -> (usize, ActuatorCommand) {
+        let elapsed_us = now_us.saturating_sub(self.received_at_us);
+        let idx = if self.step_dt_us > 0 {
+            ((elapsed_us / self.step_dt_us) as usize).min(MPC_HORIZON_STEPS - 1)
         } else {
             0
         };
         (idx, self.command_at_index(idx))
     }
 
-    pub fn horizon_duration_s(&self) -> f32 {
-        self.step_dt_s * (MPC_HORIZON_STEPS as f32)
+    pub fn horizon_duration_us(&self) -> u64 {
+        self.step_dt_us.saturating_mul(MPC_HORIZON_STEPS as u64)
     }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ControlLoopState {
     pub sensor_fusion_state: Option<[f32; 16]>,
-    pub last_sensor_update_s: f32,
-    pub last_navigation_update_s: f32,
-    pub last_guidance_update_s: f32,
-    pub last_control_update_s: f32,
-    pub last_position_update_s: f32,
-    pub last_state_time_s: f32,
-    pub start_time_s: f32,
+    /// Mission time is monotonic microseconds from the hardware clock. Seconds
+    /// only appear at the edges (configuration durations and logging).
+    pub last_sensor_update_us: Option<u64>,
+    pub last_navigation_update_us: Option<u64>,
+    pub last_guidance_update_us: Option<u64>,
+    pub last_control_update_us: Option<u64>,
+    pub last_position_update_us: Option<u64>,
+    /// Time of the most recent phase transition.
+    pub last_state_time_us: u64,
+    pub start_time_us: Option<u64>,
     pub vehicle_state: VehicleState,
     pub flight_terminated: bool,
     pub termination_reason: Option<TerminationReason>,
@@ -337,7 +413,7 @@ pub struct ControlLoopState {
     pub jog_setpoint: Option<JogSetpoint>,
     pub link_ok: bool,
     pub last_command: ActuatorCommand,
-    pub last_command_update_s: f32,
+    pub last_command_update_us: u64,
     pub active_mpc_horizon_index: usize,
 }
 
@@ -345,13 +421,13 @@ impl Default for ControlLoopState {
     fn default() -> Self {
         Self {
             sensor_fusion_state: None,
-            last_sensor_update_s: 0.0,
-            last_navigation_update_s: 0.0,
-            last_guidance_update_s: 0.0,
-            last_control_update_s: 0.0,
-            last_position_update_s: 0.0,
-            last_state_time_s: 0.0,
-            start_time_s: 0.0,
+            last_sensor_update_us: None,
+            last_navigation_update_us: None,
+            last_guidance_update_us: None,
+            last_control_update_us: None,
+            last_position_update_us: None,
+            last_state_time_us: 0,
+            start_time_us: None,
             vehicle_state: VehicleState::default(),
             flight_terminated: false,
             termination_reason: None,
@@ -361,43 +437,38 @@ impl Default for ControlLoopState {
             jog_setpoint: None,
             link_ok: false,
             last_command: ActuatorCommand::default(),
-            last_command_update_s: 0.0,
+            last_command_update_us: 0,
             active_mpc_horizon_index: 0,
         }
     }
 }
 
+/// Elapsed seconds from `earlier_us` to `later_us` (zero if out of order).
+/// For comparing against configured durations; never accumulate it.
 #[inline]
-pub fn sqrt_f32(x: f32) -> f32 {
-    if !(x > 0.0) || !x.is_finite() {
-        return 0.0;
-    }
-    // Initial IEEE-754 bit-level estimate followed by 4 Newton-Raphson iterations
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
-    for _ in 0..4 {
-        y = 0.5 * (y + x / y);
-    }
-    y
+pub fn elapsed_s(earlier_us: u64, later_us: u64) -> f32 {
+    (later_us.saturating_sub(earlier_us) as f64 * 1.0e-6) as f32
 }
 
+/// Configured seconds to microseconds, saturating; negative or NaN gives zero.
 #[inline]
-pub fn acos_f32(x: f32) -> f32 {
-    let clamped = x.clamp(-1.0, 1.0);
-    let abs_x = if clamped < 0.0 { -clamped } else { clamped };
-    // Abramowitz & Stegun 4.4.45 polynomial approximation
-    let poly = ((-0.018_729_3 * abs_x + 0.074_261_0) * abs_x - 0.212_114_4) * abs_x + 1.570_728_8;
-    let angle = sqrt_f32(1.0 - abs_x) * poly;
-    if clamped < 0.0 {
-        core::f32::consts::PI - angle
+pub fn seconds_to_us(seconds: f32) -> u64 {
+    if seconds.is_finite() && seconds > 0.0 {
+        (seconds as f64 * 1.0e6) as u64
+    } else if seconds == f32::INFINITY {
+        u64::MAX
     } else {
-        angle
+        0
     }
 }
 
 #[inline]
 pub fn normalize_quat(q: [f32; 4]) -> [f32; 4] {
     let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    let norm = sqrt_f32(norm_sq);
+    let norm = libm::sqrtf(norm_sq);
+    if !norm.is_finite() {
+        return [1.0, 0.0, 0.0, 0.0];
+    }
     if norm <= 1.0e-6 {
         [1.0, 0.0, 0.0, 0.0]
     } else {

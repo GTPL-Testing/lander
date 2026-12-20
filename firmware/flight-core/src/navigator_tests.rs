@@ -9,6 +9,8 @@ fn config() -> Config {
         pad_zupt_enabled: false,
         imu_learn_noise: false,
         gps_enabled: false,
+        // Filter tests; the GPS launch gate has its own tests below.
+        launch_allow_imu_only: true,
         ..CONFIG
     }
 }
@@ -200,7 +202,7 @@ fn align_on_pad(nav: &mut MonopropNavigator) {
         assert_eq!(state.is_some(), tick == 5);
     }
     assert!(nav.is_aligned());
-    assert_eq!(nav.is_ready(), !nav.config().gps_enabled);
+    assert!(nav.is_ready());
     assert!(nav.status().ground_measured);
 }
 
@@ -280,6 +282,8 @@ fn explicitly_enabled_gps_can_still_fuse_valid_fixes() {
         ..config()
     });
     align_on_pad(&mut nav);
+    nav.cfg.launch_allow_imu_only = false;
+    assert!(!nav.is_ready(), "no GPS fused yet");
     let variance = nav.esekf().unwrap().p[(0, 0)];
     nav.update_inputs(
         &nav_inputs::SensorData {
@@ -302,6 +306,7 @@ fn explicitly_enabled_gps_can_still_fuse_valid_fixes() {
         60_001 + nav.config().gps_max_age_us,
         true,
     );
+    // A stale fix no longer satisfies the launch gate.
     assert!(!nav.is_ready());
 }
 
@@ -505,7 +510,7 @@ fn missing_lidar_or_required_magnetic_field_blocks_alignment() {
 }
 
 #[test]
-fn disabled_lidar_allows_alignment_ignores_ranges_and_still_requires_gps() {
+fn disabled_lidar_allows_alignment_without_gps_and_ignores_ranges() {
     let mut nav = MonopropNavigator::new(Config {
         lidar_enabled: false,
         gps_enabled: true,
@@ -519,7 +524,8 @@ fn disabled_lidar_allows_alignment_ignores_ranges_and_still_requires_gps() {
     }
     assert!(nav.is_aligned());
     assert!(!nav.status().ground_measured);
-    assert!(!nav.is_ready());
+    nav.cfg.launch_allow_imu_only = false;
+    assert!(!nav.is_ready(), "aligned but never had a GPS fix");
 
     // Even an accidentally supplied range must not change the estimate/covariance.
     let before = nav.esekf().unwrap().x;
@@ -552,6 +558,78 @@ fn disabled_lidar_allows_alignment_ignores_ranges_and_still_requires_gps() {
         true,
     );
     assert!(!nav.is_ready());
+    nav.cfg.launch_allow_imu_only = true;
+    assert!(nav.is_ready(), "explicit IMU-only option");
+}
+
+#[test]
+fn imu_gap_is_bridged_with_inflated_covariance_and_flags_degraded() {
+    let mut nav = MonopropNavigator::new(config());
+    align_on_pad(&mut nav);
+    // Constant upward specific force above gravity: the vehicle accelerates.
+    let push = |t_us: u64| SensorData {
+        timestamp_us: t_us,
+        imu_data: Some(ImuData {
+            accel_mps2: [0.0, 0.0, GRAVITY as f32 + 1.0],
+            gyro_rps: [0.002, -0.003, 0.004],
+            mag_ut: [0.0; 3],
+        }),
+        ..SensorData::default()
+    };
+    nav.update(&push(60_000), 0.01, false);
+    let v_before = nav.esekf().unwrap().x.v.z;
+    let p_before = nav.esekf().unwrap().p;
+    // 200 ms with no samples (max_gap_us is 50 ms).
+    nav.update(&push(260_000), 0.01, false);
+    let f = nav.esekf().unwrap();
+    assert_eq!(nav.status().imu_gaps, 1);
+    // The state moved across the gap instead of freezing.
+    assert!(f.x.v.z - v_before > 0.15, "dv = {}", f.x.v.z - v_before);
+    for k in 0..9 {
+        assert!(f.p[(k, k)] > p_before[(k, k)], "P[{k}] did not grow");
+    }
+    assert!(nav.status().degraded);
+    assert!(!nav.is_ready(), "degraded estimate blocks launch");
+    for tick in 1..=110 {
+        nav.update(&push(260_000 + tick * 10_000), 0.01, false);
+    }
+    assert!(!nav.status().degraded);
+    assert!(nav.is_ready());
+}
+
+#[test]
+fn persistent_gps_rejection_reinflates_position_covariance() {
+    let mut nav = MonopropNavigator::new(Config {
+        gps_enabled: true,
+        ..config()
+    });
+    align_on_pad(&mut nav);
+    let fix = |t_us: u64, x: f64| nav_inputs::SensorData {
+        gps: Some(nav_inputs::GpsSample {
+            t_us,
+            position: [x, 0.0, 0.0],
+            sigma: [0.05; 3],
+        }),
+        ..nav_inputs::SensorData::default()
+    };
+    // A real 5 m offset (for example after an unmodelled excursion) is far
+    // outside the gate of a tight pad covariance.
+    let mut t = 60_000;
+    for _ in 0..GPS_REJECTIONS_BEFORE_INFLATE - 1 {
+        t += 200_000;
+        nav.update_inputs(&fix(t, 5.0), t, false);
+    }
+    assert_eq!(nav.status().gps_position_updates, 0);
+    assert_eq!(nav.status().gps_covariance_resets, 0);
+    t += 200_000;
+    nav.update_inputs(&fix(t, 5.0), t, false);
+    assert_eq!(nav.status().gps_covariance_resets, 1);
+    assert!(nav.esekf().unwrap().p[(0, 0)] > 25.0);
+    // The next fix is accepted and pulls the estimate to GPS.
+    t += 200_000;
+    nav.update_inputs(&fix(t, 5.0), t, false);
+    assert_eq!(nav.status().gps_position_updates, 1);
+    assert!(nav.esekf().unwrap().x.p.x > 4.0);
 }
 
 #[test]
