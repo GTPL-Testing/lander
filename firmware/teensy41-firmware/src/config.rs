@@ -7,7 +7,7 @@ pub const TELEMETRY_DECIMATION: u32 = (monoprop_flight_core::config::CONFIG.tele
     / (MAIN_LOOP_PERIOD_MS as u64 * 1000)) as u32;
 pub const UART_BAUD: u32 = 115_200;
 pub const COMMAND_BUFFER_BYTES: usize = 256;
-pub const TELEMETRY_BUFFER_BYTES: usize = 192;
+pub const TELEMETRY_BUFFER_BYTES: usize = 256;
 pub const ESC_LEFT_PWM_PIN: u8 = 2;
 pub const ESC_RIGHT_PWM_PIN: u8 = 3;
 pub const TVC_X_PWM_PIN: u8 = 8;

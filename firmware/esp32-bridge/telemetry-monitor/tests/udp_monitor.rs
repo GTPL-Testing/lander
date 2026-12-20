@@ -55,7 +55,7 @@ fn sender_transmits_only_explicit_send_and_uses_shared_postcard_command() {
             let (len, _) = receiver.recv_from(&mut bytes).unwrap();
             assert_eq!(bytes[len - 1], 0);
             let command: monoprop_common::TextCommand =
-                postcard::from_bytes_cobs(&mut bytes[..len]).unwrap();
+                monoprop_common::wire::decode_frame(&mut bytes[..len]).unwrap();
             assert_eq!(command, monoprop_common::TextCommand::Disarm);
         } else {
             let error = receiver.recv_from(&mut bytes).unwrap_err();
@@ -97,7 +97,7 @@ fn executable_rejects_bad_packet_then_prints_shared_schema_as_json() {
         ..Default::default()
     };
     sender
-        .send_to(&postcard::to_stdvec_cobs(&frame).unwrap(), destination)
+        .send_to(&monoprop_telemetry_monitor::encode(&frame).unwrap(), destination)
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

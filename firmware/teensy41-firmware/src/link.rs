@@ -1,10 +1,22 @@
 pub use monoprop_common::TextCommand;
+use monoprop_common::wire::{self, FrameError};
 use monoprop_common::{ControlCommand, LegacyGroundCommand, TelemetryFrame};
 
 /// COBS frame delimiter sentinel byte (`0x00`).
 /// Both uplink (`Ground -> ESP32 -> Teensy`) and downlink (`Teensy -> ESP32 -> Ground`)
-/// frames are COBS-encoded with `postcard` and terminated by `0x00`.
+/// frames are `monoprop_common::wire` frames: postcard bytes plus a CRC-16,
+/// COBS-encoded and terminated by `0x00`.
 pub const COBS_SENTINEL_BYTE: u8 = 0x00;
+
+/// Counters for frames the parser dropped, for link diagnostics.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParserStats {
+    pub frames_accepted: u32,
+    pub crc_errors: u32,
+    pub cobs_errors: u32,
+    pub unknown_payloads: u32,
+    pub oversized_frames: u32,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum LinkCommand {
@@ -24,6 +36,7 @@ pub struct CommandParser<const N: usize> {
     len: usize,
     last_was_text_cr: bool,
     discard_until_sentinel: bool,
+    stats: ParserStats,
 }
 
 impl<const N: usize> Default for CommandParser<N> {
@@ -39,7 +52,18 @@ impl<const N: usize> CommandParser<N> {
             len: 0,
             last_was_text_cr: false,
             discard_until_sentinel: false,
+            stats: ParserStats {
+                frames_accepted: 0,
+                crc_errors: 0,
+                cobs_errors: 0,
+                unknown_payloads: 0,
+                oversized_frames: 0,
+            },
         }
+    }
+
+    pub fn stats(&self) -> ParserStats {
+        self.stats
     }
 
     pub fn len(&self) -> usize {
@@ -83,7 +107,11 @@ impl<const N: usize> CommandParser<N> {
             }
             let frame_len = self.len;
             self.len = 0;
-            return self.decode_cobs_frame(frame_len);
+            let command = self.decode_cobs_frame(frame_len);
+            if command.is_some() {
+                self.stats.frames_accepted = self.stats.frames_accepted.wrapping_add(1);
+            }
+            return command;
         }
 
         if matches!(byte, b'\n' | b'\r') && self.len > 0 {
@@ -103,6 +131,7 @@ impl<const N: usize> CommandParser<N> {
             self.len = 0;
             self.last_was_text_cr = false;
             self.discard_until_sentinel = true;
+            self.stats.oversized_frames = self.stats.oversized_frames.wrapping_add(1);
         }
 
         None
@@ -124,67 +153,67 @@ impl<const N: usize> CommandParser<N> {
             return Some(LinkCommand::Text(cmd));
         }
 
-        // `take_from_bytes_cobs` decodes in-place and mutates the buffer, so keep a
-        // copy in `scratch` in case we need to try multiple packet types.
+        // Decode a copy so the raw bytes survive for the text check above.
         let mut scratch = [0u8; N];
         scratch[..frame_len].copy_from_slice(&self.buffer[..frame_len]);
+        let payload = match wire::verify_frame(&mut scratch[..frame_len]) {
+            Ok(payload) => payload,
+            Err(FrameError::Crc) => {
+                self.stats.crc_errors = self.stats.crc_errors.wrapping_add(1);
+                return None;
+            }
+            Err(_) => {
+                self.stats.cobs_errors = self.stats.cobs_errors.wrapping_add(1);
+                return None;
+            }
+        };
 
-        // 1. Try 10-step MPC `LegacyGroundCommand` (`GroundCommand`)
-        if let Ok((command, rest)) =
-            postcard::take_from_bytes_cobs::<LegacyGroundCommand>(&mut scratch[..frame_len])
-        {
-            if rest.is_empty() && command.is_valid() {
+        // The CRC is verified; now identify the message. `decode_payload`
+        // rejects trailing bytes, and the candidate types differ in length.
+        if let Ok(command) = wire::decode_payload::<LegacyGroundCommand>(payload) {
+            if command.is_valid() {
                 return Some(LinkCommand::LegacyControl(command));
             }
         }
-
-        // 2. Try single-step `ControlCommand`
-        scratch[..frame_len].copy_from_slice(&self.buffer[..frame_len]);
-        if let Ok((command, rest)) =
-            postcard::take_from_bytes_cobs::<ControlCommand>(&mut scratch[..frame_len])
-        {
-            if rest.is_empty() && command.is_valid() {
+        if let Ok(command) = wire::decode_payload::<ControlCommand>(payload) {
+            if command.is_valid() {
                 return Some(LinkCommand::Control(command));
             }
         }
-
-        // 3. Try COBS + postcard encoded string command (e.g. `postcard::to_slice_cobs("ready", ...)`)
-        scratch[..frame_len].copy_from_slice(&self.buffer[..frame_len]);
-        if let Ok((text, rest)) = postcard::take_from_bytes_cobs::<&str>(&mut scratch[..frame_len])
-        {
-            if rest.is_empty() {
-                if let Some(cmd) = recognize_text_command(text.as_bytes()) {
-                    return Some(LinkCommand::Text(cmd));
-                }
-            }
-        }
-
-        // 4. Try COBS + postcard encoded `TextCommand` enum variant
-        scratch[..frame_len].copy_from_slice(&self.buffer[..frame_len]);
-        if let Ok((cmd, rest)) =
-            postcard::take_from_bytes_cobs::<TextCommand>(&mut scratch[..frame_len])
-        {
-            if rest.is_empty() {
+        if let Ok(text) = wire::decode_payload::<&str>(payload) {
+            if let Some(cmd) = recognize_text_command(text.as_bytes()) {
                 return Some(LinkCommand::Text(cmd));
             }
         }
+        if let Ok(cmd) = wire::decode_payload::<TextCommand>(payload) {
+            return Some(LinkCommand::Text(cmd));
+        }
 
+        self.stats.unknown_payloads = self.stats.unknown_payloads.wrapping_add(1);
         None
     }
 }
 
-/// Serializes and COBS-encodes a telemetry frame into `buffer` using `postcard::to_slice_cobs`.
+/// Serializes a telemetry frame into `buffer` as a CRC-checked wire frame.
 /// The returned byte count includes the trailing `0x00` COBS sentinel delimiter byte.
 pub fn encode_telemetry(
     frame: &TelemetryFrame,
     format: TelemetryFormat,
     buffer: &mut [u8],
-) -> Result<usize, postcard::Error> {
-    let used = match format {
-        TelemetryFormat::Modern => postcard::to_slice_cobs(frame, buffer)?,
-        TelemetryFormat::Legacy => postcard::to_slice_cobs(&frame.as_legacy(), buffer)?,
-    };
-    Ok(used.len())
+) -> Result<usize, FrameError> {
+    match format {
+        TelemetryFormat::Modern => wire::encode_frame(frame, buffer),
+        TelemetryFormat::Legacy => wire::encode_frame(&frame.as_legacy(), buffer),
+    }
+}
+
+/// Encodes any uplink message the way ground software must: postcard, CRC-16,
+/// COBS, `0x00`. Used by tests and host tools.
+pub fn encode_uplink<T: serde::Serialize + ?Sized>(
+    message: &T,
+    buffer: &mut [u8],
+) -> Result<usize, FrameError> {
+    wire::encode_frame(message, buffer)
 }
 
 fn recognize_text_command(data: &[u8]) -> Option<TextCommand> {
@@ -232,4 +261,62 @@ fn trim_ascii_whitespace(mut data: &[u8]) -> &[u8] {
         }
     }
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monoprop_common::ActuatorCommand;
+
+    fn feed<const N: usize>(parser: &mut CommandParser<N>, bytes: &[u8]) -> Option<LinkCommand> {
+        let mut out = None;
+        for &byte in bytes {
+            if let Some(command) = parser.ingest(byte) {
+                assert!(out.is_none(), "one frame decoded twice");
+                out = Some(command);
+            }
+        }
+        out
+    }
+
+    fn control_frame(sequence: u32) -> ([u8; 128], usize) {
+        let mut buffer = [0u8; 128];
+        let len = encode_uplink(
+            &ControlCommand {
+                sequence,
+                target_phase: monoprop_common::FlightPhase::Hover,
+                actuator_command: ActuatorCommand {
+                    thrust_norm: 0.5,
+                    ..ActuatorCommand::default()
+                },
+            },
+            &mut buffer,
+        )
+        .unwrap();
+        (buffer, len)
+    }
+
+    #[test]
+    fn corrupted_uplink_frame_is_dropped_and_counted() {
+        let mut parser = CommandParser::<256>::new();
+        let (mut frame, len) = control_frame(3);
+        frame[5] ^= 0x01;
+        assert!(feed(&mut parser, &frame[..len]).is_none());
+        assert_eq!(parser.stats().crc_errors, 1);
+        // The next clean frame still decodes: framing resynchronizes on 0x00.
+        let (frame, len) = control_frame(4);
+        match feed(&mut parser, &frame[..len]) {
+            Some(LinkCommand::Control(command)) => assert_eq!(command.sequence, 4),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(parser.stats().frames_accepted, 1);
+    }
+
+    #[test]
+    fn frames_without_crc_are_not_commands() {
+        let mut parser = CommandParser::<256>::new();
+        let mut buffer = [0u8; 64];
+        let unchecked = postcard::to_slice_cobs(&TextCommand::Arm, &mut buffer).unwrap();
+        assert!(feed(&mut parser, unchecked).is_none());
+    }
 }

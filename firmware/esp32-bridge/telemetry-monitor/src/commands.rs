@@ -16,8 +16,8 @@ enum ConsoleCommand {
 
 pub fn encode_command(json: &str) -> Result<Vec<u8>, String> {
     let command: ConsoleCommand = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let bytes = match command {
-        ConsoleCommand::Text(command) => postcard::to_stdvec_cobs(&command),
+    match command {
+        ConsoleCommand::Text(command) => crate::encode(&command),
         ConsoleCommand::Control(command) => {
             if !command.is_valid()
                 || !(0.0..=1.0).contains(&command.actuator_command.thrust_norm)
@@ -25,13 +25,9 @@ pub fn encode_command(json: &str) -> Result<Vec<u8>, String> {
             {
                 return Err("invalid control: require finite values, throttle 0..1 and gimbals within the shared TVC limits".into());
             }
-            postcard::to_stdvec_cobs(&command)
+            crate::encode(&command)
         }
-    }.map_err(|e| e.to_string())?;
-    if bytes.len() > crate::MAX_FRAME_BYTES {
-        return Err("command exceeds the ESP32's 1024-byte limit".into());
     }
-    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -43,7 +39,7 @@ mod tests {
         let mut bytes = encode_command(r#"{"kind":"text","command":"Disarm"}"#).unwrap();
         assert_eq!(bytes.last(), Some(&0));
         assert_eq!(
-            postcard::from_bytes_cobs::<TextCommand>(&mut bytes).unwrap(),
+            monoprop_common::wire::decode_frame::<TextCommand>(&mut bytes).unwrap(),
             TextCommand::Disarm
         );
     }
@@ -56,7 +52,7 @@ mod tests {
         };
         let mut input = serde_json::json!({"kind": "control", "command": command});
         let mut bytes = encode_command(&input.to_string()).unwrap();
-        let actual: ControlCommand = postcard::from_bytes_cobs(&mut bytes).unwrap();
+        let actual: ControlCommand = monoprop_common::wire::decode_frame(&mut bytes).unwrap();
         assert_eq!(actual.sequence, 5);
         assert_eq!(actual.actuator_command.thrust_norm, 0.0);
         input["command"]["actuator_command"]["thrust_norm"] = serde_json::json!(1.1);

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 mod esc_test;
+pub mod wire;
 pub use esc_test::{EscTestPhase, EscTestTelemetry};
 
 pub use monoprop_flight_core::state::{

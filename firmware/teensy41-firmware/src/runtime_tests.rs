@@ -1,5 +1,5 @@
 use super::*;
-use crate::link::{CommandParser, TelemetryFormat, encode_telemetry};
+use crate::link::{CommandParser, TelemetryFormat, encode_telemetry, encode_uplink};
 use monoprop_common::{FlightError, ImuData, LegacyDroneTelemetry, TerminationReason};
 
 fn us(seconds: f32) -> u64 {
@@ -83,7 +83,7 @@ fn geodetic_gps_origin_velocity_and_telemetry_work_together() {
     let mut bytes = [0; crate::config::TELEMETRY_BUFFER_BYTES];
     let len = encode_telemetry(&frame, TelemetryFormat::Modern, &mut bytes).unwrap();
     let decoded: monoprop_common::TelemetryFrame =
-        postcard::from_bytes_cobs(&mut bytes[..len]).unwrap();
+        monoprop_common::wire::decode_frame(&mut bytes[..len]).unwrap();
     assert_eq!(decoded.sensor_data.gps_data, data.gps_data);
     assert!(
         runtime
@@ -109,7 +109,7 @@ fn geodetic_gps_origin_velocity_and_telemetry_work_together() {
 
 fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_us: u64) {
     let mut buffer = [0u8; 256];
-    let encoded = postcard::to_slice_cobs(
+    let len = encode_uplink(
         &ControlCommand {
             sequence: 1,
             target_phase: phase,
@@ -124,7 +124,7 @@ fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_us: u64) {
     .unwrap();
     let mut parser = CommandParser::<256>::new();
     let mut received = false;
-    for &byte in encoded.iter() {
+    for &byte in buffer[..len].iter() {
         if let Some(command) = parser.ingest(byte) {
             runtime.handle_link_command(command, now_us);
             received = true;
@@ -151,7 +151,8 @@ fn ready_checkout_packets_move_only_tvc_and_expire_without_refresh() {
                 ..LegacyGroundCommand::default()
             };
             let mut buffer = [0; 256];
-            let bytes = postcard::to_slice_cobs(&command, &mut buffer).unwrap();
+            let len = encode_uplink(&command, &mut buffer).unwrap();
+            let bytes = &buffer[..len];
             let mut parser = CommandParser::<256>::new();
             let mut received = false;
             for &byte in bytes.iter() {
@@ -244,11 +245,12 @@ fn aligned_navigation_reaches_ground_in_legacy_cobs_format() {
     let frame = runtime
         .telemetry(7, sensor(2_010_000), ActuatorCommand::default())
         .unwrap();
-    let mut packet = [0u8; 192];
+    let mut packet = [0u8; crate::config::TELEMETRY_BUFFER_BYTES];
     let len = encode_telemetry(&frame, TelemetryFormat::Legacy, &mut packet).unwrap();
     assert_eq!(packet[len - 1], 0);
     assert!(packet[..len - 1].iter().all(|b| *b != 0));
-    let ground: LegacyDroneTelemetry = postcard::from_bytes_cobs(&mut packet[..len]).unwrap();
+    let ground: LegacyDroneTelemetry =
+        monoprop_common::wire::decode_frame(&mut packet[..len]).unwrap();
     assert_eq!(ground.timestamp_us, 2_000_000);
     assert_eq!(ground.orientation, [0.0, 0.0, 0.0, 1.0]);
     assert_eq!(ground.position, frame.vehicle_state.position_m);

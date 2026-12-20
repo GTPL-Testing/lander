@@ -505,10 +505,8 @@ mod tests {
                 gimbal_phi_seq: [-0.02; monoprop_common::MPC_HORIZON_STEPS],
             };
             let mut packet = [0; 256];
-            for &byte in postcard::to_slice_cobs(&command, &mut packet)
-                .unwrap()
-                .iter()
-            {
+            let len = crate::link::encode_uplink(&command, &mut packet).unwrap();
+            for &byte in packet[..len].iter() {
                 buffer.push(byte);
             }
             match drain(&mut buffer, &mut parser).unwrap() {

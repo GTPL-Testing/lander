@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 monoprop-common = { path = "../../common" }
 postcard = { version = "1.1", features = ["use-std"] }
-cobs = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+cobs = "0.3"
