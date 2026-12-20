@@ -315,6 +315,16 @@ impl ESEKFModel for RocketState {
 
         injected
     }
+
+    /// Reset Jacobian G (15x15): identity except the attitude block, I - skew(dtheta / 2).
+    /// The injection above is local (q <- q * dq), so after it the attitude error is expressed
+    /// in the corrected frame and P must be rotated with it (Sola eq. 287).
+    fn reset_jacobian(&self, _nominal: &Array1<f64>, error: &Array1<f64>) -> Option<Array2<f64>> {
+        let half_dtheta = Vector3::new(error[6], error[7], error[8]) * 0.5;
+        let mut g = Array2::<f64>::eye(15);
+        Self::set_block(&mut g, 6, 6, &(Array2::<f64>::eye(3) - Self::skew(&half_dtheta)));
+        Some(g)
+    }
 }
 
 #[cfg(test)]
@@ -634,15 +644,12 @@ mod tests {
         let min_eig = eig.eigenvalues.iter().cloned().fold(f64::INFINITY, f64::min);
         assert!(min_eig > -1e-6, "P is not PSD: min eigenvalue = {min_eig}");
 
-        // Documented limitation: the (I-KH)P update is not Joseph-stabilized, so P
-        // is only approximately symmetric. This bounds how bad that is in practice.
-        let mut max_asym = 0.0f64;
+        // Joseph-form update plus explicit symmetrization: P is exactly symmetric.
         for i in 0..15 {
             for j in 0..15 {
-                max_asym = max_asym.max((p[[i, j]] - p[[j, i]]).abs());
+                assert_eq!(p[[i, j]], p[[j, i]], "P[{i},{j}] != P[{j},{i}]");
             }
         }
-        assert!(max_asym < 1e-2, "P asymmetry unexpectedly large: {max_asym}");
     }
 
     #[test]
