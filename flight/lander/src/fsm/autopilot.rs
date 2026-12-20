@@ -232,6 +232,22 @@ impl Autopilot {
         ])
     }
 
+    /// Attitude that points body +z along the guidance thrust vector `u` (navigation frame), with no
+    /// twist about the thrust axis, tilted at most the vehicle's gimbal limit (the guidance pointing
+    /// constraint uses the same limit). Upright for a zero or downward vector.
+    fn thrust_attitude(&self, u: [f64; 3]) -> nalgebra::Quaternion<f64> {
+        let direction = nalgebra::Vector3::new(u[0], u[1], u[2]);
+        if !(direction.norm() > 1e-9) || !direction.iter().all(|v| v.is_finite()) || direction.z <= 0.0 {
+            return nalgebra::Quaternion::identity();
+        }
+        let max_tilt = self.vehicle_parameters.tvc.max_angle_rad;
+        let Some(rotation) = nalgebra::UnitQuaternion::rotation_between(&nalgebra::Vector3::z(), &direction) else {
+            return nalgebra::Quaternion::identity();
+        };
+        let (axis, angle) = rotation.axis_angle().map_or((nalgebra::Vector3::x_axis(), 0.0), |(a, t)| (a, t));
+        nalgebra::UnitQuaternion::from_axis_angle(&axis, angle.min(max_tilt)).into_inner()
+    }
+
     fn generate_mpc_reference(&self, state: &ControlLoopState, trajectory: &rust_lossless::TrajectoryResult, now: f64) -> (Vec<Array1<f64>>, Vec<Array1<f64>>) {
         let mut xref_traj = Vec::new();
         let mut uref_traj = Vec::new();
@@ -246,6 +262,7 @@ impl Autopilot {
             let mut interp_p = [0.0; 3];
             let mut interp_v = [0.0; 3];
             let interp_u;
+            let mut interp_q = nalgebra::Quaternion::identity();
             
             if t_target >= trajectory.time_of_flight_s || trajectory.positions.is_empty() {
                 if let Some(&last_pos) = trajectory.positions.last() {
@@ -288,18 +305,22 @@ impl Autopilot {
                 
                 let thrust_idx = base_idx.min(trajectory.thrusts.len().saturating_sub(1));
                 if thrust_idx < trajectory.thrusts.len() {
+                    // Guidance thrust per unit mass, navigation frame.
                     let u = trajectory.thrusts[thrust_idx];
                     let m = if thrust_idx < trajectory.masses.len() { trajectory.masses[thrust_idx] } else { state.mass };
                     let thrust_n = (u[0].powi(2) + u[1].powi(2) + u[2].powi(2)).sqrt() * m;
                     interp_u = [0.0, 0.0, thrust_n];
+                    interp_q = self.thrust_attitude(u);
                 } else {
                     interp_u = [0.0, 0.0, state.mass * 9.81];
                 }
             }
-            
+
+            // The guidance thrust direction is followed by tilting the vehicle (attitude reference),
+            // with the gimbal at trim; it used to be discarded (attitude reference always upright).
             let xref = Array1::from(vec![
                 interp_p[0], interp_p[1], interp_p[2],
-                0.0, 0.0, 0.0, 1.0,
+                interp_q.i, interp_q.j, interp_q.k, interp_q.w,
                 interp_v[0], interp_v[1], interp_v[2],
                 0.0, 0.0, 0.0
             ]);
@@ -363,6 +384,51 @@ impl Autopilot {
             let msg = "Warning: Descent trajectory regeneration failed! Falling back to last valid trajectory.".to_string();
             println!("{}", msg);
             state.diagnostics_queue.push(msg);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trajectory(thrust: [f64; 3]) -> rust_lossless::TrajectoryResult {
+        rust_lossless::TrajectoryResult {
+            positions: vec![[0.0, 0.0, 10.0], [1.0, 0.0, 10.0], [2.0, 0.0, 10.0]],
+            velocities: vec![[1.0, 0.0, 0.0]; 3],
+            masses: vec![70.0; 3],
+            thrusts: vec![thrust; 3],
+            sigmas: Vec::new(),
+            time_of_flight_s: 10.0,
+        }
+    }
+
+    #[test]
+    fn mpc_reference_follows_the_guidance_thrust_direction() {
+        let autopilot = Autopilot::new();
+        let state = ControlLoopState::default();
+        // 1 m/s^2 east on top of hover: the vehicle should lean toward +x (rotation about +y).
+        let u = [1.0, 0.0, 9.81];
+        let (xref, uref) = autopilot.generate_mpc_reference(&state, &trajectory(u), 0.0);
+        let q = nalgebra::UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(xref[0][6], xref[0][3], xref[0][4], xref[0][5]));
+        let body_z = q * nalgebra::Vector3::z();
+        let expected = nalgebra::Vector3::new(u[0], u[1], u[2]).normalize();
+        assert!((body_z - expected).norm() < 1e-9, "body z {body_z:?} vs thrust direction {expected:?}");
+        assert!(q.j > 0.0, "lean east is a positive rotation about +y");
+        let magnitude = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() * 70.0;
+        assert!((uref[0][2] - magnitude).abs() < 1e-9);
+        assert_eq!((uref[0][0], uref[0][1]), (0.0, 0.0), "gimbal reference stays at trim");
+    }
+
+    #[test]
+    fn thrust_attitude_is_limited_and_upright_when_undefined() {
+        let autopilot = Autopilot::new();
+        let max_tilt = autopilot.vehicle_parameters.tvc.max_angle_rad;
+        let q = nalgebra::UnitQuaternion::from_quaternion(autopilot.thrust_attitude([10.0, 0.0, 1.0]));
+        let tilt = (q * nalgebra::Vector3::z()).z.acos();
+        assert!((tilt - max_tilt).abs() < 1e-9, "tilt {tilt} vs limit {max_tilt}");
+        for u in [[0.0; 3], [0.0, 0.0, -1.0], [f64::NAN, 0.0, 1.0]] {
+            assert_eq!(autopilot.thrust_attitude(u), nalgebra::Quaternion::identity());
         }
     }
 }
