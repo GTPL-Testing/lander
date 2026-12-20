@@ -40,7 +40,7 @@ fn old_monarch_keeps_old_parameters() {
     assert_eq!(parameters.max_thrust_n(), 1000.0);
     assert_eq!(
         parameters.engines[0].propulsion.alpha(),
-        1.0 / (180.0 * 9.81)
+        1.0 / (180.0 * vehicle::G0)
     );
     assert_eq!(parameters.tvc.max_angle_rad, 15_f64.to_radians());
     assert_eq!(parameters.tvc.max_angle_step_rad, 2_f64.to_radians());
@@ -57,7 +57,7 @@ fn old_mass_updates_match_original_arithmetic_and_prelaunch_reset() {
     for index in 0..1000 {
         let thrust = 300.0 + (index % 701) as f64;
         let dt = if index == 0 { 0.002 } else { 0.01 };
-        expected = (expected - thrust / (180.0 * 9.81) * dt).max(50.0);
+        expected = (expected - thrust / (180.0 * vehicle::G0) * dt).max(50.0);
         advance(&mut vehicle, thrust, dt, FlightPhase::Ascent);
         assert_eq!(vehicle.mass_kg(), expected);
         assert_eq!(vehicle.mass_properties().inertia_kg_m2, initial_inertia);
@@ -82,7 +82,7 @@ fn monarch_parts_and_feed_draws_conserve_mass() {
     near(parameters.dry_mass_kg(), 60.88);
     let mut vehicle = Vehicle::new(parameters, Box::new(ConstantSpecificImpulse));
     let initial = vehicle.mass_properties().clone();
-    advance(&mut vehicle, 180.0 * 9.81, 1.0, FlightPhase::Ascent);
+    advance(&mut vehicle, 180.0 * vehicle::G0, 1.0, FlightPhase::Ascent);
     near(vehicle.mass_kg(), 78.88);
     let oxidizer = vehicle
         .components()
@@ -119,7 +119,7 @@ fn monarch_parts_and_feed_draws_conserve_mass() {
 fn monarch_empty_feeds_retain_nitrogen_and_restore_on_reset() {
     let mut vehicle = Vehicle::new(profiles::monarch(), Box::new(ConstantSpecificImpulse));
     let initial = vehicle.mass_properties().clone();
-    advance(&mut vehicle, 180.0 * 9.81, 100.0, FlightPhase::Descent);
+    advance(&mut vehicle, 180.0 * vehicle::G0, 100.0, FlightPhase::Descent);
     near(vehicle.mass_kg(), 60.88);
     for component in vehicle.components() {
         near(component.propellant_mass_kg, 0.0);

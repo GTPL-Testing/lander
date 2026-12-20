@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use rust_lossless::{SolveAttemptResult, SolveMetrics, SolveRunResult, SolveStatus, TrajectoryResult};
 
-const GRAVITY: [f64; 3] = [0.0, 0.0, -9.81];
+const GRAVITY: [f64; 3] = [0.0, 0.0, -vehicle::G0];
 
 pub struct TrajectorySample {
     pub position: [f64; 3],
@@ -1103,7 +1103,7 @@ mod tests {
             max_velocity: 20.0,
             dry_mass: 50.0,
             fuel_mass: 30.0,
-            alpha: 1.0 / (9.81 * 180.0),
+            alpha: 1.0 / (vehicle::G0 * 180.0),
             lower_thrust_bound: 400.0,
             upper_thrust_bound: 1000.0,
             tvc_range_rad: 15_f64.to_radians(),

@@ -39,7 +39,7 @@ fn imu_seed_repeats_samples_preserves_hold_and_scales_density_noise_by_dt() {
             let gyro_z = noise::standard_3d(seed, time, 1);
             let mag_z = noise::standard_3d(seed, time, 2);
             for axis in 0..3 {
-                let truth = if axis == 2 { 9.81 } else { 0.0 };
+                let truth = if axis == 2 { vehicle::G0 } else { 0.0 };
                 let expected = truth + a.accel_noise_sigma[axis] / 0.01_f64.sqrt() * z[axis];
                 assert!((ra.accel[axis] - expected).abs() < 1e-14);
                 let expected_gyro = a.gyro_noise_sigma[axis] / 0.01_f64.sqrt() * gyro_z[axis];

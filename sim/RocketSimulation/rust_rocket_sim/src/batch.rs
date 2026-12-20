@@ -44,7 +44,7 @@ pub fn sim_from(p: MonopropParams, pos: Vector3<f64>, vel: Vector3<f64>) -> Mono
         Monoprop::on_pad(p, pos.x, pos.y)
     } else {
         let com = pos + Vector3::new(0.0, 0.0, p.com_height - p.reported_z_on_pad);
-        Monoprop::at(p, com, p.mass * 9.81)
+        Monoprop::at(p, com, p.mass * vehicle::G0)
     };
     body.velocity = vel;
     MonopropSim::new(body)

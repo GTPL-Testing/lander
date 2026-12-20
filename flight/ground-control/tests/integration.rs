@@ -171,7 +171,7 @@ fn stale_duplicate_reordered_and_cancelled_solves_cannot_transmit() {
 fn hover_model_balances_gravity_and_mpc_corrects_altitude() {
     let model = config().vehicle;
     let initial = setpoint([0.0, 0.0, 1.0])[0];
-    let hover = model.mass_kg * 9.81 / model.max_thrust_n;
+    let hover = model.mass_kg * vehicle::G0 / model.max_thrust_n;
     let predicted = dynamics(&model, &initial, &[0.0, 0.0, hover], 1.0);
     assert!((predicted[2] - 1.0).abs() < 1e-8);
     assert!(predicted[9].abs() < 1e-8);
@@ -181,7 +181,7 @@ fn hover_model_balances_gravity_and_mpc_corrects_altitude() {
             .solve(
                 &initial,
                 &setpoint([0.0, 0.0, target]),
-                &[model.mass_kg * 9.81; N],
+                &[model.mass_kg * vehicle::G0; N],
                 1_000_000,
             )
             .unwrap();
@@ -272,7 +272,7 @@ fn sensors_navigation_startup_solver_and_kill_use_the_actual_runtime() {
         .solve(
             &decoded.state(),
             &setpoint([0.0, 0.0, 1.0]),
-            &[model.mass_kg * 9.81; N],
+            &[model.mass_kg * vehicle::G0; N],
             2_200_000,
         )
         .unwrap();
@@ -301,7 +301,7 @@ fn provisional_mpc_model_recovers_small_position_errors_in_closed_loop() {
             .solve(
                 &state,
                 &reference,
-                &[model.mass_kg * 9.81; N],
+                &[model.mass_kg * vehicle::G0; N],
                 1_000_000 + k * 50_000,
             )
             .unwrap();

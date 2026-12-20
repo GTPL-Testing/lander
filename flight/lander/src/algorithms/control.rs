@@ -401,9 +401,9 @@ mod hover_tests {
         assert_eq!(plant.thrust_arm_m, source.tvc.lever_arm_wet_m.unwrap());
         assert_eq!(plant.dry_mass_kg, source.mass.dry_kg);
         assert_eq!(plant.moi[(1, 1)], source.mass.inertia_wet_kg_m2.unwrap()[1]);
-        // Same Isp; Lander's mass model rounds g0 to 9.81.
+        // Same Isp and the same g0.
         let alpha = source.propulsion.alpha().unwrap();
-        assert!((plant.mdot_per_newton - alpha).abs() < 1e-3 * alpha);
+        assert!((plant.mdot_per_newton - alpha).abs() < 1e-12 * alpha);
     }
 
     #[test]

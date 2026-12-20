@@ -11,6 +11,7 @@ name = "GroundControl"
 path = "src/main.rs"
 
 [dependencies]
+vehicle.workspace = true
 serde = { workspace = true, features = ["std"] }
 postcard = { workspace = true, features = ["use-std"] }
 anyhow.workspace = true
