@@ -1,0 +1,19 @@
+[package]
+name = "rust-ekf"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "esekf_test"
+path = "src/testing/esekf_test.rs"
+
+[dependencies]
+ndarray.workspace = true
+nalgebra.workspace = true
+# In the workspace, ndarray-linalg turns on ndarray's `blas` feature, so this crate's
+# binaries and tests need a BLAS to link against.
+openblas-src.workspace = true
+
+[[bin]]
+name = "esekf_fault_test"
+path = "src/testing/esekf_fault_test.rs"
