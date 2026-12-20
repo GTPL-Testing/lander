@@ -6,8 +6,9 @@
 //!   the time between samples, with process noise that grows with that time. A held or missing sample
 //!   skips the prediction; once no new sample has arrived for `imu_gap_degraded_s` the navigator
 //!   reports itself degraded (`is_degraded`).
-//! - UWB fixes must carry a fresh acquisition time (`uwb_acquired_at`); GPS fixes are fused when
-//!   present, with the antenna lever arm.
+//! - UWB fixes must carry a fresh acquisition time (`uwb_acquired_at`). GPS fixes are fused with
+//!   the antenna lever arm, once each when the source stamps them (`gps_acquired_at`), so a fix held
+//!   between receiver updates is not fused again every tick.
 //! - The magnetometer only corrects heading (yaw), with a realistic noise and a configurable field.
 use nalgebra::{Quaternion, UnitQuaternion};
 use ndarray::{Array1, Array2};
@@ -34,6 +35,8 @@ pub struct NavigatorConfig {
     pub uwb_sigma_m: f64,
     /// Oldest UWB fix still fused [s].
     pub uwb_max_age_s: f64,
+    /// Oldest stamped GPS fix that is still fused [s].
+    pub gps_max_age_s: f64,
     /// GPS position fix standard deviation, east/north/up [m].
     pub gps_sigma_m: [f64; 3],
     /// GPS antenna position in the body frame, relative to the navigation reference point [m].
@@ -54,6 +57,7 @@ impl Default for NavigatorConfig {
             use_magnetometer: true,
             uwb_sigma_m: 0.1,
             uwb_max_age_s: 0.25,
+            gps_max_age_s: 0.5,
             // Same variance as before (0.2 m^2 per axis).
             gps_sigma_m: [0.2_f64.sqrt(); 3],
             gps_antenna_offset_m: [0.0; 3],
@@ -70,6 +74,7 @@ pub struct Navigator {
     process_noise_density: Mat<15, 15>,
     last_update: Option<f64>,
     last_uwb: Option<f64>,
+    last_gps: Option<f64>,
     last_imu_time: Option<f64>,
     last_gyro: V3,
     degraded: bool,
@@ -95,6 +100,7 @@ impl Navigator {
             process_noise_density,
             last_update: None,
             last_uwb: None,
+            last_gps: None,
             last_imu_time: None,
             last_gyro: V3::zeros(),
             degraded: true,
@@ -158,7 +164,20 @@ impl Navigator {
         if uwb.is_some() {
             self.last_uwb = fresh;
         }
-        match (uwb, sensor_data.gps_data.as_ref()) {
+        let gps = match sensor_data.gps_acquired_at {
+            None => sensor_data.gps_data.as_ref(),
+            Some(t) => {
+                let fresh = t.is_finite() && now.is_finite() && t <= now && now - t <= self.config.gps_max_age_s
+                    && self.last_gps.map_or(true, |last| t > last);
+                if fresh && sensor_data.gps_data.is_some() {
+                    self.last_gps = Some(t);
+                    sensor_data.gps_data.as_ref()
+                } else {
+                    None
+                }
+            }
+        };
+        match (uwb, gps) {
             (Some(uwb), _) => {
                 self.filter.update_gps(&V3::from(*uwb), self.config.uwb_sigma_m);
             }
@@ -232,6 +251,7 @@ impl Navigator {
     fn reset_history(&mut self) {
         self.last_update = None;
         self.last_uwb = None;
+        self.last_gps = None;
         self.last_imu_time = None;
         self.last_gyro = V3::zeros();
         self.degraded = true;
@@ -292,6 +312,7 @@ mod tests {
             timestamp: t,
             imu_data: None,
             gps_data: None,
+            gps_acquired_at: None,
             uwb_acquired_at: None,
             uwb_data: None,
             chamber_pressure: None,
@@ -421,6 +442,36 @@ mod tests {
             fused.update(&SensorData { imu_data: Some(level_imu(t)), gps_data: Some([0.0; 3]), ..data(t) }, 0.002, false);
         }
         assert!(fused.filter().x.p.norm() < start.position.norm() / 2.0);
+    }
+
+    #[test]
+    fn a_held_gps_fix_is_fused_once() {
+        let mut n = Navigator::new();
+        n.initialize(&VehicleState::default());
+        let fix = |t: f64, at: f64| SensorData {
+            imu_data: Some(level_imu(t)),
+            gps_data: Some([0.3, 0.0, 0.0]),
+            gps_acquired_at: Some(at),
+            ..data(t)
+        };
+        n.update(&fix(0.002, 0.002), 0.002, false);
+        let after_first = n.covariance()[(0, 0)];
+        let x_first = n.filter().x.p.x;
+        // The same fix held for the next ticks: no further update (variance only grows).
+        for k in 2..=10 {
+            n.update(&fix(k as f64 * 0.002, 0.002), 0.002, false);
+        }
+        assert!(n.covariance()[(0, 0)] >= after_first);
+        assert!((n.filter().x.p.x - x_first).abs() < 1e-3);
+        // A new fix is fused.
+        n.update(&fix(0.022, 0.022), 0.002, false);
+        assert!(n.covariance()[(0, 0)] < after_first * 1.5);
+        assert!(n.filter().x.p.x > x_first);
+        // Too old or from the future: rejected.
+        let before = n.covariance()[(0, 0)];
+        n.update(&fix(1.0, 0.4), 0.002, false);
+        n.update(&fix(1.002, 1.5), 0.002, false);
+        assert!(n.covariance()[(0, 0)] >= before);
     }
 
     #[test]

@@ -185,15 +185,19 @@ impl Simulation {
             timestamp: self.current_time,
             imu_data: Some(Lander::state::ImuSample {
                 mag: Some([imu_reading.mag.x, imu_reading.mag.y, imu_reading.mag.z]),
+                // Stamped with when the reading was taken: the IMU (300 Hz) holds its reading
+                // between samples, and the navigator predicts once per new sample.
                 ..Lander::state::ImuSample::new(
-                    self.current_time,
+                    self.rocket.imu.sample_time(),
                     [imu_reading.accel.x, imu_reading.accel.y, imu_reading.accel.z],
                     [imu_reading.gyro.x, imu_reading.gyro.y, imu_reading.gyro.z],
                 )
             }),
             gps_data: Some([gps_reading.position.x, gps_reading.position.y, gps_reading.position.z]),
-            // The simulated UWB fix is taken this tick, so it is stamped with the current time.
-            uwb_acquired_at: Some(self.current_time),
+            // GPS (5 Hz) and UWB (5 Hz) hold their last fix between updates; their acquisition
+            // times let the navigator fuse each fix once instead of every 2 ms tick.
+            gps_acquired_at: Some(self.rocket.gps.sample_time()),
+            uwb_acquired_at: self.rocket.uwb.acquired_at,
             uwb_data: if (self.rocket.position - self.rocket.uwb.origin).norm() <= self.rocket.uwb.range {
                 Some([uwb_reading.position.x, uwb_reading.position.y, uwb_reading.position.z])
             } else {

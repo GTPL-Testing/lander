@@ -14,6 +14,7 @@ fn sensors(t: f64, attitude: UnitQuaternion<f64>) -> SensorData {
         timestamp: t,
         imu_data: Some(ImuSample::new(t, [accel.x, accel.y, accel.z], [0.0; 3])),
         gps_data: Some([0.0, 0.0, 0.0]),
+        gps_acquired_at: None,
         uwb_acquired_at: None,
         uwb_data: None,
         chamber_pressure: Some(15.0),

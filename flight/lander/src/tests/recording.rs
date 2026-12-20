@@ -8,6 +8,7 @@ fn sensors(t: f64) -> SensorData {
         timestamp: t,
         imu_data: Some(ImuSample::new(t, [0.0, 0.0, 9.81], [0.0; 3])),
         gps_data: None,
+        gps_acquired_at: None,
         uwb_acquired_at: None,
         uwb_data: None,
         chamber_pressure: None,

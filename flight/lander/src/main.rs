@@ -246,6 +246,7 @@ fn main() {
             timestamp: mission_time,
             imu_data,
             gps_data: None,
+            gps_acquired_at: None,
             uwb_acquired_at: None,
             uwb_data: None,
             chamber_pressure: None,

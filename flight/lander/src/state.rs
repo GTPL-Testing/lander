@@ -11,6 +11,10 @@ pub struct SensorData {
     pub timestamp: f64,
     pub imu_data: Option<ImuSample>,
     pub gps_data: Option<[f64; 3]>,
+    /// When `gps_data` was measured, on the same monotonic clock as timestamp. A source that holds
+    /// its last fix between updates must set it, so the navigator fuses each fix once; None means
+    /// "new this tick" and the fix is fused every time it is passed.
+    pub gps_acquired_at: Option<f64>,
     /// Successful acquisition time on the same monotonic clock as timestamp.
     pub uwb_acquired_at: Option<f64>,
     pub uwb_data: Option<[f64; 3]>,
