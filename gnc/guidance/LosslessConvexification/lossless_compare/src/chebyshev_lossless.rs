@@ -3,7 +3,7 @@ use clarabel::solver::*;
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use rust_lossless::{SolveAttemptResult, SolveMetrics, SolveRunResult, TrajectoryResult};
+use rust_lossless::{SolveAttemptResult, SolveMetrics, SolveRunResult, SolveStatus, TrajectoryResult};
 
 const GRAVITY: [f64; 3] = [0.0, 0.0, -9.81];
 
@@ -94,6 +94,8 @@ pub struct ChebyshevLosslessSolver {
     pub fine_nodes: usize,
     pub N: usize,
     pub pointing_direction: [f64; 3],
+    /// Upper cap on the time of flight searched by `solve()`, seconds.
+    pub max_time_of_flight_s: f64,
     // TODO: We are moving away from discretization into Chebyshev approximation:
     // We should track the order of our polynomial for our solver instead.
 }
@@ -122,6 +124,7 @@ impl Default for ChebyshevLosslessSolver {
             fine_nodes: 1,
             N: 1,
             pointing_direction: [0.0, 0.0, 1.0],
+            max_time_of_flight_s: 120.0,
         }
     }
 }
@@ -369,46 +372,41 @@ impl ChebyshevLosslessSolver {
         d
     }
 
+    /// Clenshaw-Curtis quadrature weights on the CGL nodes over [-1, 1] (Trefethen, "Spectral
+    /// Methods in MATLAB", `clencurt`). They sum to 2 and integrate polynomials of degree <= N
+    /// exactly, for odd and even N.
     pub fn clenshaw_curtis_weights(&self) -> Vec<f64> {
-        let mut w = vec![0.0; self.N + 1];
-        let sum_coeff = 4.0 / (self.N as f64);
-
-        let initial_value;
-        let s_value;
-        let j_value;
-
-        if self.N % 2 == 0 {
-            initial_value = 1.0 / ((self.N * self.N - 1) as f64);
-            s_value = self.N / 2;
-            j_value = self.N / 2;
-        } else {
-            initial_value = 1.0 / ((self.N * self.N) as f64);
-            s_value = (self.N - 1) / 2;
-            j_value = (self.N - 1) / 2;
+        let n = self.N;
+        assert!(n >= 1, "Clenshaw-Curtis weights require N >= 1");
+        let nf = n as f64;
+        let mut w = vec![0.0; n + 1];
+        if n == 1 {
+            w[0] = 1.0;
+            w[1] = 1.0;
+            return w;
         }
-
-        w[0] = initial_value;
-        w[self.N] = w[0];
-
-        for s in 1..(s_value + 1) {
-            let mut value = 0.0;
-
-            for j in 0..(j_value + 1) {
-                let value_increment = (1.0 / (1.0 - 4.0 * (j as f64).powi(2)))
-                    * ((2.0 * PI * (j as f64) * (s as f64)) / (self.N as f64)).cos();
-                if j == 0 || j == j_value {
-                    value += value_increment / 2.0;
-                } else {
-                    value += value_increment;
+        // Interior weights. The node ordering (tau ascending) is symmetric, so the formula in
+        // theta = pi i / N applies unchanged.
+        for i in 1..n {
+            let theta = PI * i as f64 / nf;
+            let mut v = 1.0;
+            if n % 2 == 0 {
+                for k in 1..(n / 2) {
+                    let kf = k as f64;
+                    v -= 2.0 * (2.0 * kf * theta).cos() / (4.0 * kf * kf - 1.0);
+                }
+                v -= (nf * theta).cos() / (nf * nf - 1.0);
+            } else {
+                for k in 1..=((n - 1) / 2) {
+                    let kf = k as f64;
+                    v -= 2.0 * (2.0 * kf * theta).cos() / (4.0 * kf * kf - 1.0);
                 }
             }
-
-            value *= sum_coeff;
-
-            w[s] = value;
-            w[self.N - s] = value;
+            w[i] = 2.0 * v / nf;
         }
-
+        let end = if n % 2 == 0 { 1.0 / (nf * nf - 1.0) } else { 1.0 / (nf * nf) };
+        w[0] = end;
+        w[n] = end;
         w
     }
 
@@ -442,8 +440,6 @@ impl ChebyshevLosslessSolver {
         let W_INDEX = V_INDEX + 3 * num_nodes;
         let SIGMA_INDEX = W_INDEX + num_nodes;
         let U_INDEX = SIGMA_INDEX + num_nodes;
-        let R_INDEX = U_INDEX + 3 * num_nodes;
-        let ETA_INDEX = R_INDEX;
 
         let D = self.cgl_diff_matrix();
 
@@ -754,7 +750,8 @@ impl ChebyshevLosslessSolver {
                 cols.push((x_idx as usize) + 1);
                 vals.push(1.0); // -x_k[1]
                 cones.push(SupportedConeT::SecondOrderConeT(3));
-                b.push(0.0);
+                // (z_k - z_f) / tan(gamma) >= ||xy_k - xy_f||: anchored at the landing altitude.
+                b.push(-self.landing_point[2] / glide_tan_safe);
                 b.push(self.landing_point[0]);
                 b.push(self.landing_point[1]);
                 row_idx += 3;
@@ -820,10 +817,7 @@ impl ChebyshevLosslessSolver {
                 metrics,
             }
         } else {
-            println!(
-                "{}",
-                format!("Solver failed with status {:?}", solver.solution.status)
-            );
+            tracing::debug!(status = ?solver.solution.status, "Chebyshev attempt failed");
             SolveAttemptResult {
                 trajectory: None,
                 metrics,
@@ -954,7 +948,6 @@ impl ChebyshevLosslessSolver {
     */
     pub fn solve(&mut self) -> SolveRunResult {
         let solve_wall_start = Instant::now();
-        self.N = self.coarse_nodes;
 
         let vel_norm = self
             .initial_velocity
@@ -963,92 +956,73 @@ impl ChebyshevLosslessSolver {
             .sum::<f64>()
             .sqrt();
         let t_min = self.dry_mass * vel_norm / self.upper_thrust_bound;
-        let t_max = self.fuel_mass / (self.alpha * self.lower_thrust_bound);
-        let mut current_time = t_min.max(self.fine_line_search_delta_t.max(f64::EPSILON));
+        // With zero minimum thrust (or alpha) the fuel bound is infinite; cap the search so the
+        // line search always terminates.
+        let t_fuel = if self.alpha > 0.0 && self.lower_thrust_bound > 0.0 {
+            self.fuel_mass / (self.alpha * self.lower_thrust_bound)
+        } else {
+            f64::INFINITY
+        };
+        let t_max = t_fuel.min(self.max_time_of_flight_s);
+        let mut out = SolveRunResult {
+            trajectory: None,
+            coarse_metrics: SolveMetrics::default(),
+            fine_metrics: SolveMetrics::default(),
+            total_metrics: SolveMetrics::default(),
+            coarse_time_of_flight_s: None,
+            fine_time_of_flight_s: None,
+            status: SolveStatus::Infeasible,
+            coarse_trajectory: None,
+        };
+        let finish = |mut out: SolveRunResult, status: SolveStatus| {
+            let mut total = out.coarse_metrics;
+            total.accumulate(&out.fine_metrics);
+            total.wall_time_s = solve_wall_start.elapsed().as_secs_f64();
+            out.total_metrics = total;
+            out.status = status;
+            out
+        };
+        let coarse_step = self.coarse_line_search_delta_t;
+        let fine_step = self.fine_line_search_delta_t;
+        if !(coarse_step > 0.0) || !(fine_step > 0.0) || self.coarse_nodes < 1 || self.fine_nodes < 1 {
+            return finish(out, SolveStatus::InvalidInput);
+        }
+        let t_start = t_min.max(fine_step);
 
-        let mut traj_result: Option<TrajectoryResult> = None;
-        let mut coarse_metrics = SolveMetrics::default();
-        let mut fine_metrics = SolveMetrics::default();
-        let mut coarse_time_of_flight_s: Option<f64> = None;
-        let mut fine_time_of_flight_s: Option<f64> = None;
-
-        
-        // while current_time <= t_max {
-        //     println!("Solving coarse step with time {}...", current_time);
-        //     let attempt = self.solve_at_current_time(current_time);
-        //     coarse_metrics.accumulate(&attempt.metrics);
-        //     match attempt.trajectory {
-        //         Some(sol) => {
-        //             println!("✅ Converged successfully at time {}.", current_time);
-        //             coarse_time_of_flight_s = Some(sol.time_of_flight_s);
-        //             traj_result = Some(sol);
-        //             break;
-        //         }
-        //         None => println!(""),
-        //     }
-        //     current_time += self.coarse_line_search_delta_t;
-        // }
-
-        // if traj_result.is_none() {
-        //     println!("No successful solve found in the given time bounds.");
-        //     let mut total_metrics = coarse_metrics;
-        //     total_metrics.wall_time_s = solve_wall_start.elapsed().as_secs_f64();
-        //     return SolveRunResult {
-        //         trajectory: None,
-        //         coarse_metrics,
-        //         fine_metrics,
-        //         total_metrics,
-        //         coarse_time_of_flight_s,
-        //         fine_time_of_flight_s,
-        //     };
-        // }
-        self.N = self.fine_nodes;
+        // Coarse pass: `coarse_nodes` nodes, step the time of flight by `coarse_line_search_delta_t`.
+        self.N = self.coarse_nodes;
+        let mut current_time = t_start;
         while current_time <= t_max {
-            println!("Solving fine step with time {}...", current_time);
+            tracing::debug!(t = current_time, "Chebyshev coarse attempt");
             let attempt = self.solve_at_current_time(current_time);
-            match attempt.trajectory {
-                Some(sol) => {
-                    println!("? Converged successfully at time {}.", current_time);
-                    fine_time_of_flight_s = Some(sol.time_of_flight_s);
-                    traj_result = Some(sol);
-                    fine_metrics.accumulate(&attempt.metrics);
-                    break;
-                }
-                None => {
-                    println!("");
-                    // break;
-                }
+            out.coarse_metrics.accumulate(&attempt.metrics);
+            if let Some(sol) = attempt.trajectory {
+                out.coarse_time_of_flight_s = Some(sol.time_of_flight_s);
+                out.coarse_trajectory = Some(sol);
+                break;
             }
-            current_time += self.fine_line_search_delta_t;
+            current_time += coarse_step;
         }
+        let Some(coarse_tof) = out.coarse_time_of_flight_s else {
+            return finish(out, SolveStatus::Infeasible);
+        };
 
-        if traj_result.is_none() {
-            println!("No successful solve found in the given time bounds.");
-            let mut total_metrics = coarse_metrics;
-            total_metrics.accumulate(&fine_metrics);
-            total_metrics.wall_time_s = solve_wall_start.elapsed().as_secs_f64();
-            return SolveRunResult {
-                trajectory: None,
-                coarse_metrics,
-                fine_metrics,
-                total_metrics,
-                coarse_time_of_flight_s,
-                fine_time_of_flight_s,
-            };
+        // Fine pass: `fine_nodes` nodes, from one coarse step below the coarse time of flight.
+        self.N = self.fine_nodes;
+        let fine_end = (coarse_tof + coarse_step).min(t_max);
+        let mut current_time = (coarse_tof - coarse_step).max(t_start);
+        while current_time <= fine_end + 1.0e-9 {
+            tracing::debug!(t = current_time, "Chebyshev fine attempt");
+            let attempt = self.solve_at_current_time(current_time);
+            out.fine_metrics.accumulate(&attempt.metrics);
+            if let Some(sol) = attempt.trajectory {
+                out.fine_time_of_flight_s = Some(sol.time_of_flight_s);
+                out.trajectory = Some(sol);
+                return finish(out, SolveStatus::Converged);
+            }
+            current_time += fine_step;
         }
-
-        let mut total_metrics = coarse_metrics;
-        total_metrics.accumulate(&fine_metrics);
-        total_metrics.wall_time_s = solve_wall_start.elapsed().as_secs_f64();
-
-        SolveRunResult {
-            trajectory: traj_result,
-            coarse_metrics,
-            fine_metrics,
-            total_metrics,
-            coarse_time_of_flight_s,
-            fine_time_of_flight_s,
-        }
+        finish(out, SolveStatus::FineFailed)
     }
 
     pub fn csc_from_triplets(
@@ -1088,5 +1062,117 @@ impl ChebyshevLosslessSolver {
         }
 
         CscMatrix::new(nrows, ncols, colptr, rowval, nzval)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solver_with_nodes(n: usize) -> ChebyshevLosslessSolver {
+        ChebyshevLosslessSolver {
+            N: n,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn clenshaw_curtis_weights_are_exact_for_odd_and_even_n() {
+        for n in 1..=12 {
+            let s = solver_with_nodes(n);
+            let w = s.clenshaw_curtis_weights();
+            let tau = s.cgl_nodes();
+            assert_eq!(w.len(), n + 1);
+            for p in 0..=n {
+                let quad: f64 = w.iter().zip(&tau).map(|(wi, t)| wi * t.powi(p as i32)).sum();
+                let exact = if p % 2 == 1 { 0.0 } else { 2.0 / (p as f64 + 1.0) };
+                assert!(
+                    (quad - exact).abs() < 1.0e-12,
+                    "N = {n}, degree {p}: {quad} vs {exact}"
+                );
+            }
+            assert!(w.iter().all(|wi| *wi > 0.0), "N = {n}: {w:?}");
+        }
+    }
+
+    fn base() -> ChebyshevLosslessSolver {
+        ChebyshevLosslessSolver {
+            landing_point: [0.0, 0.0, 0.0],
+            initial_position: [0.0, 0.0, 30.0],
+            initial_velocity: [0.0, 0.0, 0.0],
+            max_velocity: 20.0,
+            dry_mass: 50.0,
+            fuel_mass: 30.0,
+            alpha: 1.0 / (9.81 * 180.0),
+            lower_thrust_bound: 400.0,
+            upper_thrust_bound: 1000.0,
+            tvc_range_rad: 15_f64.to_radians(),
+            coarse_line_search_delta_t: 0.5,
+            fine_line_search_delta_t: 0.1,
+            coarse_nodes: 8,
+            fine_nodes: 12,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn zero_minimum_thrust_search_terminates() {
+        // Not enough fuel to land from this height; with zero minimum thrust the fuel bound on
+        // the time of flight is infinite, so the search must stop at max_time_of_flight_s.
+        let mut s = ChebyshevLosslessSolver {
+            lower_thrust_bound: 0.0,
+            fuel_mass: 0.05,
+            initial_velocity: [0.0, 0.0, -15.0],
+            max_time_of_flight_s: 10.0,
+            ..base()
+        };
+        let run = s.solve();
+        assert!(run.trajectory.is_none());
+        assert_eq!(run.status, SolveStatus::Infeasible);
+    }
+
+    #[test]
+    fn coarse_and_fine_passes_both_run() {
+        let mut s = base();
+        let run = s.solve();
+        assert_eq!(run.status, SolveStatus::Converged);
+        assert!(run.coarse_metrics.attempts >= 1);
+        assert!(run.fine_metrics.attempts >= 1);
+        assert!(run.coarse_trajectory.is_some());
+        let t = run.trajectory.unwrap();
+        let last = t.positions.last().unwrap();
+        assert!(last.iter().all(|c| c.abs() < 1.0e-3), "final position {last:?}");
+    }
+
+    #[test]
+    fn glide_slope_is_anchored_at_landing_altitude() {
+        // Elevated pad at z = 10 with a 45 deg cone. Starting 2 m above the pad and 10 m to the
+        // side is outside the cone anchored at the pad, but would be inside a cone anchored at
+        // z = 0 (the old, wrong right-hand side).
+        let gamma = 45_f64.to_radians();
+        let mut outside = ChebyshevLosslessSolver {
+            landing_point: [0.0, 0.0, 10.0],
+            initial_position: [10.0, 0.0, 12.0],
+            use_glide_slope: true,
+            glide_slope: gamma,
+            max_time_of_flight_s: 15.0,
+            ..base()
+        };
+        assert_eq!(outside.solve().status, SolveStatus::Infeasible);
+
+        let mut inside = ChebyshevLosslessSolver {
+            landing_point: [0.0, 0.0, 10.0],
+            initial_position: [2.0, 0.0, 40.0],
+            use_glide_slope: true,
+            glide_slope: gamma,
+            ..base()
+        };
+        let run = inside.solve();
+        assert_eq!(run.status, SolveStatus::Converged);
+        // Samples are interpolated between collocation nodes, so allow a small margin.
+        for p in &run.trajectory.unwrap().positions {
+            let lateral = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert!(lateral <= (p[2] - 10.0) / gamma.tan() + 0.25, "outside the cone at {p:?}");
+        }
     }
 }

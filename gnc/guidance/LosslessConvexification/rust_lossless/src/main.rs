@@ -4,17 +4,16 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 fn main() {
-    let mut solver = LosslessSolver {
-        ..base_solver()
-    };
+    let mut solver = base_solver();
     let solve_run = solver.solve();
     let Some(trajectory) = solve_run.trajectory else {
         eprintln!(
-            "ZOH solve failed: coarse={:?}, fine={:?}",
+            "ZOH solve failed ({:?}): coarse={:?}, fine={:?}",
+            solve_run.status,
             solve_run.coarse_metrics.last_status,
             solve_run.fine_metrics.last_status
         );
-        return;
+        std::process::exit(1);
     };
 
     println!("Time of flight: {:.3} s", trajectory.time_of_flight_s);
@@ -29,33 +28,27 @@ fn main() {
     println!("Wrote {}", trajectory_path.display());
 }
 
+/// A short hop on the full-scale vehicle: lift off from the pad, land 5 m to the side.
+/// Vehicle numbers come from `vehicle/full-scale.toml`.
 fn base_solver() -> LosslessSolver {
+    let vehicle = vehicle::VehicleParams::full_scale();
     LosslessSolver {
-        // landing_point: [0.0, 0.0, 0.0],
         landing_point: [0.0, 5.0, 0.0],
-        // initial_position: [1.0, 1.0, 1.0],
-        initial_position: [0.0, 0.0, -0.1],
+        initial_position: [0.0, 0.0, 0.0],
         initial_velocity: [0.0, 0.0, 0.0],
         use_bottom_glide_slope: true,
         use_top_glide_slope: false,
-        glide_slope: 0.0000001_f64.to_radians(),
+        glide_slope: 0.0,
         max_velocity: 5.0,
-        dry_mass: 50.0,
-        fuel_mass: 30.0,
-        alpha: 1.0 / (9.81 * 180.0),
-        lower_thrust_bound: 1000.0 * 0.4,
-        upper_thrust_bound: 1000.0,
-        tvc_range_rad: 15_f64.to_radians(),
         coarse_line_search_delta_t: 0.1,
-        fine_line_search_delta_t: 0.01,
+        fine_line_search_delta_t: 0.025,
         use_terminal_lateral_hard_tube: true,
         terminal_lateral_hard_tube_time_s: 0.5,
         terminal_lateral_hard_tube_radius_m: 0.05,
         coarse_delta_t: 0.05,
         fine_delta_t: 0.025,
-        timeout: 30_f64,
-        N: 20,
-        ..Default::default()
+        timeout: 30.0,
+        ..LosslessSolver::from_vehicle(&vehicle)
     }
 }
 

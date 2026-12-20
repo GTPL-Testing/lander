@@ -70,25 +70,20 @@ fn compute_stats(traj: &TrajectoryResult, kappa: f64, z_f: f64, x_f: f64, y_f: f
     }
 }
 
+/// Full-scale vehicle numbers come from `vehicle/full-scale.toml`.
 fn make_solver(_kappa: f64) -> LosslessSolver {
+    let vehicle = vehicle::VehicleParams::full_scale();
     LosslessSolver {
         landing_point: [0.0, 0.0, 0.0],
         initial_position: [10.0, 20.0, 50.0],
         initial_velocity: [0.0, 0.0, 0.0],
         max_velocity: 5.0,
-        dry_mass: 50.0,
-        fuel_mass: 30.0,
-        alpha: 1.0 / (9.81 * 180.0),
-        lower_thrust_bound: 1000.0 * 0.4,
-        upper_thrust_bound: 1000.0,
-        tvc_range_rad: 15_f64.to_radians(),
         coarse_line_search_delta_t: 0.1,
         fine_line_search_delta_t: 0.01,
         coarse_delta_t: 0.05,
         fine_delta_t: 0.025,
-        delta_t: 0.025,
-        N: 480,
-        ..Default::default()
+        timeout: 30.0,
+        ..LosslessSolver::from_vehicle(&vehicle)
     }
 }
 
@@ -101,9 +96,9 @@ fn main() {
 
     for kappa in kappas {
         let mut solver = make_solver(kappa);
-        let attempt = solver.solve_at_current_time();
+        let run = solver.solve();
 
-        if let Some(traj) = attempt.trajectory {
+        if let Some(traj) = run.trajectory {
             let stats = compute_stats(&traj, kappa, 0.0, 0.0, 0.0);
             println!(
                 "{:.6},true,{:.3},{},{:.3},{:.6},{:.6},{:.6},{:.6}",

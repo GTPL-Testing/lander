@@ -24,6 +24,9 @@ struct SimpleMetricsContext {
 }
 
 fn main() {
+    // Study parameters. The vehicle numbers here (50 kg dry, 30 kg propellant, 400..1000 N,
+    // Isp 180 s) are pinned on purpose: they must match the scenario the truth trajectories in
+    // fixtures/ were generated with. Use vehicle::VehicleParams for new studies.
     let initial_position = [10.0, 20.0, 50.0];
     let max_velocity = 5.0;
     let mut zoh_solver = LosslessSolver {
@@ -80,8 +83,10 @@ fn main() {
 
     let run_label = format!("{}_{}", group_name, run_type);
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let output_archive_root = project_root.join("output");
-    let output_root = project_root.join(group_name).join(run_type);
+    // Truth trajectories are checked-in fixtures; everything this run writes goes under the
+    // git-ignored output/ directory.
+    let fixtures_root = project_root.join("fixtures");
+    let output_root = project_root.join("output").join(group_name).join(run_type);
     std::fs::create_dir_all(&output_root).expect("Failed to create output root directory");
 
     let simple_metrics_context = SimpleMetricsContext {
@@ -178,7 +183,7 @@ fn main() {
     )
     .expect("Failed to write simple solve metrics CSV");
 
-    let truth_path = output_archive_root.join(truth_name);
+    let truth_path = fixtures_root.join(truth_name);
     run_batch_compare(&output_root, &truth_path, comparison_nodes)
         .expect("Failed to run batch comparison against truth CSV");
 }

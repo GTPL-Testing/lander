@@ -5317,6 +5317,8 @@ version = "0.1.0"
 dependencies = [
  "clarabel",
  "rust_lossless",
+ "tracing",
+ "vehicle",
 ]
 
 [[package]]
@@ -9769,6 +9771,8 @@ name = "rust_lossless"
 version = "0.1.0"
 dependencies = [
  "clarabel",
+ "tracing",
+ "vehicle",
 ]
 
 [[package]]

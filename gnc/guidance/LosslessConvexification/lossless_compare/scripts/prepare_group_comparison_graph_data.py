@@ -27,7 +27,8 @@ RUN_TYPE_ORDER = {
 
 
 def parse_args() -> argparse.Namespace:
-    default_root = Path(__file__).resolve().parents[1]
+    # Generated data and figures live under the git-ignored output/ directory.
+    default_root = Path(__file__).resolve().parents[1] / "output"
     parser = argparse.ArgumentParser(
         description=(
             "Collect all group_comparison_results.csv files into a clean graphing CSV "

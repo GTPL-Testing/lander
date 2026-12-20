@@ -218,7 +218,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=project_root / "results.csv",
+        default=project_root / "output" / "results.csv",
         help=f"Output CSV path (default: {project_root / 'results.csv'})",
     )
     return parser.parse_args()
