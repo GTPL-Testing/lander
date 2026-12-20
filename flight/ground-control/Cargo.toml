@@ -4,12 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
-postcard = { version = "1.0", features = ["use-std"] }
-anyhow = "1.0"
+serde = { workspace = true, features = ["std"] }
+postcard = { workspace = true, features = ["use-std"] }
+anyhow.workspace = true
 crossbeam-channel = "0.5"
-optimization_engine = "0.6.0"
-ndarray = "0.15"
-ndarray-linalg = { version = "0.16", features = ["intel-mkl"] }
+optimization_engine.workspace = true
+ndarray.workspace = true
+ndarray-linalg.workspace = true
+openblas-src.workspace = true
 
-Common = { path = "../Common" }
+# Shared telemetry structs for the legacy Monoprop wire format. Still lives in the archived
+# legacy/ tree; it pulls in teensy4-bsp, which happens to build on the host.
+Common = { path = "../../legacy/Monoprop/Common" }

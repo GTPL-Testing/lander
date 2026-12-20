@@ -1,0 +1,64 @@
+# Host-side Rust workspace: GN&C libraries, sim, flight software, ground tools.
+# firmware/ is a separate embedded workspace (thumbv7em, own rust-toolchain) and
+# legacy/ is archived; neither is built from here.
+[workspace]
+resolver = "2"
+members = [
+    "crates/imu",
+    "vehicle",
+    "gnc/navigation/AttitudeEstimation/rust-ekf",
+    "gnc/control/MPC",
+    "gnc/control/RCS/rust",
+    "gnc/guidance/LosslessConvexification/rust_lossless",
+    "gnc/guidance/LosslessConvexification/lossless_compare",
+    "sim/RocketSimulation/rust_rocket_sim",
+    "flight/lander",
+    "flight/ground-control",
+    "ground/crates/gs-protocol",
+    "ground/crates/gs-bridge",
+    "ground/crates/gs-stand",
+]
+exclude = ["firmware", "legacy"]
+
+[workspace.package]
+version = "0.1.0"
+# Ground crates inherit this; other members set their own edition.
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/GTPL-Testing/lander"
+
+[workspace.dependencies]
+# In-tree crates
+imu = { path = "crates/imu" }
+vehicle = { path = "vehicle" }
+rust-ekf = { path = "gnc/navigation/AttitudeEstimation/rust-ekf" }
+MPC = { path = "gnc/control/MPC" }
+rust_lossless = { path = "gnc/guidance/LosslessConvexification/rust_lossless" }
+Lander = { path = "flight/lander" }
+gs-protocol = { path = "ground/crates/gs-protocol" }
+
+# Math and optimization
+nalgebra = "0.34"
+ndarray = "0.15"
+# OpenBLAS from the system (brew install openblas / apt install libopenblas-dev).
+ndarray-linalg = { version = "0.16", features = ["openblas-system"] }
+# `rustls` is only needed so openblas-build compiles; with `system` nothing is downloaded.
+openblas-src = { version = "0.10", features = ["system", "rustls"] }
+optimization_engine = "0.6.0"
+clarabel = "0.7"
+rand = "0.9"
+rand_distr = "0.5"
+
+# Serialization
+serde = { version = "1.0", default-features = false, features = ["derive"] }
+serde_json = "1.0"
+postcard = { version = "1.0", default-features = false }
+toml = "0.8"
+
+# Misc
+anyhow = "1.0"
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+serialport = { version = "4", default-features = false }
