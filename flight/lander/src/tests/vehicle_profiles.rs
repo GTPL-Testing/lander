@@ -25,8 +25,8 @@ fn advance(vehicle: &mut Vehicle, thrust: f64, dt: f64, phase: FlightPhase) {
 }
 
 #[test]
-fn compatibility_defaults_keep_old_parameters() {
-    let parameters = VehicleParameters::default();
+fn old_monarch_keeps_old_parameters() {
+    let parameters = profiles::old_monarch();
     assert_eq!(parameters.mass_components.len(), 1);
     assert_eq!(parameters.mass_components[0].name, "vehicle");
     assert_eq!(parameters.initial_mass_kg(), 80.0);
@@ -252,4 +252,64 @@ fn removed_liquid_tank_does_not_contaminate_vehicle_geometry() {
     near(properties.mass_kg, 48.02);
     assert!(properties.center_of_mass_m.iter().all(|v| v.is_finite()));
     assert!(properties.inertia_kg_m2.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn defaults_come_from_the_vehicle_crate() {
+    let source = vehicle::full_scale();
+    let parameters = VehicleParameters::default();
+    near(parameters.initial_mass_kg(), source.mass.wet_kg);
+    near(parameters.dry_mass_kg(), source.mass.dry_kg);
+    near(parameters.min_thrust_n(), source.propulsion.min_thrust_n);
+    near(parameters.max_thrust_n(), source.propulsion.max_thrust_n);
+    near(parameters.tvc.max_angle_rad, source.tvc.max_gimbal_rad());
+    near(parameters.engines[0].propulsion.specific_impulse_s, source.propulsion.isp_s.unwrap());
+    near(crate::state::PropulsionParameters::default().specific_impulse_s, source.propulsion.isp_s.unwrap());
+    let wet = source.mass.inertia_wet_kg_m2.unwrap();
+    let inertia = parameters.mass_properties().inertia_kg_m2;
+    for axis in 0..3 {
+        near(inertia[(axis, axis)], wet[axis]);
+    }
+    near(parameters.tvc.lever_arm_m(1.0).unwrap(), source.tvc.lever_arm_wet_m.unwrap());
+    near(parameters.tvc.lever_arm_m(0.0).unwrap(), source.tvc.lever_arm_dry_m.unwrap());
+
+    // Inertia follows the remaining propellant down to the dry value.
+    let mut vehicle = Vehicle::new(parameters, Box::new(ConstantSpecificImpulse));
+    advance(&mut vehicle, source.propulsion.max_thrust_n, 1.0e4, FlightPhase::Descent);
+    near(vehicle.mass_kg(), source.mass.dry_kg);
+    let dry = source.mass.inertia_dry_kg_m2.unwrap();
+    for axis in 0..3 {
+        near(vehicle.mass_properties().inertia_kg_m2[(axis, axis)], dry[axis]);
+    }
+}
+
+#[test]
+fn flight_software_uses_the_vehicle_crate_everywhere() {
+    let source = vehicle::full_scale();
+    let mut fsm = FlightStateMachine::new();
+    fsm.initialize();
+    let state = fsm.get_state();
+    near(state.mass, source.mass.wet_kg);
+    near(state.vehicle_state.dry_mass, source.mass.dry_kg);
+    let alpha = 1.0 / (source.propulsion.isp_s.unwrap() * crate::state::STANDARD_GRAVITY_M_S2);
+
+    let mpc = fsm.autopilot_mut().mpc_mut().unwrap();
+    near(mpc.min_thrust, source.propulsion.min_thrust_n);
+    near(mpc.max_thrust, source.propulsion.max_thrust_n);
+    near(mpc.gimbal_limit_rad, source.tvc.max_gimbal_rad());
+    near(mpc.inertia_kg_m2[(0, 0)], source.mass.inertia_wet_kg_m2.unwrap()[0]);
+
+    let guidance = fsm.autopilot_mut().lossless_mut().unwrap();
+    near(guidance.dry_mass, source.mass.dry_kg);
+    near(guidance.lower_thrust_bound, source.propulsion.min_thrust_n);
+    near(guidance.upper_thrust_bound, source.propulsion.max_thrust_n);
+    near(guidance.alpha, alpha);
+
+    // Same through new_with_algorithms.
+    let fsm = FlightStateMachine::new_with_algorithms(
+        Box::new(crate::algorithms::navigator::Navigator::new()),
+        Box::new(crate::algorithms::guidance::Lossless::new()),
+        Box::new(crate::algorithms::control::MPC::new()),
+    );
+    near(fsm.propulsion_parameters().specific_impulse_s, source.propulsion.isp_s.unwrap());
 }

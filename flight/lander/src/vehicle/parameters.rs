@@ -40,6 +40,21 @@ pub struct TvcParameters {
     pub max_angle_step_rad: f64,
     pub max_thrust_step_n: f64,
     pub jog_max_thrust_n: f64,
+    /// Gimbal point to vehicle CoM along the thrust axis, full and empty [m]. None if unknown.
+    pub lever_arm_wet_m: Option<f64>,
+    pub lever_arm_dry_m: Option<f64>,
+}
+
+impl TvcParameters {
+    /// Lever arm interpolated by the remaining propellant fraction (0 empty, 1 full).
+    pub fn lever_arm_m(&self, propellant_fraction: f64) -> Option<f64> {
+        let f = propellant_fraction.clamp(0.0, 1.0);
+        match (self.lever_arm_dry_m, self.lever_arm_wet_m) {
+            (Some(dry), Some(wet)) => Some(dry + f * (wet - dry)),
+            (Some(arm), None) | (None, Some(arm)) => Some(arm),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Editable vehicle description. All masses are kg, thrusts N, angles rad, and
@@ -53,9 +68,10 @@ pub struct VehicleParameters {
     pub descent_max_velocity_m_s: f64,
 }
 
+/// The full-scale vehicle from the `vehicle` crate (`vehicle/full-scale.toml`).
 impl Default for VehicleParameters {
     fn default() -> Self {
-        super::profiles::old_monarch()
+        super::profiles::full_scale()
     }
 }
 

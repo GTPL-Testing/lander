@@ -1,16 +1,20 @@
 # Vehicle configuration
 
 Define masses, engine feeds and actuator settings with `VehicleParameters`.
-Start from `profiles::monarch()` and replace the engine, feed-throttle or TVC
-models when your vehicle needs different behavior. Values use SI units.
+Values use SI units.
 
-- `profiles::old_monarch()` preserves the old flight-software 80/50 kg defaults
-  and fixed controller inertia. Compatibility constructors and `Default` use it.
+- `profiles::full_scale()` is the default (`VehicleParameters::default()` and every
+  compatibility constructor). It is built from the repository's single source of
+  vehicle parameters, the `vehicle` crate (`vehicle/full-scale.toml`): wet/dry mass,
+  dry/wet inertia (interpolated by remaining propellant), thrust range, Isp, gimbal
+  limit and gimbal lever arm. Change the TOML file, not this module.
+  `profiles::from_vehicle_params(&vehicle::monoprop())` works for other vehicle files.
+- `profiles::old_monarch()` keeps the old hardcoded 80/50 kg, 300 to 1000 N, Isp 180 s
+  values and frame-only inertia, for regression comparisons only.
 - `profiles::monarch()` separates the frame, N₂ storage, single nitrous tank and
   engine. Liquid level moves the tank CoM; tank and engine inertia update with
   remaining contents. Total vehicle CoM/inertia are calculated from these parts.
-- Edit [profiles/old_monarch.rs](profiles/old_monarch.rs) or
-  [profiles/monarch.rs](profiles/monarch.rs). **TODO:** replace the combined N₂
+- [profiles/monarch.rs](profiles/monarch.rs) is a component-level breakdown. **TODO:** replace the combined N₂
   placeholder with individual tanks using accurate masses, positions and inertias.
   Those individual measurements are not yet available.
 

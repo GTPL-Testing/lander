@@ -642,9 +642,10 @@ mod tests {
         let out = fsm.step(&sensors(1.1)).unwrap();
         assert!((out[0] - 15.0_f64.to_radians()).abs() < 1e-9, "gimbal clamped to 15 deg");
         assert!((out[1] + 0.1).abs() < 1e-6);
-        assert_eq!(out[2], 1200.0);
+        let max_thrust = vehicle::full_scale().propulsion.max_thrust_n;
+        assert_eq!(out[2], max_thrust, "thrust clamped to the vehicle's maximum");
         assert_eq!(out[3], 1.0);
-        assert_eq!(fsm.get_state().last_thrust, 1200.0);
+        assert_eq!(fsm.get_state().last_thrust, max_thrust);
         assert_eq!(fsm.get_state().last_rcs_command, 1.0);
 
         // Deadman: not refreshed for more than 0.5 s

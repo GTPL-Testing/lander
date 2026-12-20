@@ -85,8 +85,7 @@ pub struct JogSetpoint {
 }
 
 pub const JOG_TIMEOUT_S: f64 = 0.5;
-pub const JOG_MAX_GIMBAL_RAD: f64 = 15.0 * std::f64::consts::PI / 180.0;
-pub const JOG_MAX_THRUST_N: f64 = 1200.0;
+/// How long the FSM tolerates having no valid IMU sample [s]. The IMU is flight
 /// critical, but drivers return no sample on ticks where nothing new has arrived, so a single empty
 /// tick must not end the flight. Within this window the last valid sample is held.
 pub const IMU_TIMEOUT_S: f64 = 1.0;
@@ -101,9 +100,10 @@ pub struct PropulsionParameters {
     pub specific_impulse_s: f64,
 }
 
+/// The full-scale vehicle's Isp from the `vehicle` crate.
 impl Default for PropulsionParameters {
     fn default() -> Self {
-        Self { specific_impulse_s: 180.0 }
+        Self { specific_impulse_s: vehicle::full_scale().propulsion.isp_s.unwrap_or(f64::INFINITY) }
     }
 }
 

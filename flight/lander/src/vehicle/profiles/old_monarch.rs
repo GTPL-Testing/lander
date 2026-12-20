@@ -5,8 +5,8 @@ use super::super::{
 };
 use crate::state::PropulsionParameters;
 
-/// Original flight-software defaults: 80 kg wet, 50 kg dry and fixed inertia.
-/// This is the control-loop baseline, not the simulator's physical mass model.
+/// Original hardcoded flight-software values: 80 kg wet, 50 kg dry, frame-only inertia, Isp 180 s.
+/// Kept for regression comparisons only; the default is `full_scale()` from the vehicle crate.
 pub fn old_monarch() -> VehicleParameters {
     // Preserve the original aggregate estimator for compatibility comparisons.
     let mut component = MassComponent::new("vehicle", 50.0, 30.0);
@@ -19,7 +19,7 @@ pub fn old_monarch() -> VehicleParameters {
             name: "main engine".into(),
             min_thrust_n: 300.0,
             max_thrust_n: 1000.0,
-            propulsion: PropulsionParameters::default(),
+            propulsion: PropulsionParameters { specific_impulse_s: 180.0 },
             feeds: vec![PropellantFeed::new("vehicle", 1.0)],
         }],
         tvc: TvcParameters {
@@ -27,6 +27,9 @@ pub fn old_monarch() -> VehicleParameters {
             max_angle_step_rad: 2.0_f64.to_radians(),
             max_thrust_step_n: 40.0,
             jog_max_thrust_n: 1200.0,
+            // The value MPC hardcodes (gnc/control/MPC mpc_crate.rs).
+            lever_arm_wet_m: Some(0.286),
+            lever_arm_dry_m: Some(0.286),
         },
         ascent_max_velocity_m_s: 50.0,
         descent_max_velocity_m_s: 15.0,

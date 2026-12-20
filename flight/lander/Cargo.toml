@@ -17,6 +17,8 @@ ndarray.workspace = true
 ndarray-linalg.workspace = true
 optimization_engine.workspace = true
 rust-ekf.workspace = true
+# Single source of vehicle parameters (vehicle/*.toml).
+vehicle.workspace = true
 rust_lossless.workspace = true
 MPC.workspace = true
 serde = { workspace = true, features = ["std"] }
