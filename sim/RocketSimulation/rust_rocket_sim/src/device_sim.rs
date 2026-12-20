@@ -93,12 +93,15 @@ Mag units are in teslas
 #[derive(Debug, Clone)]
 pub struct IMU {
     noise_seed: Option<u64>,
+    /// Noise density, (m/s^2)/sqrt(Hz): divided by sqrt(sample interval) per sample.
     pub accel_noise_sigma: Vector3<f64>,
     pub accel_offset: Vector3<f64>,
 
+    /// Noise density, (rad/s)/sqrt(Hz): divided by sqrt(sample interval) per sample.
     pub gyro_noise_sigma: Vector3<f64>,
     pub gyro_drift: Vector3<f64>,
 
+    /// Per-sample 1-sigma [T], matching the navigator's magnetometer R.
     pub mag_noise_sigma: Vector3<f64>,
     pub mag_offset: Vector3<f64>,
     pub earth_mag: Vector3<f64>,
@@ -187,11 +190,8 @@ impl IMU {
 
 
         // 2. GYROSCOPE
-        // Gyros measure angular velocity directly in the Body Frame.
-        // Usually no rotation needed if input is already body rates.
-        let ang_vel_body = attitude.inverse_transform_vector(&ang_vel);
-
-        let measured_gyro = ang_vel_body 
+        // `ang_vel` is already the body rate (Rocket integrates attitude * exp(w dt)), so no rotation.
+        let measured_gyro = ang_vel 
             + self.gyro_drift 
             + sensor_noise_3d(&(self.gyro_noise_sigma / dt_sqrt), self.noise_seed, system_time, 1, &mut rng);
 
@@ -200,9 +200,11 @@ impl IMU {
         // Rotates the known Earth magnetic vector (World) into the Body frame.
         let mag_body = attitude.inverse_transform_vector(&self.earth_mag);
         
+        // mag_noise_sigma is a per-sample standard deviation (what the navigator's R assumes),
+        // not a density like the accel and gyro sigmas, so it is not scaled by the sample interval.
         let measured_mag = mag_body 
             + self.mag_offset 
-            + sensor_noise_3d(&(self.mag_noise_sigma / dt_sqrt), self.noise_seed, system_time, 2, &mut rng);
+            + sensor_noise_3d(&self.mag_noise_sigma, self.noise_seed, system_time, 2, &mut rng);
 
         self.last_reading = IMUReading {
             accel: measured_accel,
@@ -250,7 +252,9 @@ impl GPS {
     }
 
     pub fn default() -> Self {
-        let gps_position_noise_sigma = Vector3::zeros();
+        // Per-axis 1-sigma [m]. sqrt(0.2): the variance flight/lander's navigator assumes for GPS.
+        // A standalone receiver is worse (1-3 m); RTK is better (cm).
+        let gps_position_noise_sigma = Vector3::repeat(0.2_f64.sqrt());
         let gps_position_offset = Vector3::zeros();
         let gps_update_rate = 5.0;
 
@@ -319,7 +323,9 @@ impl UWB {
     }
 
     pub fn default() -> Self {
-        let uwb_position_noise_sigma = Vector3::zeros();
+        // Per-axis 1-sigma [m]. sqrt(0.01): the variance flight/lander's navigator assumes for UWB,
+        // about what DW1000-class ranging gives after multilateration.
+        let uwb_position_noise_sigma = Vector3::repeat(0.01_f64.sqrt());
         let uwb_position_offset = Vector3::zeros();
         let uwb_origin = Vector3::zeros();
         let uwb_range = 8.0;
@@ -867,4 +873,66 @@ mod acquisition_tests {
   u.update(Vector3::zeros(),0.43); assert_eq!(u.acquired_at,Some(0.21));
   u.update(Vector3::zeros(),0.64); assert_eq!(u.acquired_at,Some(0.64));
  }
+}
+
+#[cfg(test)]
+mod imu_frame_tests {
+    use super::*;
+
+    fn quiet_imu() -> IMU {
+        let mut imu = IMU::default();
+        imu.accel_noise_sigma = Vector3::zeros();
+        imu.gyro_noise_sigma = Vector3::zeros();
+        imu.mag_noise_sigma = Vector3::zeros();
+        imu
+    }
+
+    #[test]
+    fn gyro_reports_the_body_rate_unrotated_at_any_attitude() {
+        let mut imu = quiet_imu();
+        // 90 deg about z, then tilted: any rotation of the body rate would show up here
+        let attitude = UnitQuaternion::from_euler_angles(0.3, -0.4, std::f64::consts::FRAC_PI_2);
+        let body_rate = Vector3::new(0.1, -0.2, 0.3);
+        let reading = imu.update(Vector3::zeros(), body_rate, attitude, 1.0);
+        assert!((reading.gyro - body_rate).norm() < 1e-12, "gyro {:?}", reading.gyro);
+    }
+
+    #[test]
+    fn accelerometer_and_magnetometer_rotate_world_vectors_into_the_body() {
+        let mut imu = quiet_imu();
+        let attitude = UnitQuaternion::from_euler_angles(0.3, -0.4, 1.2);
+        let reading = imu.update(Vector3::zeros(), Vector3::zeros(), attitude, 1.0);
+        let expected_accel = attitude.inverse_transform_vector(&Vector3::new(0.0, 0.0, 9.81));
+        assert!((reading.accel - expected_accel).norm() < 1e-12);
+        let expected_mag = attitude.inverse_transform_vector(&imu.earth_mag);
+        assert!((reading.mag - expected_mag).norm() < 1e-18);
+    }
+
+    #[test]
+    fn magnetometer_noise_is_per_sample_and_independent_of_rate() {
+        let samples = 4000;
+        let spread = |update_rate: f64| {
+            let mut imu = IMU::default();
+            imu.update_rate = update_rate;
+            let mut sum_sq = 0.0;
+            for k in 1..=samples {
+                let t = k as f64 / update_rate;
+                let reading = imu.update(Vector3::zeros(), Vector3::zeros(), UnitQuaternion::identity(), t);
+                sum_sq += (reading.mag.x - imu.earth_mag.x).powi(2);
+            }
+            (sum_sq / samples as f64).sqrt()
+        };
+        let sigma = IMU::default().mag_noise_sigma.x;
+        for rate in [100.0, 300.0, 1000.0] {
+            let measured = spread(rate);
+            assert!((measured / sigma - 1.0).abs() < 0.1, "rate {rate}: sigma {measured} vs {sigma}");
+        }
+    }
+
+    #[test]
+    fn position_sensors_default_to_nonzero_noise() {
+        assert!(GPS::default().pos_noise_sigma.min() > 0.0);
+        assert!(UWB::default().pos_noise_sigma.min() > 0.0);
+        assert!(UWB::default().pos_noise_sigma.max() < GPS::default().pos_noise_sigma.min());
+    }
 }

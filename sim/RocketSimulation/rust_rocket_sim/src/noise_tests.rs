@@ -3,7 +3,7 @@ use crate::noise;
 use nalgebra::{UnitQuaternion, Vector3};
 
 #[test]
-fn imu_seed_repeats_samples_preserves_hold_and_uses_existing_dt_scaling() {
+fn imu_seed_repeats_samples_preserves_hold_and_scales_density_noise_by_dt() {
     let mut a = IMU::default();
     let mut b = IMU::default();
     let seed = noise::sensor_seed(20261103, noise::IMU);
@@ -44,7 +44,7 @@ fn imu_seed_repeats_samples_preserves_hold_and_uses_existing_dt_scaling() {
                 assert!((ra.accel[axis] - expected).abs() < 1e-14);
                 let expected_gyro = a.gyro_noise_sigma[axis] / 0.01_f64.sqrt() * gyro_z[axis];
                 let expected_mag =
-                    a.earth_mag[axis] + a.mag_noise_sigma[axis] / 0.01_f64.sqrt() * mag_z[axis];
+                    a.earth_mag[axis] + a.mag_noise_sigma[axis] * mag_z[axis];
                 assert!((ra.gyro[axis] - expected_gyro).abs() < 1e-14);
                 assert!((ra.mag[axis] - expected_mag).abs() < 1e-18);
             }
