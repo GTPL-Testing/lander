@@ -1,8 +1,9 @@
 //! In-process stand-ins for both Arduinos (`--fake-arduino`), speaking the sketch's protocol
 //! closely enough to test everything above the serial layer on a laptop.
 //!
-//! Quirks reproduced on purpose: the `connected` banner on open, the 10 ms framing rule
-//! (a second command inside 10 ms is merged with the first and lost), the loadcell board
+//! Quirks reproduced on purpose: the `connected` banner on open, the old sketch's 10 ms framing
+//! rule (a second command inside 10 ms is merged with the first and lost; the current sketch
+//! frames by `\n`, so this is stricter than the hardware and checks gs-stand's spacing), the loadcell board
 //! ignoring actuation commands and vice versa, `<name> loadcell ready` after setup, and a
 //! ~10 Hz stream once `begin` is sent. Load-cell values respond to OMV/MTV/PUMV so plots move.
 
@@ -44,8 +45,8 @@ pub struct FakeWorld {
 }
 
 impl FakeWorld {
-    /// The sketch's `setup_starting_states(COLDFLOW)`: everything LOW except OVENT/PUVENT
-    /// (HIGH == closed for those) and OISO_CLOSE HIGH.
+    /// The sketch's `setup_starting_states(COLDFLOW)`: everything closed (OVENT, PUVENT and
+    /// PUISO HIGH, the rest LOW) and OISO_CLOSE HIGH.
     pub fn arduino_boot_state(&mut self) {
         self.omv_open = false;
         self.puiso_open = false;
@@ -141,10 +142,9 @@ impl FakeBoard {
         let status = |name: &str, level: bool| format!("{name} is {}", level as u8);
         let mut replies: Vec<String> = Vec::new();
         match device {
-            "omv" | "puiso" | "igv" | "ofill" | "lfvent" | "pufill" | "pumv" => {
+            "omv" | "igv" | "ofill" | "lfvent" | "pufill" | "pumv" => {
                 let slot: &mut bool = match device {
                     "omv" => &mut w.omv_open,
-                    "puiso" => &mut w.puiso_open,
                     "igv" => &mut w.igv_open,
                     "ofill" => &mut w.ofill_open,
                     "lfvent" => &mut w.lfvent_open,
@@ -159,16 +159,16 @@ impl FakeBoard {
                     _ => {}
                 }
             }
-            "ovent" | "puvent" => {
-                let slot: &mut bool = if device == "ovent" {
-                    &mut w.ovent_open
-                } else {
-                    &mut w.puvent_open
+            "ovent" | "puvent" | "puiso" => {
+                let slot: &mut bool = match device {
+                    "ovent" => &mut w.ovent_open,
+                    "puvent" => &mut w.puvent_open,
+                    _ => &mut w.puiso_open,
                 };
                 match action {
                     "open" => *slot = true,
                     "close" => *slot = false,
-                    // HIGH == closed for the vents
+                    // HIGH == closed for the vents and (since 2026-11-05) PUISO
                     "status" => replies.push(status(&device.to_uppercase(), !*slot)),
                     _ => {}
                 }
@@ -212,16 +212,16 @@ impl FakeBoard {
                     w.puiso_open = false;
                     w.igv_open = false;
                     w.ofill_open = false;
-                    w.lfvent_open = false;
                     w.pufill_open = false;
                     w.oiso_close_pin = true;
                     w.oiso_open_pin = false;
                     w.pumv_open = false;
                     w.kaboom = false;
                     w.sync = false;
-                    // LOW == open for the vents
+                    // All three vents open: the sketch's full safe state.
                     w.ovent_open = true;
                     w.puvent_open = true;
+                    w.lfvent_open = true;
                 }
                 "default" => w.arduino_boot_state(),
                 _ => {}
@@ -405,6 +405,23 @@ mod tests {
         sleep(Duration::from_millis(5));
         // Vent open == pin LOW == 0
         assert_eq!(b.poll_lines().unwrap(), vec!["OVENT is 0".to_string()]);
+        // PUISO: boot closed == pin HIGH == 1; open == LOW == 0 (since 2026-11-05).
+        sleep(Duration::from_millis(30));
+        b.write_cmd("puiso status").unwrap();
+        sleep(Duration::from_millis(5));
+        assert_eq!(b.poll_lines().unwrap(), vec!["PUISO is 1".to_string()]);
+        sleep(Duration::from_millis(30));
+        b.write_cmd("puiso open").unwrap();
+        sleep(Duration::from_millis(30));
+        b.write_cmd("puiso status").unwrap();
+        sleep(Duration::from_millis(5));
+        assert_eq!(b.poll_lines().unwrap(), vec!["PUISO is 0".to_string()]);
+        // reset all: the full safe state, LFVENT open too.
+        sleep(Duration::from_millis(30));
+        b.write_cmd("reset all").unwrap();
+        let w = world.lock().unwrap();
+        assert!(w.ovent_open && w.puvent_open && w.lfvent_open);
+        assert!(!w.puiso_open && !w.omv_open && !w.kaboom);
     }
 
     #[test]

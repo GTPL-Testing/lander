@@ -5,8 +5,11 @@ them over the same UDP protocol as the vehicle, so the bridge and the web UI dri
 with `Stand(...)` commands and get `StandTelemetry` / `StandStatus` / `Event`s back. Timed
 sequences (hotfire, cold flow, RCS, igniter check) are TOML files in `stand/sequences/`.
 
-The Arduino sketch (`stand/arduino/test_stand/test_stand.ino`) is unchanged; gs-stand
-speaks its protocol exactly. The legacy Python procedures are replaced:
+gs-stand needs the Arduino sketch from this repo (`stand/arduino/test_stand/test_stand.ino`, see
+`stand/arduino/README.md`): it ends commands with `\n`, which the older sketch does not
+understand. The legacy Python procedures are replaced (they stay in `stand/legacy-python/` as
+reference; making gs-stand the canonical runner is the recommended direction, not yet a
+confirmed team decision):
 
 | Legacy | Now |
 |---|---|
@@ -131,9 +134,9 @@ safing list and go Safe (`armed_on_loss = "safe"`); while in Sequence log a Crit
 keep going (`sequence_on_loss = "log"`), because a hotfire must not be killed by WiFi. Both are
 configurable.
 
-Serial: commands are written as one `write_all` + flush with no terminator, at least
-`min_command_gap_ms` (30) apart per board, because the sketch frames by a 10 ms silence and
-drains its buffer after each command. After (re)connect gs-stand waits for `connected`, sends a
+Serial: each command is written as one `write_all` of `"<device> <action>\n"` + flush, at least
+`min_command_gap_ms` (30) apart per board. The sketch reads to the newline; the spacing is kept
+so a slow board is never flooded. After (re)connect gs-stand waits for `connected`, sends a
 throwaway `sync status` (which also identifies the board), then `<name> setup` for each load cell
 with `setup_on_connect`. The actuation board is probed with `sync status` once a second when idle
 (never during a sequence); three misses close and reopen the port.

@@ -327,11 +327,11 @@ impl Stand {
         fx.push(Effect::Event(Severity::Info, "safing list".into()));
         if self.rules.use_reset_all {
             fx.push(Effect::Serial(Role::Actuation, "reset all".into()));
-            // What `reset all` does on the sketch: every valve LOW (closed), vents LOW (open),
-            // OISO driven closed, KABOOM and SYNC LOW.
+            // What `reset all` does on the sketch: feed and pressurant valves closed, all three
+            // vents open, OISO driven closed, KABOOM and SYNC LOW.
             for (id, _) in STAND_VALVES {
                 let state = match id {
-                    ValveId::OVnt | ValveId::PuVnt => ValveState::Open,
+                    ValveId::OVnt | ValveId::PuVnt | ValveId::LfVnt => ValveState::Open,
                     _ => ValveState::Closed,
                 };
                 self.valves.insert(*id, state);
@@ -480,8 +480,8 @@ impl Stand {
         self.daq_sync_on = false;
         fx.push(Effect::Event(
             Severity::Warning,
-            "actuation Arduino connected: boot state has OVENT/PUVENT CLOSED and OISO driving \
-             closed; valves Unknown until commanded (Disarm runs the safing list)"
+            "actuation Arduino connected: boot state has OVENT/PUVENT CLOSED, PUISO closed and \
+             OISO driving closed; valves Unknown until commanded (Disarm runs the safing list)"
                 .into(),
         ));
         self.set_mode(StandMode::Safe, &mut fx);

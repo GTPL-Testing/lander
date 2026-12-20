@@ -17,9 +17,11 @@ port = 8889
 actuation_port = "auto"        # legacy: /dev/ttyACM0 (procedure.py)
 loadcell_port = "auto"         # legacy: /dev/ttyACM1
 baud = 115200                  # test_stand.ino Serial.begin(115200)
-# The sketch frames a command by 10 ms of silence (Serial.setTimeout(10) + readString()) and
-# then drains its input buffer, so two commands closer than that merge into garbage. The legacy
-# scripts worked around this by sending critical commands twice; we space them instead.
+# gs-stand ends every command with '\n' and the sketch reads up to it (readStringUntil). This
+# needs the sketch from this repo: the older sketch framed by 10 ms of silence, read "omv open\n"
+# as action "open\n", matched nothing, and so never even answered the `sync status` probe (the
+# boards then never come up, which fails closed). Commands are still spaced, as before, so a
+# slow or older board is not flooded.
 min_command_gap_ms = 30
 connect_timeout_s = 4.0        # wait for "connected" after the DTR reset
 probe_timeout_s = 1.5          # wait for "SYNC is N" after the identifying "sync status"
@@ -60,16 +62,19 @@ setup_on_connect = false       # rcs_procedure.py sets this one up instead; enab
 
 [valves]
 oiso_travel_s = 21.0           # hotfire.txt: "open OISO, wait 21 seconds"; reported Unknown meanwhile
-# De-energized (fail) state per valve, from test_stand.ino: "only ovent and puvent have
-# HIGH == closed"; everything else HIGH == open. OISO is a motorized ball valve driven by two
-# pins and simply stops where it is when both are LOW. Informational.
+# State of each valve with its Arduino pin LOW (board unpowered, in reset, or crashed), from the
+# polarity in test_stand.ino: OVENT, PUVENT and, since the 2026-11-05 rewiring (commit a5268da),
+# PUISO are LOW == open; everything else is HIGH == open. So PUISO now OPENS if the relay board
+# loses power: the pressurant isolation valve fails open. OISO is a motorized ball valve driven
+# by two pins and stops where it is when both are LOW. Informational; nothing acts on it.
+# Bench check this against the relay board before the next test.
 [valves.fail_state]
 omv = "closed"
 igv = "closed"
 ofill = "closed"
 pumv = "closed"
 pufill = "closed"
-puiso = "closed"
+puiso = "open"
 lfvnt = "closed"
 ovnt = "open"
 puvnt = "open"
@@ -77,12 +82,14 @@ oiso = "holds"
 
 [safing]
 # docs/DESIGN.md: OMV, IGV, OFILL, PUMV, PUISO, PUFILL closed; igniter off; MTV 0 %; vents
-# (OVENT, PUVENT, LFVENT) opened. The sketch's `reset all` does exactly that except LFVENT
-# (it leaves LFVENT LOW = closed), so it is sent first as one atomic command and the explicit
-# list follows. Note the legacy "exit" path only closed OFILL and IGV (`shutdown begin`).
+# (OVENT, PUVENT, LFVENT) opened. The sketch's `reset all` does exactly that in one command
+# (LFVENT included since this repo's sketch; the older one left LFVENT closed), so it is sent
+# first and the explicit list follows for the log and for anything `reset all` misses.
+# Note the legacy "exit" path only closed OFILL and IGV (`shutdown begin`).
 use_reset_all = true
 # Do NOT drive anything when the actuation board (re)connects. Opening the port resets the
-# Arduino, whose setup() puts OVENT/PUVENT HIGH (CLOSED) and drives OISO closed; running the
+# Arduino, whose setup() puts OVENT/PUVENT HIGH (CLOSED), PUISO HIGH (closed) and drives OISO
+# closed; running the
 # safing list here would then reopen the vents, and a software restart on a pressurised stand
 # should not do that on its own. Disarm in Safe mode runs the list explicitly.
 on_connect = false

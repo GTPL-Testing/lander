@@ -1,7 +1,8 @@
 //! The sketch's serial protocol (`stand/arduino/test_stand/test_stand.ino`).
 //!
-//! Commands are ASCII `"<device> <action>"` with **no terminator**; the sketch frames by a
-//! 10 ms silence, then drains anything else in its buffer. Replies are `println` lines:
+//! Commands are ASCII `"<device> <action>\n"` ([`frame`]); the sketch reads up to the newline
+//! (`readStringUntil('\n')`) and trims. The older sketch framed by 10 ms of silence and would
+//! not match a `\n`-terminated command at all, so this needs the sketch from this repo. Replies are `println` lines:
 //! `connected` at reset, `<name> loadcell ready` after setup, `<DEVICE> is <0|1>` on status,
 //! and load-cell streams like `engine:1.23 nitrous:4.56`.
 
@@ -118,10 +119,18 @@ impl LineParser {
     }
 }
 
+/// Bytes on the wire for one command: the text and a `\n` terminator.
+pub fn frame(cmd: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(cmd.len() + 1);
+    out.extend_from_slice(cmd.trim_end_matches(['\r', '\n']).as_bytes());
+    out.push(b'\n');
+    out
+}
+
 /// One serial (or fake) port.
 pub trait Board: Send {
     fn path(&self) -> &str;
-    /// Write one framed command. No terminator: the sketch frames by silence.
+    /// Write one command. `cmd` is the bare text; real ports send [`frame`]`(cmd)`.
     fn write_cmd(&mut self, cmd: &str) -> io::Result<()>;
     /// Complete lines received since the last call. `Err` means the link is gone.
     fn poll_lines(&mut self) -> io::Result<Vec<String>>;
@@ -200,7 +209,8 @@ impl Board for SerialBoard {
     }
 
     fn write_cmd(&mut self, cmd: &str) -> io::Result<()> {
-        self.port.write_all(cmd.as_bytes())?;
+        // One write_all so the command and its newline leave together.
+        self.port.write_all(&frame(cmd))?;
         self.port.flush()
     }
 
@@ -276,6 +286,13 @@ mod tests {
         );
         assert!(parse_loadcell_line("connected").is_empty());
         assert!(parse_loadcell_line("").is_empty());
+    }
+
+    #[test]
+    fn commands_are_newline_terminated_once() {
+        assert_eq!(frame("omv open"), b"omv open\n".to_vec());
+        assert_eq!(frame("sync status\n"), b"sync status\n".to_vec());
+        assert_eq!(frame("reset all\r\n"), b"reset all\n".to_vec());
     }
 
     #[test]

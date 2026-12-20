@@ -47,8 +47,8 @@ pub struct SerialConfig {
     pub actuation_port: String,
     pub loadcell_port: String,
     pub baud: u32,
-    /// The sketch frames commands by a 10 ms silence (`Serial.setTimeout(10)` + `readString()`)
-    /// and drains its input after each command, so back-to-back writes merge or vanish.
+    /// Minimum spacing between commands to one board. Commands are `\n`-terminated now, but
+    /// spacing them keeps a slow board (or the old silence-framed sketch) from merging them.
     pub min_command_gap_ms: u64,
     /// How long to wait for the sketch's `connected` banner after opening (DTR reset).
     pub connect_timeout_s: f64,
@@ -140,18 +140,17 @@ impl LoadcellConfig {
 pub struct ValvesConfig {
     /// OISO is a motorized ball valve; hotfire.txt says ~21 s per stroke.
     pub oiso_travel_s: f64,
-    /// De-energized state of each valve, for the record. From the sketch: OVENT and PUVENT
-    /// are `HIGH == closed` (normally open); every other valve is `HIGH == open`.
+    /// State of each valve with its pin LOW, for the record. From the sketch: OVENT, PUVENT
+    /// and (since 2026-11-05) PUISO are `LOW == open`; every other valve is `HIGH == open`.
     pub fail_state: BTreeMap<String, String>,
 }
 impl Default for ValvesConfig {
     fn default() -> Self {
         let mut fail_state = BTreeMap::new();
-        for v in [
-            "omv", "igv", "ofill", "pumv", "pufill", "puiso", "lfvnt",
-        ] {
+        for v in ["omv", "igv", "ofill", "pumv", "pufill", "lfvnt"] {
             fail_state.insert(v.to_string(), "closed".to_string());
         }
+        fail_state.insert("puiso".into(), "open".into());
         fail_state.insert("ovnt".into(), "open".into());
         fail_state.insert("puvnt".into(), "open".into());
         fail_state.insert("oiso".into(), "holds".into());
@@ -165,9 +164,10 @@ impl Default for ValvesConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SafingConfig {
-    /// Send the sketch's `reset all` first: one command that drops every output, igniter and
-    /// DAQ sync included, and opens OVENT/PUVENT. The explicit list follows for anything it
-    /// does not cover (LFVENT open) and so the log shows each valve.
+    /// Send the sketch's `reset all` first: one command that puts every output in the safe
+    /// state (igniter and DAQ sync off, feed and pressurant closed, OVENT/PUVENT/LFVENT open).
+    /// The explicit list follows so the log shows each valve and an older sketch, whose
+    /// `reset all` left LFVENT closed, still ends safe.
     pub use_reset_all: bool,
     /// Run the safing list when the actuation board (re)connects. Off by default: the
     /// Arduino's own reset just closed the vents and started closing OISO, and the operator
