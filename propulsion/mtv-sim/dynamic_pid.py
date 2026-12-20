@@ -1394,6 +1394,19 @@ def compute_chamber_state_from_mdot(
 
 @dataclass
 class PIDController:
+    """PID with derivative on measurement and rate-limit-aware anti-windup.
+
+    * Derivative acts on -d(measurement)/dt, not d(error)/dt, so a step in the
+      setpoint (the thrust schedule) does not produce a derivative kick.
+    * The output is clipped to [output_min, output_max] intersected with the
+      rate-limit window [prev_output - rate*dt, prev_output + rate*dt]. When
+      that combined window saturates the output in the direction the error
+      pushes, the integrator is clamped so the unsaturated output just reaches
+      the window edge (it may still grow toward it, it is never pulled back by
+      the clamp). The integral therefore tracks what the rate-limited output
+      can actually do instead of winding up behind it.
+    """
+
     kp: float
     ki: float
     kd: float
@@ -1406,12 +1419,23 @@ class PIDController:
 
     integral: float = 0.0
     prev_error: Optional[float] = None
+    prev_measurement: Optional[float] = None
     prev_output: Optional[float] = None
 
     def reset(self, initial_output: float = 0.0) -> None:
         self.integral = 0.0
         self.prev_error = None
+        self.prev_measurement = None
         self.prev_output = initial_output
+
+    def output_window(self, dt: float) -> Tuple[float, float]:
+        """Output limits for this step, including the rate limit."""
+        lo, hi = self.output_min, self.output_max
+        if self.rate_limit_pct_per_s is not None and self.prev_output is not None:
+            max_delta = self.rate_limit_pct_per_s * dt
+            lo = max(lo, self.prev_output - max_delta)
+            hi = min(hi, self.prev_output + max_delta)
+        return lo, hi
 
     def update(
         self,
@@ -1427,33 +1451,30 @@ class PIDController:
 
         error = self.setpoint - measurement
 
-        if self.prev_error is None:
+        # Derivative on measurement (equal to d(error)/dt for a constant setpoint).
+        if self.prev_measurement is None:
             derivative = 0.0
         else:
-            derivative = (error - self.prev_error) / dt
+            derivative = -(measurement - self.prev_measurement) / dt
 
-        # Compute unsaturated output using the current (pre-update) integral so that
-        # the anti-windup check can reference it before deciding whether to accumulate.
-        u_unsat = self.kp * error + self.ki * self.integral + self.kd * derivative
+        lo, hi = self.output_window(dt)
+        p_term = self.kp * error
+        d_term = self.kd * derivative
 
-        integral_candidate = self.integral + error * dt
-        integral_candidate = float(np.clip(integral_candidate, self.integral_min, self.integral_max))
+        integral_candidate = float(np.clip(self.integral + error * dt, self.integral_min, self.integral_max))
+        u_candidate = p_term + self.ki * integral_candidate + d_term
+        if self.ki > 0.0 and u_candidate > hi and error > 0.0:
+            # Let the integral grow only as far as the window allows, never shrink it here.
+            integral_candidate = max(min(integral_candidate, (hi - p_term - d_term) / self.ki), self.integral)
+        elif self.ki > 0.0 and u_candidate < lo and error < 0.0:
+            integral_candidate = min(max(integral_candidate, (lo - p_term - d_term) / self.ki), self.integral)
+        self.integral = integral_candidate
 
-        pushing_high = (u_unsat > self.output_max) and (error > 0.0)
-        pushing_low = (u_unsat < self.output_min) and (error < 0.0)
-
-        if not (pushing_high or pushing_low):
-            self.integral = integral_candidate
-
-        u_unsat = self.kp * error + self.ki * self.integral + self.kd * derivative
-        u_cmd = float(np.clip(u_unsat, self.output_min, self.output_max))
-
-        if self.rate_limit_pct_per_s is not None and self.prev_output is not None:
-            max_delta = self.rate_limit_pct_per_s * dt
-            u_cmd = float(np.clip(u_cmd, self.prev_output - max_delta, self.prev_output + max_delta))
-            u_cmd = float(np.clip(u_cmd, self.output_min, self.output_max))
+        u_unsat = p_term + self.ki * self.integral + d_term
+        u_cmd = float(np.clip(u_unsat, lo, hi))
 
         self.prev_error = error
+        self.prev_measurement = measurement
         self.prev_output = u_cmd
 
         return {
@@ -1462,6 +1483,7 @@ class PIDController:
             "integral": self.integral,
             "derivative": derivative,
         }
+
 
 def thrust_to_pc_target_bar(
     thrust_target_n: float,
