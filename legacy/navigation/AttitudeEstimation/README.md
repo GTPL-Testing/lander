@@ -1,3 +1,5 @@
+> Archived. See [`../README.md`](../README.md) for the known bugs in these prototypes before using any of them; the live estimator is `gnc/navigation/AttitudeEstimation/rust-ekf`.
+
 # Attitude Estimation Folder
 This folder contains many previous files on various methods of attitude estimation from sensor fusion of data from an IMU. This will merely cover the purpose of each of the program files contained in the `Sensing&Controls/AttitudeEstimation/` folder itself. Explanation of the `ekf` and `rust-ekf` folders within the main directory will be left to their resctive README files, while the `TestBenches` folder should be considered deprecated and unnecessary for understanding the larger project within this folder.
 
