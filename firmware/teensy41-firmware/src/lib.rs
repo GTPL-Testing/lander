@@ -9,5 +9,6 @@ pub mod esc_usb;
 pub mod esp32_uart;
 pub mod link;
 pub mod runtime;
+pub mod safe_state;
 pub mod sensors;
 pub mod tvc_tuning;

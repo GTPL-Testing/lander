@@ -229,7 +229,7 @@ fn pwm_counts_per_cycle(config: EscPwmConfig) -> i16 {
     counts as i16
 }
 
-fn pulse_to_counts(config: EscPwmConfig, pulse_us: u16) -> i16 {
+pub(crate) fn pulse_to_counts(config: EscPwmConfig, pulse_us: u16) -> i16 {
     let pwm_hz = board::IPG_FREQUENCY / config.prescaler.divider();
     let counts = ((pwm_hz as u64) * (pulse_us as u64) / 1_000_000_u64) as i32;
     assert!(counts > 0);
@@ -684,7 +684,7 @@ fn servo_counts_per_cycle(config: TvcServoConfig) -> i16 {
     counts as i16
 }
 
-fn servo_pulse_to_counts(config: TvcServoConfig, pulse_us: u16) -> i16 {
+pub(crate) fn servo_pulse_to_counts(config: TvcServoConfig, pulse_us: u16) -> i16 {
     let pwm_hz = board::IPG_FREQUENCY / config.prescaler.divider();
     let counts = ((pwm_hz as u64) * (pulse_us as u64) / 1_000_000_u64) as i32;
     assert!(counts > 0);
