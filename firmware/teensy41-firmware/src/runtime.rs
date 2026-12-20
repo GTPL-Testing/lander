@@ -12,10 +12,12 @@ use monoprop_flight_core::orchestrator::{
 use monoprop_flight_core::scheduler::Scheduler;
 use monoprop_flight_core::traits::GuidancePlanner;
 
-pub const DEFAULT_SINGLE_COMMAND_TIMEOUT_US: u64 = 250_000;
+pub const DEFAULT_SINGLE_COMMAND_TIMEOUT_US: u64 = CONFIG.link_command_timeout_us;
 pub const DEFAULT_MPC_HORIZON_TIMEOUT_US: u64 = (MPC_HORIZON_STEPS as u64) * DEFAULT_MPC_STEP_DT_US;
 /// After launch the ground MPC stream has this long to start before link loss.
-pub const LAUNCH_LINK_GRACE_US: u64 = 1_000_000;
+pub const LAUNCH_LINK_GRACE_US: u64 = CONFIG.link_launch_grace_us;
+/// On the ground, a sender silent this long may restart its sequence numbers.
+pub const SEQUENCE_RESET_US: u64 = CONFIG.link_sequence_reset_us;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoGuidance;
@@ -24,8 +26,39 @@ impl GuidancePlanner for NoGuidance {}
 
 #[derive(Debug, Clone, Copy)]
 enum PendingCommand {
-    Single(ActuatorCommand),
-    Mpc(LegacyGroundCommand),
+    Single {
+        sequence: u32,
+        command: ActuatorCommand,
+        received_us: u64,
+    },
+    Mpc {
+        command: LegacyGroundCommand,
+        received_us: u64,
+    },
+}
+
+/// Why a binary control frame was not applied. Counted for link diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandRejection {
+    /// Non-finite value, or throttle outside the normalized `[0, 1]` unit.
+    Invalid,
+    /// Sequence number not greater than the last accepted one (replay/reorder).
+    StaleSequence,
+    /// `target_phase` disagrees with the vehicle's phase.
+    PhaseMismatch,
+    /// A termination is latched; only `ResetTermination` clears it.
+    Terminated,
+    /// The link-loss fallback owns the vehicle until it lands or terminates.
+    LinkLossActive,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CommandStats {
+    pub accepted: u32,
+    pub invalid: u32,
+    pub stale_sequence: u32,
+    pub phase_mismatch: u32,
+    pub refused: u32,
 }
 
 // Maximum age when a GPS event is queued for transmission, measured from receiver receipt.
@@ -35,20 +68,31 @@ const GPS_TELEMETRY_MAX_AGE_US: u64 = 100_000;
 pub struct Runtime {
     pending_gps: Option<monoprop_flight_core::gps::LocalGps>,
     core: FlightCore<MonopropNavigator, NoGuidance, SafetyController>,
-    last_command_sequence: u32,
-    has_received_command: bool,
-    has_received_flight_command: bool,
+    /// Last accepted binary command sequence (`ControlCommand::sequence` or
+    /// `LegacyGroundCommand::seq_id`; one counter for both).
+    last_command_sequence: Option<u32>,
+    /// Receipt time of the last accepted binary command. Only these refresh
+    /// link freshness; text commands never do.
+    last_valid_command_us: Option<u64>,
     pending_command: Option<PendingCommand>,
     active_is_mpc_horizon: bool,
     command_timeout_us: u64,
     mpc_horizon_timeout_us: u64,
     mpc_step_dt_us: u64,
+    stats: CommandStats,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn phases_compatible(target: FlightPhase, current: FlightPhase) -> bool {
+    // Automatic in-flight transitions (Ascent -> Hover, -> Descent) can race
+    // the ground's view by a packet or two; any flying phase may command any
+    // other flying phase's actuators. Nothing crosses the ground/flight line.
+    target == current || (target.is_flying() && current.is_flying())
 }
 
 impl Runtime {
@@ -65,18 +109,19 @@ impl Runtime {
         let mut core = FlightCore::new(scheduler, navigator, guidance, controller);
         core.set_control_authority(ControlAuthority::External);
         core.set_guidance_authority(GuidanceAuthority::External);
+        core.set_launch_link_grace_us(LAUNCH_LINK_GRACE_US);
 
         Self {
             pending_gps: None,
             core,
-            last_command_sequence: 0,
-            has_received_command: false,
-            has_received_flight_command: false,
+            last_command_sequence: None,
+            last_valid_command_us: None,
             pending_command: None,
             active_is_mpc_horizon: false,
             command_timeout_us: DEFAULT_SINGLE_COMMAND_TIMEOUT_US,
             mpc_horizon_timeout_us: DEFAULT_MPC_HORIZON_TIMEOUT_US,
             mpc_step_dt_us: DEFAULT_MPC_STEP_DT_US,
+            stats: CommandStats::default(),
         }
     }
 
@@ -86,6 +131,10 @@ impl Runtime {
 
     pub fn core_mut(&mut self) -> &mut FlightCore<MonopropNavigator, NoGuidance, SafetyController> {
         &mut self.core
+    }
+
+    pub fn command_stats(&self) -> CommandStats {
+        self.stats
     }
 
     pub fn set_command_timeout_us(&mut self, timeout_us: u64) {
@@ -106,62 +155,129 @@ impl Runtime {
         }
     }
 
-    pub fn apply_command(&mut self, command: ControlCommand, now_us: u64) {
-        if !command.is_valid()
-            || self
-                .core
-                .request_phase(command.target_phase, now_us)
-                .is_err()
+    /// Forget the sequence baseline so a restarted ground station is accepted.
+    fn reset_command_tracking(&mut self) {
+        self.pending_command = None;
+        self.active_is_mpc_horizon = false;
+        self.last_command_sequence = None;
+        self.last_valid_command_us = None;
+    }
+
+    /// Gates shared by both binary command types. On success the sequence
+    /// baseline and freshness clock advance; nothing else changes.
+    fn admit(
+        &mut self,
+        sequence: u32,
+        target_phase: Option<FlightPhase>,
+        valid: bool,
+        now_us: u64,
+    ) -> Result<(), CommandRejection> {
+        let result = self.check_admission(sequence, target_phase, valid, now_us);
+        match result {
+            Ok(()) => {
+                self.stats.accepted = self.stats.accepted.wrapping_add(1);
+                self.last_command_sequence = Some(sequence);
+                self.last_valid_command_us = Some(now_us);
+            }
+            Err(CommandRejection::Invalid) => {
+                self.stats.invalid = self.stats.invalid.wrapping_add(1)
+            }
+            Err(CommandRejection::StaleSequence) => {
+                self.stats.stale_sequence = self.stats.stale_sequence.wrapping_add(1)
+            }
+            Err(CommandRejection::PhaseMismatch) => {
+                self.stats.phase_mismatch = self.stats.phase_mismatch.wrapping_add(1)
+            }
+            Err(_) => self.stats.refused = self.stats.refused.wrapping_add(1),
+        }
+        result
+    }
+
+    fn check_admission(
+        &self,
+        sequence: u32,
+        target_phase: Option<FlightPhase>,
+        valid: bool,
+        now_us: u64,
+    ) -> Result<(), CommandRejection> {
+        if !valid {
+            return Err(CommandRejection::Invalid);
+        }
+        let state = self.core.state();
+        if state.flight_terminated {
+            return Err(CommandRejection::Terminated);
+        }
+        if self.core.link_loss().is_some() {
+            return Err(CommandRejection::LinkLossActive);
+        }
+        if let Some(target) = target_phase
+            && !phases_compatible(target, state.flight_phase)
         {
-            return;
+            return Err(CommandRejection::PhaseMismatch);
         }
-        self.last_command_sequence = command.sequence;
-        self.has_received_command = true;
-        if self.core.state().flight_phase.is_flying() {
-            self.has_received_flight_command = true;
+        if let Some(last) = self.last_command_sequence
+            && sequence <= last
+        {
+            // In flight, sequences must strictly increase. On the ground a long
+            // silence means the sender restarted; accept its new numbering.
+            let quiet_us = self
+                .last_valid_command_us
+                .map_or(u64::MAX, |t| now_us.saturating_sub(t));
+            if state.flight_phase.is_flying() || quiet_us < SEQUENCE_RESET_US {
+                return Err(CommandRejection::StaleSequence);
+            }
         }
-        self.pending_command = Some(PendingCommand::Single(command.actuator_command));
-        self.core.set_link_ok(true);
+        Ok(())
     }
 
-    pub fn apply_legacy_command(&mut self, command: LegacyGroundCommand) {
-        if !command.is_valid() {
-            return;
-        }
-        self.last_command_sequence = command.seq_id;
-        self.has_received_command = true;
-        if self.core.state().flight_phase.is_flying() {
-            self.has_received_flight_command = true;
-        }
-        self.pending_command = Some(PendingCommand::Mpc(command));
-        self.core.set_link_ok(true);
+    /// Single-step binary command. Never changes the flight phase.
+    pub fn apply_command(
+        &mut self,
+        command: ControlCommand,
+        now_us: u64,
+    ) -> Result<(), CommandRejection> {
+        self.admit(
+            command.sequence,
+            Some(command.target_phase),
+            command.is_valid(),
+            now_us,
+        )?;
+        self.pending_command = Some(PendingCommand::Single {
+            sequence: command.sequence,
+            command: command.actuator_command,
+            received_us: now_us,
+        });
+        Ok(())
     }
 
+    /// Ground MPC horizon. Carries no phase; never changes the flight phase.
+    pub fn apply_legacy_command(
+        &mut self,
+        command: LegacyGroundCommand,
+        now_us: u64,
+    ) -> Result<(), CommandRejection> {
+        self.admit(command.seq_id, None, command.is_valid(), now_us)?;
+        self.pending_command = Some(PendingCommand::Mpc {
+            command,
+            received_us: now_us,
+        });
+        Ok(())
+    }
+
+    /// Operator commands. These are the only way to change phase. They never
+    /// refresh link freshness: only valid binary control frames do.
     pub fn apply_text_command(&mut self, command: TextCommand, now_us: u64) {
-        if command == TextCommand::ResetEkf {
-            match self.core.reset_navigation(now_us) {
+        match command {
+            TextCommand::ResetEkf => match self.core.reset_navigation(now_us) {
                 Ok(()) => {
                     self.pending_gps = None;
-                    self.pending_command = None;
-                    self.active_is_mpc_horizon = false;
-                    self.has_received_command = false;
-                    self.has_received_flight_command = false;
-                    self.last_command_sequence = 0;
-                    self.core.set_link_ok(true);
+                    self.reset_command_tracking();
                     log::info!(
                         "EKF reset accepted: Standby; collecting new alignment and GPS origin"
                     );
                 }
                 Err(reason) => log::warn!("EKF reset rejected: {:?}", reason),
-            }
-            return;
-        }
-        self.core.set_link_ok(true);
-        if now_us > 0 {
-            self.core.state_mut().last_command_update_us = now_us;
-        }
-
-        match command {
+            },
             TextCommand::Ready => {
                 let _ = self.core.ready(now_us);
             }
@@ -169,12 +285,16 @@ impl Runtime {
                 let _ = self.core.arm(now_us);
             }
             TextCommand::Disarm => {
-                self.has_received_flight_command = false;
                 let _ = self.core.disarm(now_us);
             }
             TextCommand::Launch => {
-                self.has_received_flight_command = false;
-                let _ = self.core.launch(now_us);
+                if let Err(reason) = self.core.launch(now_us) {
+                    log::warn!("launch rejected: {:?}", reason);
+                } else {
+                    // Commands queued before launch belong to the ground phase.
+                    self.pending_command = None;
+                    self.active_is_mpc_horizon = false;
+                }
             }
             TextCommand::Hover => {
                 let _ = self.core.command_phase(FlightPhase::Hover, now_us);
@@ -185,31 +305,37 @@ impl Runtime {
             TextCommand::Abort => {
                 self.pending_command = None;
                 self.active_is_mpc_horizon = false;
-                self.has_received_command = false;
-                self.has_received_flight_command = false;
                 self.core.abort(now_us);
             }
             TextCommand::Kill => {
                 self.pending_command = None;
                 self.active_is_mpc_horizon = false;
-                self.has_received_command = false;
-                self.has_received_flight_command = false;
                 self.core.kill(now_us);
             }
+            TextCommand::ResetTermination => match self.core.reset_termination(now_us) {
+                Ok(()) => {
+                    self.reset_command_tracking();
+                    log::info!("termination reset: Standby");
+                }
+                Err(reason) => log::warn!("termination reset rejected: {:?}", reason),
+            },
             TextCommand::MissionStandard => {
                 let _ = self.core.set_mission_mode(MissionMode::Standard);
             }
             TextCommand::MissionTetheredHover => {
                 let _ = self.core.set_mission_mode(MissionMode::TetheredHover);
             }
-            TextCommand::ResetEkf => unreachable!("handled before command freshness updates"),
         }
     }
 
     pub fn handle_link_command(&mut self, command: LinkCommand, now_us: u64) {
         match command {
-            LinkCommand::Control(command) => self.apply_command(command, now_us),
-            LinkCommand::LegacyControl(command) => self.apply_legacy_command(command),
+            LinkCommand::Control(command) => {
+                let _ = self.apply_command(command, now_us);
+            }
+            LinkCommand::LegacyControl(command) => {
+                let _ = self.apply_legacy_command(command, now_us);
+            }
             LinkCommand::Text(command) => self.apply_text_command(command, now_us),
         }
     }
@@ -218,69 +344,52 @@ impl Runtime {
         let now_us = sensor_data.timestamp_us;
 
         if let Some(pending) = self.pending_command.take() {
-            match pending {
-                PendingCommand::Single(command) => {
-                    self.active_is_mpc_horizon = false;
-                    self.core.set_external_command(command, now_us);
-                }
-                PendingCommand::Mpc(mpc) => {
-                    self.active_is_mpc_horizon = true;
-                    let seq = mpc.to_mpc_sequence(now_us, self.mpc_step_dt_us);
-                    self.core.set_mpc_sequence(seq);
-                }
+            let installed = match pending {
+                PendingCommand::Single {
+                    sequence,
+                    command,
+                    received_us,
+                } => self
+                    .core
+                    .set_mpc_sequence(monoprop_common::MpcCommandSequence::hold(
+                        sequence,
+                        command,
+                        received_us,
+                        self.command_timeout_us,
+                    ))
+                    .map(|()| false),
+                PendingCommand::Mpc {
+                    command,
+                    received_us,
+                } => self
+                    .core
+                    .set_mpc_sequence(command.to_mpc_sequence(received_us, self.mpc_step_dt_us))
+                    .map(|()| true),
+            };
+            if let Ok(is_mpc) = installed {
+                self.active_is_mpc_horizon = is_mpc;
             }
         }
 
-        if now_us > 0 && self.core.state().flight_phase.is_flying() {
-            if self.has_received_flight_command {
-                let command_age_us =
-                    now_us.saturating_sub(self.core.state().last_command_update_us);
-                let timeout_us = if self.active_is_mpc_horizon {
-                    self.mpc_horizon_timeout_us
-                } else {
-                    self.command_timeout_us
-                };
-                let link_is_fresh = command_age_us <= timeout_us;
-                self.core.set_link_ok(link_is_fresh);
-
-                if !link_is_fresh {
-                    self.active_is_mpc_horizon = false;
-                    self.core.clear_external_command(now_us);
-                    if matches!(
-                        self.core.state().flight_phase,
-                        FlightPhase::Ascent | FlightPhase::Hover
-                    ) {
-                        let _ = self.core.land(now_us);
-                    }
-                }
-            } else {
-                // Post-launch grace period allowing the ground MPC stream to start.
-                let time_since_launch_us =
-                    now_us.saturating_sub(self.core.state().last_state_time_us);
-                let link_is_fresh = time_since_launch_us <= LAUNCH_LINK_GRACE_US;
-                self.core.set_link_ok(link_is_fresh);
-                if !link_is_fresh
-                    && matches!(
-                        self.core.state().flight_phase,
-                        FlightPhase::Ascent | FlightPhase::Hover
-                    )
-                {
-                    let _ = self.core.land(now_us);
-                }
-            }
-        } else if now_us > 0 && self.has_received_command {
-            let command_age_us = now_us.saturating_sub(self.core.state().last_command_update_us);
-            let timeout_us = if self.active_is_mpc_horizon {
-                self.mpc_horizon_timeout_us
-            } else {
-                self.command_timeout_us
-            };
-            self.core.set_link_ok(command_age_us <= timeout_us);
+        // Freshness for telemetry: the age of the last accepted binary frame.
+        // In flight the core itself drops expired commands and engages the
+        // link-loss fallback (see FlightCore::supervise_external_link).
+        let timeout_us = if self.active_is_mpc_horizon {
+            self.mpc_horizon_timeout_us
         } else {
+            self.command_timeout_us
+        };
+        let fresh = self
+            .last_valid_command_us
+            .is_some_and(|t| now_us >= t && now_us - t <= timeout_us);
+        self.core
+            .set_link_ok(fresh && self.core.link_loss().is_none());
+
+        let out = self.core.step(sensor_data);
+        if self.core.link_loss().is_some() {
             self.core.set_link_ok(false);
         }
-
-        self.core.step(sensor_data)
+        out
     }
 
     /// Flight hardware path. Preserve the existing telemetry schema while the

@@ -252,6 +252,7 @@ fn recognize_text_command(data: &[u8]) -> Option<TextCommand> {
         b"abort" => Some(TextCommand::Abort),
         b"kill" => Some(TextCommand::Kill),
         b"ekf reset" => Some(TextCommand::ResetEkf),
+        b"reset" => Some(TextCommand::ResetTermination),
         b"mission standard" | b"mission_standard" | b"standard" | b"mission full" => {
             Some(TextCommand::MissionStandard)
         }

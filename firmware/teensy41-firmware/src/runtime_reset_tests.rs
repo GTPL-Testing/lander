@@ -58,10 +58,11 @@ fn ekf_reset_clears_origin_and_control_then_realigns_on_the_existing_clock() {
     let reset_us = (end_tick + 1) * 10_000;
     runtime
         .core
-        .set_mpc_sequence(command.to_default_mpc_sequence(1_000_000));
-    runtime.apply_legacy_command(command); // Also leave a pending command in Runtime.
+        .set_mpc_sequence(command.to_default_mpc_sequence(1_000_000))
+        .unwrap();
+    // Also leave a pending command in Runtime.
+    runtime.apply_legacy_command(command, reset_us).unwrap();
     runtime.active_is_mpc_horizon = true;
-    runtime.has_received_flight_command = true;
     runtime.core.state_mut().vehicle_state.position_m = [100.0; 3];
     runtime.apply_text_command(TextCommand::ResetEkf, reset_us);
 
@@ -78,7 +79,7 @@ fn ekf_reset_clears_origin_and_control_then_realigns_on_the_existing_clock() {
     assert_eq!(runtime.core.state().flight_phase, FlightPhase::Standby);
     assert_eq!(runtime.core.mission_mode(), MissionMode::TetheredHover);
     assert!(runtime.pending_command.is_none() && runtime.core.mpc_sequence().is_none());
-    assert!(!runtime.has_received_command && !runtime.has_received_flight_command);
+    assert!(runtime.last_command_sequence.is_none() && runtime.last_valid_command_us.is_none());
     assert!(!runtime.active_is_mpc_horizon);
     assert!(
         runtime
@@ -123,14 +124,16 @@ fn ekf_reset_rejection_does_not_touch_navigation_or_commands() {
         let mut runtime = aligned_runtime();
         runtime.core.state_mut().flight_phase = phase;
         runtime.core.state_mut().last_command_update_us = 1_250_000;
-        runtime.apply_legacy_command(LegacyGroundCommand::default());
+        runtime
+            .apply_legacy_command(LegacyGroundCommand::default(), us(2.9))
+            .unwrap();
         let before = runtime.core.navigator().status();
         runtime.apply_text_command(TextCommand::ResetEkf, us(3.0));
         assert_eq!(runtime.core.navigator().status(), before);
         assert_eq!(runtime.core.state().flight_phase, phase);
         assert_eq!(runtime.core.state().last_command_update_us, 1_250_000);
         assert!(runtime.pending_command.is_some());
-        assert!(runtime.has_received_command);
+        assert_eq!(runtime.last_command_sequence, Some(0));
     }
 }
 
