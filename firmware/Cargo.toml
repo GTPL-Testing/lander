@@ -32,5 +32,5 @@ postcard = { version = "1.1", default-features = false }
 cortex-m-rt = "0.7"
 panic-halt = "1.0"
 teensy4-bsp = { version = "0.5", features = ["rt"] }
-# Navigator/configuration adapted from Monoprop/Drone at this same revision.
-Estimation = { git = "https://github.com/Propulsive-Landers-GT/monoprop-flight-software.git", rev = "7a956b612d71d02ea7ea9811ab0a9aafbddfb239" }
+# Navigator/configuration adapted from Monoprop/Drone at commit 7a956b6 (tag estimation-7a956b6).
+Estimation = { git = "https://github.com/GTPL-Testing/monoprop-flight-software.git", tag = "estimation-7a956b6" }
