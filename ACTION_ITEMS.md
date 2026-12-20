@@ -43,6 +43,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P1 | Choose the guidance Isp: 180 s (paper) or 216 s (vehicle file). | It changes planned fuel by about 20% (3.65 kg vs 3.08 kg on the example landing). | `vehicle/full-scale.toml` |
 | P1 | Measure the real gimbal slew rate and add slew limits to the vehicle file. | Guidance assumes 100 deg/s; the sim plant manages about 86 deg/s. | `vehicle/full-scale.toml` |
 | P1 | Set the magnetic reference field for the test site (World Magnetic Model). | The estimator uses the simulator's field, not the launch site's. | `gnc/navigation/estimation/src/env.rs` |
+| P2 | Fill in Monarch's per-component mass model (frame, N2, nitrous tank, engine) from CAD. | The optional `monarch()` profile still uses the old frame inertia (6.65 kg m2); the vehicle file says 25.1. The default profile reads the vehicle file, so this only matters once the component model is used. | `flight/lander/src/vehicle/profiles/monarch.rs` |
 | P2 | Characterize the flight IMU's noise (Allan variance) and replace the datasheet values. | Filter tuning. | `gnc/navigation/estimation` |
 | P2 | Once eps and Isp are set: wire the new landing guidance into `flight/lander` and the sim, run Monte Carlo, then retire LCvx. | LCvx cannot be exact for this vehicle. | `flight/lander`, `sim/` |
 

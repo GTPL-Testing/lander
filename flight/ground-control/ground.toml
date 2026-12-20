@@ -14,7 +14,7 @@ landing_position_m = [0.0, 0.0, 0.0]
 log_path = "ground-session.jsonl"
 
 [vehicle]
-# User-reported approximate flight mass; matches the onboard vehicle config.
+# Copy of vehicle/monoprop.toml (the source); tests/vehicle_file.rs fails if they differ.
 mass_kg = 1.05
 # Electric vehicle: constant mass, no consumable propellant.
 dry_mass_kg = 1.05
