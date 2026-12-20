@@ -5,7 +5,7 @@
 # mag.enabled=false; otherwise east/north/up. Origin is the IMU at alignment.
 
 [vehicle]
-# User-reported approximate flight mass; keep GroundControl/ground.toml in sync.
+# Copy of vehicle/monoprop.toml (the source). flight/ground-control/tests/vehicle_file.rs fails if they differ.
 # Electric propulsion consumes no propellant, so total and dry mass are equal.
 mass_kg = 1.05
 dry_mass_kg = 1.05

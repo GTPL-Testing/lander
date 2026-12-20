@@ -14,7 +14,7 @@ from the monorepo migration, not yet a confirmed team decision, so nothing here 
 | `rcs_load_test.py`, `RCS_LOAD_TEST.md` | Operator-driven single-servo RCS checkout. |
 | `click_checks.py`, `encoder.py`, `mtv_test.py` | Manual control and bench helpers. |
 | `bench/` | Older one-off Jetson bench scripts (serial reader, GPIO pin readers) and wiring notes. |
-| `data_logs/` | CSVs from past tests. They should move out of the monorepo (LFS or a drive); left here for now. |
+| `data_logs/` | Where the scripts write new CSV logs (git-ignored). Past logs are in the `stand-logs/` folder of the Testing repo. |
 | `tests/test_mtv.py` | Unit tests with Jetson.GPIO and pyserial mocked: `python3 -m unittest tests.test_mtv` from this directory (needs `pyserial` importable). |
 
 The C++ HX711-on-Jetson experiment (`hx711.cpp`, `main.cpp`, `CMakeLists.txt`) was removed: the
