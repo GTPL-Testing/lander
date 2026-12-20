@@ -6,3 +6,4 @@ edition = "2021"
 [dependencies]
 clarabel.workspace = true
 rust_lossless.workspace = true
+tracing.workspace = true
