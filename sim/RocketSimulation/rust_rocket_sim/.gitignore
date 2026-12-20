@@ -1,0 +1,5 @@
+# Run outputs (inputs aero_table.csv and src/*.csv stay tracked)
+/flight_data.csv
+/simulation.csv
+/controller.csv
+/batch_results.csv

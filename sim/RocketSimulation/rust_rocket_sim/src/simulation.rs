@@ -1,10 +1,8 @@
-use crate::lossless::*;
 use crate::rocket_dynamics::*;
 use crate::device_sim::*;
-use crate::algorithms::*;
-use crate::algorithms::lossless::*;
 use crate::sloshing_sim::*;
 use crate::fluid_dynamics::*;
+use crate::mass_properties::MassPropertiesError;
 use nalgebra::{Matrix3, Vector3, Vector4, UnitQuaternion};
 use ndarray::{Array1, Array2};
 use rerun::*;
@@ -21,7 +19,6 @@ impl std::fmt::Debug for Simulation {
 pub struct Simulation {
     pub rocket: Rocket,
     pub fsm: Lander::fsm::FlightStateMachine,
-    pub rcs_controller: RcsController,
     pub held_control: Vector3<f64>,
     pub debug: bool,
     pub dt: f64,
@@ -34,6 +31,9 @@ pub struct Simulation {
     pub end_state: String,
     pub end_stage: i32,
     pub rec: Option<RecordingStream>,
+    /// MCAP recording of what the flight software saw and did (`--mcap`), written with
+    /// Lander's own logger so the file matches a flight log.
+    pub mcap: Option<Lander::mcap_logger::McapLogger>,
 }
 
 impl Default for Simulation {
@@ -41,8 +41,8 @@ impl Default for Simulation {
         Self {
             rocket: Rocket::default(),
             fsm: Lander::fsm::FlightStateMachine::new(),
-            rcs_controller: RcsController::default(),
-            held_control: Vector3::new(0.0, 0.0, 80.0 * 9.81),
+            // Before the flight computer's first command: hover thrust for the mass it assumes
+            held_control: Vector3::new(0.0, 0.0, vehicle::full_scale().mass.wet_kg * vehicle::G0),
             dt: 0.01,
             current_time: 0.0,
             debug: false,
@@ -54,12 +54,51 @@ impl Default for Simulation {
             end_state: "none".to_string(),
             end_stage: 0,
             rec: None,
+            mcap: None,
         }
     }
 }
 
 impl Simulation {
+    /// Observational reason for the most recent step returning false.
+    pub fn stop_reason(&self) -> Option<&crate::contact::SimulationStopReason> {
+        self.rocket.simulation_stop_reason()
+    }
+
+    /// One line describing how the run ended, for headless runs and CI logs.
+    /// A touchdown counts as soft below 2 m/s vertical, 1 m/s lateral and 10 deg of tilt.
+    pub fn outcome_summary(&self) -> String {
+        use crate::contact::SimulationStopReason;
+        let phase = self.fsm.get_state().flight_phase;
+        match self.stop_reason() {
+            Some(SimulationStopReason::LandedPhase) => {
+                format!("Outcome: landed (FSM reached Landed) at t = {:.2} s, position [{:.2}, {:.2}, {:.2}] m",
+                    self.current_time, self.rocket.position.x, self.rocket.position.y, self.rocket.position.z)
+            }
+            Some(SimulationStopReason::FlightTerminated { reason }) => {
+                format!("Outcome: flight terminated at t = {:.2} s in {:?}: {}",
+                    self.current_time, phase, reason.as_deref().unwrap_or("no reason given"))
+            }
+            Some(SimulationStopReason::PhysicalContact { event_index }) => {
+                let event = &self.rocket.contact_events()[*event_index];
+                let v = event.pre_clamp_state.velocity_world_mps;
+                let q = event.pre_clamp_state.orientation_xyzw;
+                let attitude = UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(q[3], q[0], q[1], q[2]));
+                let tilt = (attitude * Vector3::z()).z.clamp(-1.0, 1.0).acos().to_degrees();
+                let lateral = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                let soft = v[2] > -2.0 && lateral < 1.0 && tilt < 10.0;
+                let p = event.pre_clamp_state.position_world_m;
+                format!("Outcome: {} touchdown at t = {:.2} s in {:?}: vz {:.2} m/s, lateral {:.2} m/s, tilt {:.1} deg, {:.2} m from the pad",
+                    if soft { "soft" } else { "hard" }, event.step_end_time_s, phase, v[2], lateral, tilt,
+                    (p[0] * p[0] + p[1] * p[1]).sqrt())
+            }
+            None => format!("Outcome: still flying at t = {:.2} s in {:?}, position [{:.2}, {:.2}, {:.2}] m",
+                self.current_time, phase, self.rocket.position.x, self.rocket.position.y, self.rocket.position.z),
+        }
+    }
+
     pub fn init(&mut self) {
+        self.rocket.record_simulation_stop(None);
         if self.debug {
             // use "~/.cargo/bin/rerun --web-viewer" to run rereun viewer if "rerun --web-viewer" doesn't work
             println!("Connecting to Rerun Viewer...");
@@ -68,6 +107,7 @@ impl Simulation {
             // This connects to the 'rerun --web-viewer' running in your other terminal.
             self.rec = Some(
                 RecordingStreamBuilder::new("rocket_sim")
+                    .recording_name(format!("full-scale {}", self.start_state))
                     .connect_grpc()
                     .expect("🚨 FATAL: Failed to connect to the Rerun viewer!")
             );
@@ -87,6 +127,11 @@ impl Simulation {
         }
 
         self.has_exceeded_angle = false;
+
+        // Position sensors hold their last reading between updates. Seed that
+        // reading too, so a nonzero start does not initially report the origin.
+        self.rocket.gps.last_reading.position = self.rocket.position;
+        self.rocket.uwb.last_reading.position = self.rocket.position;
         
         self.fsm.initialize();
         self.fsm.get_state_mut().mass = self.rocket.get_mass();
@@ -99,9 +144,11 @@ impl Simulation {
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Ascent, 0.0);
             }
             "hover" => {
+                self.start_in_air();
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Hover, 0.0);
             }
             "descent" => {
+                self.start_in_air();
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Descent, 0.0);
             }
             "standby" => {
@@ -112,8 +159,19 @@ impl Simulation {
             }
         }
 
-        let (_, _, yaw) = self.rocket.attitude.euler_angles();
-        self.rcs_controller.update(yaw, self.rocket.ang_vel.z, -10.0);
+    }
+
+    /// A start in the air: the throttle valve is already at the hover angle.
+    ///
+    /// The flight computer's navigator still starts at the origin. `Navigator::inject_state` is
+    /// a no-op through `dyn Navigator` (flight/lander's EKF navigator does not forward its own
+    /// `inject_state` to the trait), so neither this nor mpc_tuning can seed it from here.
+    fn start_in_air(&mut self) {
+        self.rocket.preset_hover_throttle(self.dt);
+        let state = self.fsm.get_state_mut();
+        state.vehicle_state.position = self.rocket.position;
+        state.vehicle_state.velocity = self.rocket.velocity;
+        state.vehicle_state.attitude = self.rocket.attitude;
     }
 
     /// What the flight computer sees this tick (also used for ground-station telemetry)
@@ -147,25 +205,43 @@ impl Simulation {
     }
 
     pub fn step(&mut self) -> bool {
+        match self.try_step() {
+            Ok(running) => running,
+            Err(error) => {
+                eprintln!("Simulation stopped: invalid mass properties: {error}");
+                false
+            }
+        }
+    }
+
+    pub(crate) fn try_step(&mut self) -> Result<bool, MassPropertiesError> {
         if self.fsm.get_state().flight_terminated {
+            self.rocket.record_simulation_stop(Some(crate::contact::SimulationStopReason::FlightTerminated {
+                reason: self.fsm.get_state().termination_reason.clone(),
+            }));
             println!("Simulation stopped: FSM terminated. Reason: {:?}", self.fsm.get_state().termination_reason);
-            return false;
+            return Ok(false);
         }
         if self.fsm.get_state().flight_phase == Lander::state::FlightPhase::Landed {
+            self.rocket.record_simulation_stop(Some(crate::contact::SimulationStopReason::LandedPhase));
             println!("Simulation stopped: Lander successfully landed!");
-            return false;
+            return Ok(false);
         }
 
         let mass = self.rocket.get_mass();
 
         if (self.current_time * 100.0).round() as usize % 100 == 0 {
+            // Truth, then the flight computer's estimate of the same quantities
+            let estimate = &self.fsm.get_state().vehicle_state;
             println!(
-                "Time: {:.2}s | Phase: {:?} | Pos: [{:.2}, {:.2}, {:.2}] | Vel: [{:.2}, {:.2}, {:.2}] | Mass: {:.2}kg",
+                "Time: {:.2}s | Phase: {:?} | Pos: [{:.2}, {:.2}, {:.2}] | Vel: [{:.2}, {:.2}, {:.2}] | Mass: {:.2}kg | Est pos: [{:.2}, {:.2}, {:.2}] vel: [{:.2}, {:.2}, {:.2}]",
                 self.current_time,
                 self.fsm.get_state().flight_phase,
                 self.rocket.position.x, self.rocket.position.y, self.rocket.position.z,
                 self.rocket.velocity.x, self.rocket.velocity.y, self.rocket.velocity.z,
-                mass
+                mass,
+                estimate.position.x, estimate.position.y, estimate.position.z,
+                estimate.velocity.x, estimate.velocity.y, estimate.velocity.z,
             );
         }
 
@@ -187,11 +263,25 @@ impl Simulation {
             Vector4::new(self.held_control.x, self.held_control.y, self.held_control.z, 0.0)
         };
 
+        // Record this tick to the MCAP file, if one is open
+        if let Some(logger) = self.mcap.as_mut() {
+            let timestamp_ns = (self.current_time * 1e9).round() as u64;
+            let _ = logger.log_sensor_data(timestamp_ns, &sensor_data);
+            if let Some(out) = control_input_opt {
+                let _ = logger.log_control_output(timestamp_ns, out[0], out[1], out[2]);
+            }
+            let _ = logger.log_vehicle_state(timestamp_ns, &self.fsm.get_state().vehicle_state);
+            let _ = logger.log_flight_phase(timestamp_ns, self.fsm.get_state().flight_phase, self.current_time);
+        }
+
         let outside_forces = Vector3::new(0.0, 0.0, 0.0);
         let outside_torques = Vector3::new(0.0, 0.0, 0.0);
 
-        if !self.rocket.step(control_input, outside_forces, outside_torques, self.dt) && self.current_time > self.min_time {
-            return false;
+        if !self.rocket.step(control_input, outside_forces, outside_torques, self.dt)? && self.current_time > self.min_time {
+            self.rocket.record_simulation_stop(Some(crate::contact::SimulationStopReason::PhysicalContact {
+                event_index: self.rocket.contact_events().len() - 1,
+            }));
+            return Ok(false);
         }
         
         if self.debug {
@@ -202,6 +292,14 @@ impl Simulation {
             println!("Thrust Vector: {:?}", self.rocket.thrust_vector);
 
             if let Some(rec) = &self.rec {
+                rec.set_duration_secs("simulation_time", self.current_time);
+                let properties = self.rocket.mass_properties();
+                let _ = rec.log("vehicle/estimated_mass_kg", &Scalars::new([self.fsm.get_state().mass]));
+                let _ = rec.log("vehicle/plant_mass_kg", &Scalars::new([properties.mass_kg]));
+                for axis in 0..3 {
+                    let _ = rec.log(format!("vehicle/com_m/{axis}"), &Scalars::new([properties.center_of_mass_m[axis]]));
+                    let _ = rec.log(format!("vehicle/inertia_kg_m2/{axis}"), &Scalars::new([properties.inertia_kg_m2[(axis, axis)]]));
+                }
                 let rocket_color = if self.has_exceeded_angle {
                     Color::from_rgb(255, 0, 0)
                 } else {
@@ -256,7 +354,7 @@ impl Simulation {
         }
 
         self.current_time += self.dt;
-        true
+        Ok(true)
     }
 
     pub fn finish_sim(&mut self) -> (bool, Array1<f64>) {

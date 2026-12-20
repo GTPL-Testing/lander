@@ -1,4 +1,4 @@
-use nalgebra::{Vector3, UnitQuaternion};
+use nalgebra::{Matrix3, Vector2, Vector3, UnitQuaternion};
 use rand::prelude::*;
 use rand_distr::{Normal, Distribution};
 use crate::fluid_dynamics::*;
@@ -92,12 +92,16 @@ Mag units are in teslas
 */
 #[derive(Debug, Clone)]
 pub struct IMU {
+    noise_seed: Option<u64>,
+    /// Noise density, (m/s^2)/sqrt(Hz): divided by sqrt(sample interval) per sample.
     pub accel_noise_sigma: Vector3<f64>,
     pub accel_offset: Vector3<f64>,
 
+    /// Noise density, (rad/s)/sqrt(Hz): divided by sqrt(sample interval) per sample.
     pub gyro_noise_sigma: Vector3<f64>,
     pub gyro_drift: Vector3<f64>,
 
+    /// Per-sample 1-sigma [T], matching the navigator's magnetometer R.
     pub mag_noise_sigma: Vector3<f64>,
     pub mag_offset: Vector3<f64>,
     pub earth_mag: Vector3<f64>,
@@ -117,8 +121,13 @@ pub struct IMUReading {
 }
 
 impl IMU {
+    pub fn set_noise_seed(&mut self, seed: Option<u64>) {
+        self.noise_seed = seed;
+    }
+
     pub fn new(accel_noise_sigma: Vector3<f64>, accel_offset: Vector3<f64>, gyro_noise_sigma: Vector3<f64>, gyro_drift: Vector3<f64>, mag_noise_sigma: Vector3<f64>, mag_offset: Vector3<f64>, earth_mag: Vector3<f64>, update_rate: f64) -> Self {
         Self {
+            noise_seed: None,
             accel_noise_sigma,
             accel_offset,
             gyro_noise_sigma,
@@ -177,26 +186,25 @@ impl IMU {
         // Add Bias + Noise
         let measured_accel = proper_accel_body 
             + self.accel_offset 
-            + noise_3_d(&(self.accel_noise_sigma / dt_sqrt), &mut rng);
+            + sensor_noise_3d(&(self.accel_noise_sigma / dt_sqrt), self.noise_seed, system_time, 0, &mut rng);
 
 
         // 2. GYROSCOPE
-        // Gyros measure angular velocity directly in the Body Frame.
-        // Usually no rotation needed if input is already body rates.
-        let ang_vel_body = attitude.inverse_transform_vector(&ang_vel);
-
-        let measured_gyro = ang_vel_body 
+        // `ang_vel` is already the body rate (Rocket integrates attitude * exp(w dt)), so no rotation.
+        let measured_gyro = ang_vel 
             + self.gyro_drift 
-            + noise_3_d(&(self.gyro_noise_sigma / dt_sqrt), &mut rng);
+            + sensor_noise_3d(&(self.gyro_noise_sigma / dt_sqrt), self.noise_seed, system_time, 1, &mut rng);
 
 
         // 3. MAGNETOMETER
         // Rotates the known Earth magnetic vector (World) into the Body frame.
         let mag_body = attitude.inverse_transform_vector(&self.earth_mag);
         
+        // mag_noise_sigma is a per-sample standard deviation (what the navigator's R assumes),
+        // not a density like the accel and gyro sigmas, so it is not scaled by the sample interval.
         let measured_mag = mag_body 
             + self.mag_offset 
-            + noise_3_d(&(self.mag_noise_sigma / dt_sqrt), &mut rng);
+            + sensor_noise_3d(&self.mag_noise_sigma, self.noise_seed, system_time, 2, &mut rng);
 
         self.last_reading = IMUReading {
             accel: measured_accel,
@@ -211,6 +219,7 @@ impl IMU {
 
 #[derive(Debug, Clone)]
 pub struct GPS {
+    noise_seed: Option<u64>,
     pub pos_noise_sigma: Vector3<f64>,
     pub pos_offset: Vector3<f64>,
     pub last_reading: GPSReading,
@@ -225,8 +234,13 @@ pub struct GPSReading {
 }
 
 impl GPS {
+    pub fn set_noise_seed(&mut self, seed: Option<u64>) {
+        self.noise_seed = seed;
+    }
+
     pub fn new(pos_noise_sigma: Vector3<f64>, pos_offset: Vector3<f64>, update_rate: f64) -> Self {
         Self {
+            noise_seed: None,
             pos_noise_sigma,
             pos_offset,
             last_reading: GPSReading {
@@ -238,7 +252,9 @@ impl GPS {
     }
 
     pub fn default() -> Self {
-        let gps_position_noise_sigma = Vector3::zeros();
+        // Per-axis 1-sigma [m]. sqrt(0.2): the variance flight/lander's navigator assumes for GPS.
+        // A standalone receiver is worse (1-3 m); RTK is better (cm).
+        let gps_position_noise_sigma = Vector3::repeat(0.2_f64.sqrt());
         let gps_position_offset = Vector3::zeros();
         let gps_update_rate = 5.0;
 
@@ -255,7 +271,7 @@ impl GPS {
 
         let mut rng = rand::rng();
 
-        let noisy_position = position + self.pos_offset + noise_3_d(&self.pos_noise_sigma, &mut rng);
+        let noisy_position = position + self.pos_offset + sensor_noise_3d(&self.pos_noise_sigma, self.noise_seed, system_time, 0, &mut rng);
 
         self.last_reading = GPSReading {
             position: noisy_position,
@@ -268,6 +284,7 @@ impl GPS {
 
 #[derive(Debug, Clone)]
 pub struct UWB {
+    noise_seed: Option<u64>,
     pub pos_noise_sigma: Vector3<f64>,
     pub pos_offset: Vector3<f64>,
     pub origin: Vector3<f64>,
@@ -276,6 +293,7 @@ pub struct UWB {
 
     pub update_rate: f64, // This is in updates per second
     system_time: f64,
+    pub acquired_at: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -284,8 +302,13 @@ pub struct UWBReading {
 }
 
 impl UWB {
+    pub fn set_noise_seed(&mut self, seed: Option<u64>) {
+        self.noise_seed = seed;
+    }
+
     pub fn new(pos_noise_sigma: Vector3<f64>, pos_offset: Vector3<f64>, origin: Vector3<f64>, range: f64, update_rate: f64) -> Self {
         Self {
+            noise_seed: None,
             pos_noise_sigma,
             pos_offset,
             origin,
@@ -295,11 +318,14 @@ impl UWB {
             },
             update_rate,
             system_time: 0.0,
+            acquired_at: None,
         }
     }
 
     pub fn default() -> Self {
-        let uwb_position_noise_sigma = Vector3::zeros();
+        // Per-axis 1-sigma [m]. sqrt(0.01): the variance flight/lander's navigator assumes for UWB,
+        // about what DW1000-class ranging gives after multilateration.
+        let uwb_position_noise_sigma = Vector3::repeat(0.01_f64.sqrt());
         let uwb_position_offset = Vector3::zeros();
         let uwb_origin = Vector3::zeros();
         let uwb_range = 8.0;
@@ -322,8 +348,9 @@ impl UWB {
         } else {
             let mut rng = rand::rng();
 
-            let noisy_position = position + self.pos_offset + noise_3_d(&self.pos_noise_sigma, &mut rng);
+            let noisy_position = position + self.pos_offset + sensor_noise_3d(&self.pos_noise_sigma, self.noise_seed, system_time, 0, &mut rng);
 
+            self.acquired_at = Some(system_time);
             self.last_reading = UWBReading {
                 position: noisy_position,
             };
@@ -334,96 +361,26 @@ impl UWB {
 }
 
 
-#[derive(Debug, Clone)]
-pub struct TVCActuator {
-    position: f64,
-    velocity: f64,
-    accel: f64,
-
-    pub extension_limit: f64,
-    pub unloaded_speed: f64,
-    pub stall_force: f64,
-    pub p_gain: f64,
-
-    pub pos_noise_sigma: f64,
-
-    pub update_rate: f64, // This is in updates per second
-    system_time: f64,
-}
-
-impl TVCActuator {
-    pub fn new (start_position: f64, extension_limit: f64, unloaded_speed: f64, stall_force: f64, p_gain: f64, pos_noise_sigma: f64, update_rate: f64) -> Self {
-        Self {
-            position: start_position,
-            velocity: 0.0,
-            accel: 0.0,
-            extension_limit,
-            unloaded_speed,
-            stall_force,
-            p_gain,
-            pos_noise_sigma,
-            update_rate,
-            system_time: 0.0,
-        }
-    }
-
-    pub fn default() -> Self {
-        let actuator_start_position = 0.0;
-        let actuator_extension_limit = 0.08;
-        let acuator_unloaded_speed = 0.14986;
-        let actuator_stall_force = 102.06;
-        let actuator_p_gain = 10.0;
-        let actuator_pos_noise_sigma = 0.0;
-        let actuator_update_rate = 200.0;
-
-        Self::new(actuator_start_position, actuator_extension_limit, acuator_unloaded_speed, actuator_stall_force, actuator_p_gain, actuator_pos_noise_sigma, actuator_update_rate)
-    }
-
-    pub fn update(&mut self, target_position: f64, load_force: f64, dt: f64, system_time: f64) {
-        let elapsed_time = system_time - self.system_time;
-        if elapsed_time < 1.0 / self.update_rate {
-            // velocity stays constant, therefore acceleration is zero, but position does update
-            self.accel = 0.0;
-            self.position += self.velocity * dt;
-            self.position = self.position.clamp(0.0, self.extension_limit);
-            return;
-        }
-        
-        self.system_time = system_time;
-
-        let error = target_position - self.position;
-        let command = error * self.p_gain;
-
-        let load_factor = (load_force.abs() / self.stall_force).min(1.0);
-        let speed_limit = self.unloaded_speed * (1.0 - load_factor);
-
-        let prev_velocity = self.velocity;
-        self.velocity = command.clamp(-speed_limit, speed_limit);
-        self.accel = (self.velocity - prev_velocity) / dt;
-        self.position += self.velocity * dt;
-        self.position = self.position.clamp(0.0, self.extension_limit);
-    }
-
-    pub fn get_accel(&self) -> f64 {
-        self.accel
-    }
-
-    pub fn get_noisy_position(&self) -> f64 {
-        let mut rng = rand::rng();
-        self.position + noise_1_d(self.pos_noise_sigma, &mut rng)
-    }
-}
-
+/// Main throttle valve: a geared motor that slews the valve toward the angle the fluid model
+/// says the commanded thrust needs. The engine only gets what the valve passes.
 #[derive(Debug, Clone)]
 pub struct MTV {
+    /// Valve angle [deg], 0 = closed, 90 = wide open
     pub angle: f64,
+    /// Valve angular rate [deg/s]
     pub ang_vel: f64,
+    /// Valve angular acceleration [deg/s^2]
     pub ang_accel: f64,
+    /// Angle the valve is driving toward [deg]
+    pub target_angle: f64,
 
+    /// Motor no-load speed [deg/s]
     pub unloaded_speed: f64,
+    /// Motor stall torque [same units as valve_torque]
     pub stall_torque: f64,
     pub p_gain: f64,
 
+    /// Torque the valve needs to turn; the speed limit falls linearly with it
     pub valve_torque: f64,
 
     pub update_rate: f64,
@@ -435,7 +392,13 @@ pub struct MTVEffect {
     pub angle: f64,
     pub ang_vel: f64,
     pub ang_accel: f64,
+    /// Thrust the valve passes at its current angle [N]: the command once the valve has
+    /// arrived, the thrust at the actual angle while it is still moving
+    pub thrust_delivered: f64,
 }
+
+/// Within this many degrees the valve counts as settled on its target
+const MTV_SETTLED_DEG: f64 = 0.1;
 
 impl MTV {
     pub fn new(angle: f64, ang_vel: f64, ang_accel: f64, unloaded_speed: f64, stall_torque: f64, p_gain: f64, valve_torque: f64, update_rate: f64) -> Self {
@@ -443,6 +406,7 @@ impl MTV {
             angle,
             ang_vel,
             ang_accel,
+            target_angle: angle,
             unloaded_speed,
             stall_torque,
             p_gain,
@@ -453,7 +417,7 @@ impl MTV {
     }
 
     pub fn default() -> Self {
-        let mtv_angle = 60.0;
+        let mtv_angle = 0.0; // closed on the pad
         let mtv_ang_vel = 0.0;
         let mtv_ang_accel = 0.0;
         let mtv_unloaded_speed = 60.0;
@@ -465,6 +429,33 @@ impl MTV {
         Self::new(mtv_angle, mtv_ang_vel, mtv_ang_accel, mtv_unloaded_speed, mtv_stall_torque, mtv_p_gain, mtv_valve_torque, mtv_update_rate)
     }
 
+    /// Slew rate limit with the valve's load on the motor [deg/s]
+    pub fn speed_limit(&self) -> f64 {
+        let load_factor = (self.valve_torque / self.stall_torque).min(1.0);
+        self.unloaded_speed * (1.0 - load_factor)
+    }
+
+    /// Valve angle the fluid model needs for `thrust` [deg]. A thrust beyond what the valve can
+    /// restrict to opens it wide; one below its closed-valve leak closes it.
+    pub fn angle_for_thrust(thrust: f64, thermo_fluid_solver: &mut ThermoFluidSolver, dt: f64) -> f64 {
+        if thrust <= 0.0 {
+            return 0.0;
+        }
+        match thermo_fluid_solver.thrust_to_valve_angle(thrust, dt) {
+            Ok(angle) => angle.clamp(0.0, 90.0),
+            Err("TooLow") => 0.0,
+            Err(_) => 90.0,
+        }
+    }
+
+    /// Put the valve where `thrust` needs it, at rest (for starts in the air)
+    pub fn preset(&mut self, thrust: f64, thermo_fluid_solver: &mut ThermoFluidSolver, dt: f64) {
+        self.angle = Self::angle_for_thrust(thrust, thermo_fluid_solver, dt);
+        self.target_angle = self.angle;
+        self.ang_vel = 0.0;
+        self.ang_accel = 0.0;
+    }
+
     pub fn update(&mut self, target_thrust: f64, thermo_fluid_solver: &mut ThermoFluidSolver, dt: f64, system_time: f64) -> MTVEffect {
         let elapsed_time = system_time - self.system_time;
         if elapsed_time < 1.0 / self.update_rate {
@@ -473,18 +464,13 @@ impl MTV {
             self.angle += self.ang_vel * dt;
             self.angle = nalgebra::clamp(self.angle, 0.0, 90.0);
         } else {
-
             self.system_time = system_time;
+            self.target_angle = Self::angle_for_thrust(target_thrust, thermo_fluid_solver, dt);
 
-            // let target_angle = self.get_target_angle(target_thrust);
-            let target_angle = thermo_fluid_solver.thrust_to_valve_angle(target_thrust, dt).unwrap_or(0.0);
-            // self.angle = target_angle; // TODO: For now, we will assume the MTV can achieve the target angle within one time step. Replace with actual dynamics later.
-
-            let error = target_angle - self.angle;
-            let command = error * self.p_gain;
-
-            let load_factor = (self.valve_torque / self.stall_torque).min(1.0);
-            let speed_limit = self.unloaded_speed * (1.0 - load_factor);
+            let error = self.target_angle - self.angle;
+            // Never overshoot the target within one tick
+            let command = (error * self.p_gain).clamp(-error.abs() / dt, error.abs() / dt);
+            let speed_limit = self.speed_limit();
 
             let prev_ang_vel = self.ang_vel;
             self.ang_vel = command.clamp(-speed_limit, speed_limit);
@@ -493,39 +479,41 @@ impl MTV {
             self.angle = nalgebra::clamp(self.angle, 0.0, 90.0);
         }
 
-        let mtv_effect = MTVEffect {
+        // No command, no flow (the engine is shut down). Otherwise the engine gets what the
+        // valve passes: the command once the valve is there, else the thrust at the actual angle.
+        let thrust_delivered = if target_thrust <= 0.0 {
+            0.0
+        } else if (self.angle - self.target_angle).abs() < MTV_SETTLED_DEG {
+            target_thrust
+        } else {
+            thermo_fluid_solver.valve_angle_to_thrust(self.angle, 2.0 * target_thrust.max(1000.0), dt).thrust_realized
+        };
+
+        MTVEffect {
             angle: self.angle,
             ang_vel: self.ang_vel,
             ang_accel: self.ang_accel,
-        };
-
-        return mtv_effect;
-    }
-
-    // Likely not needed anymore as we are using the thermo-fluid solver for this, could possibly implement some noise?
-    pub fn get_target_angle(&mut self, target_thrust: f64) -> f64 {
-        // TODO: implement target angle calculation based on thrust
-        
-        // y = 0.1 * e^((x - 300) / 300) - 0.05
-        // This is the reversal of the example thrust curve. Replace with actual relation later.
-        let target_angle = 90.0 * (0.1 * ((target_thrust - 300.0) / 300.0).exp() - 0.05);
-        println!("Target Thrust: {}, Target Angle: {}", target_thrust, target_angle);
-        target_angle
+            thrust_delivered,
+        }
     }
 }
 
-// TODO: Refine the inertia calculations/usage
+/// Thrust vector control: a two-axis gimbal driven by linear actuators, plus the throttle valve.
+///
+/// Gimbal angles follow the controller's convention, `[x, y]` with the thrust direction
+/// `gimbal_rotation([x, y]) * z = (cos y sin x, sin y, cos y cos x)`. Each axis slews toward
+/// its command at most `max_slew_rate` and stops at `range`.
 #[derive(Debug, Clone)]
 pub struct TVC {
     pub mtv: MTV,
-    pub x_actuator: TVCActuator,
-    pub y_actuator: TVCActuator,
-    ang_vel: Vector3<f64>,
-    ang_accel: Vector3<f64>,
-    tvc_torque: Vector3<f64>,
-    pub actuator_lever_arm: f64,
-    pub max_fuel_inertia: f64,
-    pub min_fuel_inertia: f64,
+    /// Actual gimbal angles [rad]
+    pub angles: Vector2<f64>,
+    /// Gimbal angle rates [rad/s]
+    pub rates: Vector2<f64>,
+    /// Slew limit per axis [rad/s]
+    pub max_slew_rate: f64,
+    /// Engine angular velocity relative to the body last tick, body frame [rad/s]
+    engine_rel_ang_vel: Vector3<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -534,96 +522,69 @@ pub struct TVCEffect {
     pub torque: Vector3<f64>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ActuatorPositions {
-    pub x_position: f64,
-    pub y_position: f64,
-}
-
 impl TVC {
-    // Our actuators appear to have a stall force of 400 lbf (need to convert to metric) and an unloaded speed of 4.777173913 in/s (also convert)
-    pub fn new(mtv: MTV, x_actuator: TVCActuator, y_actuator: TVCActuator, actuator_lever_arm: f64, max_fuel_inertia: f64, min_fuel_inertia: f64) -> Self {
+    pub fn new(mtv: MTV, max_slew_rate: f64) -> Self {
         Self {
             mtv,
-            x_actuator,
-            y_actuator,
-            ang_vel: Vector3::zeros(),
-            ang_accel: Vector3::zeros(),
-            tvc_torque: Vector3::zeros(),
-            actuator_lever_arm,
-            max_fuel_inertia,
-            min_fuel_inertia,
+            angles: Vector2::zeros(),
+            rates: Vector2::zeros(),
+            max_slew_rate,
+            engine_rel_ang_vel: Vector3::zeros(),
         }
     }
 
     pub fn default() -> Self {
-        let mtv = MTV::default();
-        let x_actuator = TVCActuator::default();
-        let y_actuator = TVCActuator::default();
-        let tvc_actuator_lever_arm = 0.1;
-        // TODO: Whenever properly implementing TVC, fix these values
-        let tvc_max_fuel_inertia = 3.0;
-        let tvc_min_fuel_inertia = 8.0;
-
-        Self::new(mtv, x_actuator, y_actuator, tvc_actuator_lever_arm, tvc_max_fuel_inertia, tvc_min_fuel_inertia)
+        // Actuator no-load speed 0.14986 m/s (5.9 in/s) on a 0.1 m lever arm about the pivot
+        let actuator_unloaded_speed = 0.14986;
+        let actuator_lever_arm = 0.1;
+        Self::new(MTV::default(), actuator_unloaded_speed / actuator_lever_arm)
     }
 
-    // engine is 11 kg with fuel, awaiting empty mass data
-    // Returns the reaction torque applied to the rocket body
-    // only the first two elements of command are used, the third is thrust
-    pub fn update(&mut self, command: Vector3<f64>, tvc_lever_arm: Vector3<f64>, percent_fuel_grain_mass: f64, thermo_fluid_solver: &mut ThermoFluidSolver, thrust_realized: f64, dt: f64, system_time: f64) -> TVCEffect {
-        let mtv_effect = self.mtv.update(command[2], thermo_fluid_solver, dt, system_time);
+    /// Body-frame orientation the plant applies to both the engine and its thrust.
+    pub fn gimbal_rotation(command: Vector3<f64>) -> UnitQuaternion<f64> {
+        let y_rotation = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), command.x);
+        let x_rotation = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), -command.y);
+        y_rotation * x_rotation
+    }
 
-        let engine_inertia = self.min_fuel_inertia + (self.max_fuel_inertia - self.min_fuel_inertia) * percent_fuel_grain_mass;
-        let x_load = (engine_inertia * self.x_actuator.get_accel()) / self.actuator_lever_arm.powi(2);
-        let y_load = (engine_inertia * self.y_actuator.get_accel()) / self.actuator_lever_arm.powi(2);
+    /// Rotation of the engine at its actual gimbal angles
+    pub fn actual_rotation(&self) -> UnitQuaternion<f64> {
+        Self::gimbal_rotation(Vector3::new(self.angles.x, self.angles.y, 0.0))
+    }
 
-        // TODO: translate gimbal angle commands to actuator target positions and update ang vels and ang accel
-        let target_pos = self.get_target_position(command);
-        let x_angle = command[0];
-        let y_angle = command[1];
+    /// Engine angular velocity relative to the body, body frame, for angles `a` and rates `r`:
+    /// d/dt [Ry(a.x) Rx(-a.y)] = a.x' y + Ry(a.x) (-a.y' x)
+    fn relative_ang_vel(a: Vector2<f64>, r: Vector2<f64>) -> Vector3<f64> {
+        Vector3::new(-r.y * a.x.cos(), r.x, r.y * a.x.sin())
+    }
 
-        self.x_actuator.update(target_pos.x_position, x_load, dt, system_time);
-        self.y_actuator.update(target_pos.y_position, y_load, dt, system_time);
+    /// Slew the gimbal toward `command` (rad) within the rate limit and `range` (rad).
+    /// Returns the engine's angular acceleration relative to the body this tick (body frame).
+    pub fn step_gimbal(&mut self, command: Vector2<f64>, range: f64, dt: f64) -> Vector3<f64> {
+        let target = command.map(|c| c.clamp(-range, range));
+        let max_step = self.max_slew_rate * dt;
+        let step = (target - self.angles).map(|d| d.clamp(-max_step, max_step));
+        self.angles += step;
+        self.rates = step / dt;
+        let rel = Self::relative_ang_vel(self.angles, self.rates);
+        let rel_accel = (rel - self.engine_rel_ang_vel) / dt;
+        self.engine_rel_ang_vel = rel;
+        rel_accel
+    }
 
-        let reaction_torque = self.ang_accel * engine_inertia * -1.0;
-        
-        // command[0] = theta (MPC thinks this creates X thrust)
-        // To create X thrust, the nozzle must swing along the X axis.
-        // To swing along the X axis, we must rotate AROUND the Y axis!
-        let y_rot = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), x_angle);
-
-        // command[1] = phi (MPC thinks this creates Y thrust)
-        // To create Y thrust, we must rotate AROUND the X axis!
-        // (Note: We use -command[1] because right-hand rule around X positive swings the nozzle -Y)
-        let x_rot = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), -y_angle);
-
-        // Combine them (Order matters! Match your physical gimbal design)
-        let gimbal_rotation = y_rot * x_rot;
-
-        let thrust_vector = gimbal_rotation.transform_vector(&Vector3::new(0.0, 0.0, thrust_realized));
-        let thrust_torque = tvc_lever_arm.cross(&thrust_vector);
-
-        self.tvc_torque = reaction_torque + thrust_torque;
-
-        return TVCEffect {
+    /// Thrust and torque on the body, body frame, about the vehicle CoM.
+    ///
+    /// `lever_arm` runs from the CoM to the gimbal pivot. Swinging the engine takes angular
+    /// momentum from the body: the reaction is `-I_pivot * engine angular acceleration`, with
+    /// `engine_pivot_inertia` the engine's inertia about the pivot (body frame).
+    pub fn effect(&self, thrust_realized: f64, lever_arm: Vector3<f64>, engine_pivot_inertia: Matrix3<f64>, engine_rel_ang_accel: Vector3<f64>) -> TVCEffect {
+        let thrust_vector = self.actual_rotation().transform_vector(&Vector3::new(0.0, 0.0, thrust_realized));
+        let thrust_torque = lever_arm.cross(&thrust_vector);
+        let reaction_torque = -(engine_pivot_inertia * engine_rel_ang_accel);
+        TVCEffect {
             thrust: thrust_vector,
-            torque: self.tvc_torque.clone(),
-        };
-    }
-
-    pub fn get_target_position(&self, command: Vector3<f64>) -> ActuatorPositions {
-        return ActuatorPositions {
-            x_position: 0.0,
-            y_position: 0.0,
-        };
-    }
-
-    pub fn get_noisy_actuator_positions(&self) -> ActuatorPositions {
-        return ActuatorPositions {
-            x_position: self.x_actuator.get_noisy_position(),
-            y_position: self.y_actuator.get_noisy_position(),
-        };
+            torque: thrust_torque + reaction_torque,
+        }
     }
 }
 
@@ -748,6 +709,7 @@ impl RCS {
 ///              run tank.
 #[derive(Debug, Clone)]
 pub struct PressureTransducer {
+    noise_seed: Option<u64>,
     /// Human-readable label for logging (e.g. "m2-pt")
     pub label: String,
     /// Standard deviation of the Gaussian measurement noise [bar].
@@ -771,8 +733,13 @@ pub struct PTReading {
 }
 
 impl PressureTransducer {
+    pub fn set_noise_seed(&mut self, seed: Option<u64>) {
+        self.noise_seed = seed;
+    }
+
     pub fn new(label: &str, noise_sigma: f64, bias: f64, update_rate: f64) -> Self {
         Self {
+            noise_seed: None,
             label: label.to_string(),
             noise_sigma,
             bias,
@@ -803,7 +770,10 @@ impl PressureTransducer {
         self.system_time = system_time;
 
         let mut rng = rand::rng();
-        let noise = noise_1_d(self.noise_sigma, &mut rng);
+        let noise = match self.noise_seed {
+            Some(seed) => crate::noise::noise_1d(seed, system_time, self.noise_sigma),
+            None => noise_1_d(self.noise_sigma, &mut rng),
+        };
 
         self.last_reading = PTReading {
             pressure_bar: true_pressure_bar + self.bias + noise,
@@ -815,6 +785,14 @@ impl PressureTransducer {
 
 
 // Helper to generate 3D noise
+fn sensor_noise_3d(sigma: &Vector3<f64>, seed: Option<u64>, time_s: f64, channel: u64, rng: &mut ThreadRng) -> Vector3<f64> {
+    match seed {
+        Some(seed) => crate::noise::noise_3d(seed, time_s, channel, sigma),
+        None => noise_3_d(sigma, rng),
+    }
+}
+
+// Existing public helper signature and default behavior are preserved.
 pub fn noise_3_d(sigma: &Vector3<f64>, rng: &mut ThreadRng) -> Vector3<f64> {
     let n_x = Normal::new(0.0, sigma.x).unwrap().sample(rng);
     let n_y = Normal::new(0.0, sigma.y).unwrap().sample(rng);
@@ -825,4 +803,163 @@ pub fn noise_3_d(sigma: &Vector3<f64>, rng: &mut ThreadRng) -> Vector3<f64> {
 // Helper to generate 3D noise
 pub fn noise_1_d(sigma: f64, rng: &mut ThreadRng) -> f64 {
     Normal::new(0.0, sigma).unwrap().sample(rng)
+}
+
+#[cfg(test)]
+mod acquisition_tests {
+ use super::*;
+ #[test]
+ fn timestamp_tracks_success_not_attempt_or_value_change() {
+  let mut u=UWB::default(); assert_eq!(u.acquired_at,None);
+  u.update(Vector3::zeros(),0.21); assert_eq!(u.acquired_at,Some(0.21));
+  u.update(Vector3::new(0.0,0.0,20.0),0.42); assert_eq!(u.acquired_at,Some(0.21));
+  u.update(Vector3::zeros(),0.43); assert_eq!(u.acquired_at,Some(0.21));
+  u.update(Vector3::zeros(),0.64); assert_eq!(u.acquired_at,Some(0.64));
+ }
+}
+
+#[cfg(test)]
+mod imu_frame_tests {
+    use super::*;
+
+    fn quiet_imu() -> IMU {
+        let mut imu = IMU::default();
+        imu.accel_noise_sigma = Vector3::zeros();
+        imu.gyro_noise_sigma = Vector3::zeros();
+        imu.mag_noise_sigma = Vector3::zeros();
+        imu
+    }
+
+    #[test]
+    fn gyro_reports_the_body_rate_unrotated_at_any_attitude() {
+        let mut imu = quiet_imu();
+        // 90 deg about z, then tilted: any rotation of the body rate would show up here
+        let attitude = UnitQuaternion::from_euler_angles(0.3, -0.4, std::f64::consts::FRAC_PI_2);
+        let body_rate = Vector3::new(0.1, -0.2, 0.3);
+        let reading = imu.update(Vector3::zeros(), body_rate, attitude, 1.0);
+        assert!((reading.gyro - body_rate).norm() < 1e-12, "gyro {:?}", reading.gyro);
+    }
+
+    #[test]
+    fn accelerometer_and_magnetometer_rotate_world_vectors_into_the_body() {
+        let mut imu = quiet_imu();
+        let attitude = UnitQuaternion::from_euler_angles(0.3, -0.4, 1.2);
+        let reading = imu.update(Vector3::zeros(), Vector3::zeros(), attitude, 1.0);
+        let expected_accel = attitude.inverse_transform_vector(&Vector3::new(0.0, 0.0, 9.81));
+        assert!((reading.accel - expected_accel).norm() < 1e-12);
+        let expected_mag = attitude.inverse_transform_vector(&imu.earth_mag);
+        assert!((reading.mag - expected_mag).norm() < 1e-18);
+    }
+
+    #[test]
+    fn magnetometer_noise_is_per_sample_and_independent_of_rate() {
+        let samples = 4000;
+        let spread = |update_rate: f64| {
+            let mut imu = IMU::default();
+            imu.update_rate = update_rate;
+            let mut sum_sq = 0.0;
+            for k in 1..=samples {
+                let t = k as f64 / update_rate;
+                let reading = imu.update(Vector3::zeros(), Vector3::zeros(), UnitQuaternion::identity(), t);
+                sum_sq += (reading.mag.x - imu.earth_mag.x).powi(2);
+            }
+            (sum_sq / samples as f64).sqrt()
+        };
+        let sigma = IMU::default().mag_noise_sigma.x;
+        for rate in [100.0, 300.0, 1000.0] {
+            let measured = spread(rate);
+            assert!((measured / sigma - 1.0).abs() < 0.1, "rate {rate}: sigma {measured} vs {sigma}");
+        }
+    }
+
+    #[test]
+    fn position_sensors_default_to_nonzero_noise() {
+        assert!(GPS::default().pos_noise_sigma.min() > 0.0);
+        assert!(UWB::default().pos_noise_sigma.min() > 0.0);
+        assert!(UWB::default().pos_noise_sigma.max() < GPS::default().pos_noise_sigma.min());
+    }
+}
+
+#[cfg(test)]
+mod actuator_tests {
+    use super::*;
+
+    #[test]
+    fn throttle_valve_lags_the_command_and_the_engine_gets_what_it_passes() {
+        let mut solver = ThermoFluidSolver::default();
+        let mut mtv = MTV::default();
+        let dt = 0.01;
+        let target = MTV::angle_for_thrust(800.0, &mut solver, dt);
+        assert!(target > 5.0 && target < 30.0, "800 N needs {target} deg");
+        let first = mtv.update(800.0, &mut solver, dt, dt);
+        // One tick of slewing from closed: far short of the angle and of 800 N
+        assert!((first.angle - mtv.speed_limit() * dt).abs() < 1e-9);
+        assert!(first.thrust_delivered < 400.0, "delivered {}", first.thrust_delivered);
+        let mut t = dt;
+        let mut last = first.thrust_delivered;
+        while (mtv.angle - target).abs() >= MTV_SETTLED_DEG {
+            t += dt;
+            let effect = mtv.update(800.0, &mut solver, dt, t);
+            assert!(effect.thrust_delivered >= last - 1.0, "thrust should rise as the valve opens");
+            last = effect.thrust_delivered;
+            assert!(t < 2.0, "valve never arrived");
+        }
+        // Arrival time is the slew: target / speed limit
+        assert!((t - target / mtv.speed_limit()).abs() < 3.0 * dt);
+        let settled = mtv.update(800.0, &mut solver, dt, t + dt);
+        assert_eq!(settled.thrust_delivered, 800.0);
+        // Shutdown: no flow
+        assert_eq!(mtv.update(0.0, &mut solver, dt, t + 2.0 * dt).thrust_delivered, 0.0);
+    }
+
+    #[test]
+    fn throttle_valve_opens_wide_for_thrust_it_cannot_restrict_to() {
+        let mut solver = ThermoFluidSolver::default();
+        let wide = MTV::angle_for_thrust(5000.0, &mut solver, 0.01);
+        assert!(wide >= 19.0, "wide open is {wide}");
+        assert_eq!(MTV::angle_for_thrust(0.0, &mut solver, 0.01), 0.0);
+    }
+
+    #[test]
+    fn gimbal_slews_at_its_rate_limit_and_stops_at_its_range() {
+        let mut tvc = TVC::default();
+        let dt = 0.01;
+        let range = 15_f64.to_radians();
+        tvc.step_gimbal(Vector2::new(0.5, -0.5), range, dt);
+        assert!((tvc.angles.x - tvc.max_slew_rate * dt).abs() < 1e-12);
+        assert!((tvc.angles.y + tvc.max_slew_rate * dt).abs() < 1e-12);
+        for _ in 0..100 {
+            tvc.step_gimbal(Vector2::new(0.5, -0.5), range, dt);
+        }
+        assert!((tvc.angles.x - range).abs() < 1e-12);
+        assert!((tvc.angles.y + range).abs() < 1e-12);
+        assert_eq!(tvc.rates, Vector2::zeros());
+        // A small step arrives in one tick without overshoot
+        tvc.step_gimbal(Vector2::new(range - 0.001, -range), range, dt);
+        assert!((tvc.angles.x - (range - 0.001)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn swinging_the_engine_pushes_back_on_the_body_and_thrust_follows_the_actual_angle() {
+        let mut tvc = TVC::default();
+        let dt = 0.01;
+        let pivot_inertia = Matrix3::from_diagonal(&Vector3::new(1.5, 1.5, 0.1));
+        // Start swinging about body y (positive x gimbal)
+        let accel = tvc.step_gimbal(Vector2::new(0.2, 0.0), 0.3, dt);
+        assert!(accel.y > 0.0 && accel.x.abs() < 1e-12);
+        let effect = tvc.effect(0.0, Vector3::new(0.0, 0.0, -0.5), pivot_inertia, accel);
+        assert!((effect.torque - (-(pivot_inertia * accel))).norm() < 1e-12);
+        assert!(effect.torque.y < 0.0);
+        // Angular momentum handed to the body over the whole swing is -I * final rate
+        let mut momentum = effect.torque * dt;
+        for _ in 0..50 {
+            let accel = tvc.step_gimbal(Vector2::new(0.2, 0.0), 0.3, dt);
+            momentum += tvc.effect(0.0, Vector3::zeros(), pivot_inertia, accel).torque * dt;
+        }
+        assert!(momentum.norm() < 1e-9, "engine came to rest, net momentum {momentum:?}");
+        // Thrust points along the actual (not commanded) engine axis
+        let effect = tvc.effect(1000.0, Vector3::zeros(), pivot_inertia, Vector3::zeros());
+        let expected = TVC::gimbal_rotation(Vector3::new(0.2, 0.0, 0.0)) * Vector3::new(0.0, 0.0, 1000.0);
+        assert!((effect.thrust - expected).norm() < 1e-9);
+    }
 }
