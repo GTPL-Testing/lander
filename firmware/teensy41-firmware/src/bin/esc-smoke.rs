@@ -167,8 +167,8 @@ mod app {
                 cx.shared
                     .usb_mailbox
                     .lock(|mailbox| mailbox.status = Some(status));
-                if let Ok(frame) = postcard::to_slice_cobs(&status, &mut tx) {
-                    tx_len = frame.len();
+                if let Ok(len) = monoprop_common::wire::encode_frame(&status, &mut tx) {
+                    tx_len = len;
                     tx_offset = 0;
                     sequence = sequence.wrapping_add(1);
                 } else {

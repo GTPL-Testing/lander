@@ -59,7 +59,7 @@ impl EscUsb {
             device,
             configured: false,
             connected: false,
-            parser: CommandParser::new(),
+            parser: CommandParser::with_ascii_text(),
             output: Output::new(),
         }
     }
