@@ -1,0 +1,59 @@
+name: rust-host
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - vehicle/**
+      - gnc/**
+      - sim/**
+      - flight/**
+      - ground/crates/**
+      - legacy/Monoprop/Common/**
+      - .github/workflows/rust-host.yml
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - vehicle/**
+      - gnc/**
+      - sim/**
+      - flight/**
+      - ground/crates/**
+      - legacy/Monoprop/Common/**
+      - .github/workflows/rust-host.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system libraries
+        # OpenBLAS for ndarray-linalg; fontconfig/freetype for plotters (MPC).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libopenblas-dev pkg-config libfontconfig1-dev libfreetype6-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Test
+        run: cargo test --workspace --locked

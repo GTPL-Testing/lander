@@ -1,0 +1,53 @@
+name: rust-embedded
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - firmware/**
+      - .github/workflows/rust-embedded.yml
+  pull_request:
+    paths:
+      - firmware/**
+      - .github/workflows/rust-embedded.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: firmware
+
+jobs:
+  teensy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain from firmware/rust-toolchain.toml
+        # rustup reads the toolchain file (stable + thumbv7em-none-eabihf) on first use.
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add thumbv7em-none-eabihf
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware
+
+      # Same checks as firmware/README.md.
+      - name: Check common
+        run: cargo check-common
+
+      - name: Host tests (flight-core, common)
+        run: cargo test -p monoprop-flight-core -p monoprop-common
+
+      - name: Host tests (teensy41-firmware lib)
+        run: cargo test -p monoprop-teensy41-firmware --lib
+
+      - name: Build Teensy firmware
+        run: cargo build-teensy

@@ -1,0 +1,9 @@
+[package]
+name = "vehicle"
+version = "0.1.0"
+edition = "2024"
+description = "Vehicle parameters (mass properties, thrust, TVC) shared by sim, GN&C and flight software"
+
+[dependencies]
+serde = { workspace = true, features = ["std"] }
+toml.workspace = true
