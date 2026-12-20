@@ -26,7 +26,8 @@ fn contact_preserves_pre_clamp_truth_and_discrete_time_bracket() {
     );
     assert_eq!(event.control_input, [0.02, -0.01, 400.0, 0.0]);
     for axis in 0..3 {
-        let expected_v = start.velocity_world_mps[axis] + rocket.accel[axis] * dt;
+        let expected_v = start.velocity_world_mps[axis]
+            + event.pre_clamp_state.acceleration_world_mps2[axis] * dt;
         let expected_p = start.position_world_m[axis] + expected_v * dt;
         assert_eq!(
             event.pre_clamp_state.velocity_world_mps[axis].to_bits(),
@@ -36,11 +37,11 @@ fn contact_preserves_pre_clamp_truth_and_discrete_time_bracket() {
             event.pre_clamp_state.position_world_m[axis].to_bits(),
             expected_p.to_bits()
         );
-        assert_eq!(
-            event.pre_clamp_state.angular_velocity_body_radps[axis],
-            rocket.ang_vel[axis]
-        );
+        assert_ne!(event.pre_clamp_state.angular_velocity_body_radps[axis], 0.0);
     }
+    // The pad stops the vehicle: no rotation or acceleration after the clamp
+    assert_eq!(rocket.ang_vel, Vector3::zeros());
+    assert_eq!(rocket.accel, Vector3::zeros());
     assert!(event.pre_clamp_state.velocity_world_mps[2] < -5.0);
     assert!(event.bottom_position_world_m[2] < 0.0);
     let q = rocket.attitude.coords;
@@ -82,4 +83,23 @@ fn free_flight_produces_no_contact_event() {
     rocket.velocity.z = -3.0;
     assert!(rocket.step(Vector4::zeros(), Vector3::zeros(), Vector3::zeros(), 0.01).unwrap());
     assert!(rocket.contact_events().is_empty());
+}
+
+#[test]
+fn accelerometer_reads_one_g_and_gyro_zero_while_resting_on_the_pad() {
+    let mut rocket = Rocket::default();
+    rocket.imu.accel_noise_sigma = Vector3::zeros();
+    rocket.imu.gyro_noise_sigma = Vector3::zeros();
+    rocket.ang_vel = Vector3::new(0.05, -0.02, 0.01); // settles on contact
+    // Idle on the pad (engine off) for half a second
+    for _ in 0..50 {
+        let _ = rocket.step(Vector4::zeros(), Vector3::zeros(), Vector3::zeros(), 0.01).unwrap();
+    }
+    let reading = &rocket.imu.last_reading;
+    // 1 g up in the world, seen in the body (the initial spin left a small tilt)
+    let one_g_body = rocket.attitude.inverse_transform_vector(&Vector3::new(0.0, 0.0, 9.81));
+    assert!((reading.accel - one_g_body).norm() < 1e-9, "accel {:?}", reading.accel);
+    assert!((reading.accel.norm() - 9.81).abs() < 1e-9);
+    assert!(reading.gyro.norm() < 1e-12, "gyro {:?}", reading.gyro);
+    assert!(rocket.velocity.norm() < 1e-12);
 }

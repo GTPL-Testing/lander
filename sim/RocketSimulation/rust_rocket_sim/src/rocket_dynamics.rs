@@ -625,18 +625,18 @@ impl Rocket {
                 control_input: [control_input.x, control_input.y, control_input.z, control_input.w],
                 termination_reason: PhysicalContactReason::GroundPlanePenetration,
             });
-            // 1. Shift the rocket UP by the exact amount it went underground.
-            // (Because rocket_bottom.z is negative, subtracting it adds positive height)
-            self.position.z -= rocket_bottom.z; // Add a small buffer of 1 cm to prevent immediate re-collision on the next frame
-
-            // 2. CRITICAL: Kill the downward velocity!
-            // If you don't do this, the math still thinks it's falling at -5m/s, 
-            // and it will just instantly clip back underground on the next frame.
+            // Rigid, high-friction pad: put the legs back on the surface and let the ground
+            // carry whatever the engine does not. The vehicle is then at rest, so the
+            // accelerometer reads 1 g up (specific force = 0 - gravity) and the gyro reads zero.
+            self.position.z -= rocket_bottom.z;
             self.velocity.x = 0.0;
             self.velocity.y = 0.0;
-            if self.velocity.z < 0.0 { // Assuming your velocity variable is named this
+            if self.velocity.z < 0.0 {
                 self.velocity.z = 0.0;
             }
+            self.accel = Vector3::zeros();
+            self.ang_vel = Vector3::zeros();
+            self.ang_accel = Vector3::zeros();
             return Ok(false);
         }
 
