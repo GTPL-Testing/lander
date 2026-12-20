@@ -80,6 +80,7 @@ impl FlightStateMachine {
         let vehicle = Vehicle::new(parameters, modules.engine);
         self.autopilot.configure_vehicle(vehicle.parameters(), vehicle.guidance_alpha());
         self.actuator_controller.set_tvc(modules.tvc, vehicle.parameters().tvc);
+        self.actuator_controller.set_thrust_limits(vehicle.parameters().min_thrust_n(), vehicle.parameters().max_thrust_n());
         self.vehicle = vehicle;
         self.use_vehicle_masses = true;
         self.initialize_with_state(self.state.vehicle_state.clone(), self.state.last_sensor_update);
