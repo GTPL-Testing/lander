@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MPC_HORIZON_STEPS: usize = 10;
 pub const DEFAULT_MPC_STEP_DT_S: f32 = 0.1;
+/// Maximum polar radius in the two gimbal-angle command coordinates.
 pub const MAX_TVC_GIMBAL_DEG: f32 = 15.0;
 pub const MAX_TVC_GIMBAL_RAD: f32 = MAX_TVC_GIMBAL_DEG * core::f32::consts::PI / 180.0;
 pub const JOG_TIMEOUT_S: f32 = 0.5;
@@ -216,7 +217,7 @@ impl VehicleState {
 pub struct ActuatorCommand {
     /// Collective normalized throttle in `[0.0, 1.0]`.
     pub thrust_norm: f32,
-    /// TVC gimbal angles `[theta_x_rad, phi_y_rad]` in radians (nominal range `+/- 15 deg`).
+    /// TVC angles `[theta_x_rad, phi_y_rad]`; their vector magnitude is limited to 15 deg.
     pub gimbal_rad: [f32; 2],
     /// Optional body-rate command or differential yaw/roll mixing input `[wx, wy, wz]` in rad/s.
     pub body_rate_cmd_rps: [f32; 3],
@@ -248,10 +249,7 @@ impl ActuatorCommand {
         };
         Self {
             thrust_norm: self.thrust_norm.clamp(0.0, 1.0),
-            gimbal_rad: [
-                self.gimbal_rad[0].clamp(-limit, limit),
-                self.gimbal_rad[1].clamp(-limit, limit),
-            ],
+            gimbal_rad: crate::gimbal::limit_radius(self.gimbal_rad, limit),
             body_rate_cmd_rps: self.body_rate_cmd_rps,
         }
     }

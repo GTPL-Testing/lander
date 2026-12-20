@@ -27,18 +27,15 @@ fn pad(runtime: &mut Runtime) {
 }
 
 #[test]
-fn geodetic_gps_origin_launch_gate_velocity_and_telemetry_work_together() {
+fn geodetic_gps_origin_velocity_and_telemetry_work_together() {
     let mut runtime = Runtime::new();
-    // Real hardware path: GPS is required for launch, not for gravity alignment.
+    // GPS origin is established on the pad; launch readiness depends on alignment/IMU.
     for tick in 1..=CONFIG.align_window_samples as u64 {
         runtime.step_with_gps(&mut sensor(tick * 10_000), None);
     }
     runtime.apply_text_command(TextCommand::Ready, 2.001);
     runtime.apply_text_command(TextCommand::Arm, 2.002);
-    assert_eq!(
-        runtime.core_mut().launch(2.003),
-        Err(FlightError::NavigationNotReady)
-    );
+    assert!(runtime.core().navigator().is_aligned());
     let mut fix = monoprop_flight_core::gps::GpsFix {
         received_us: 2_005_000,
         time_of_week_ms: 577_217_400,
@@ -254,4 +251,195 @@ fn aligned_navigation_reaches_ground_in_legacy_cobs_format() {
     assert!(ground.position[2].abs() < 0.01); // home-relative, not raw 0.3 m
     assert_eq!(ground.velocity, frame.vehicle_state.velocity_mps);
     assert_eq!(ground.angular_vel, frame.vehicle_state.angular_velocity_rps);
+}
+
+#[test]
+fn aligned_navigation_can_launch_without_gps_and_accept_descent_throttle() {
+    let mut runtime = Runtime::new();
+    for tick in 1..=CONFIG.align_window_samples as u64 {
+        runtime.step_with_gps(&mut sensor(tick * 10_000), None);
+    }
+    let us = CONFIG.align_window_samples as u64 * 10_000;
+    let now = us as f32 * 1e-6;
+    assert!(!runtime.core().navigator().status().gps_origin_set);
+    runtime.apply_text_command(TextCommand::MissionTetheredHover, now);
+    runtime.apply_text_command(TextCommand::Ready, now);
+    runtime.apply_text_command(TextCommand::Arm, now);
+    runtime.apply_text_command(TextCommand::Launch, now);
+    assert_eq!(runtime.core().state().flight_phase, FlightPhase::Hover);
+    runtime.apply_text_command(TextCommand::Land, now);
+    assert_eq!(runtime.core().state().flight_phase, FlightPhase::Descent);
+    runtime.apply_command(
+        ControlCommand {
+            sequence: 10,
+            target_phase: FlightPhase::Descent,
+            actuator_command: ActuatorCommand {
+                thrust_norm: 0.4,
+                gimbal_rad: [0.01, -0.01],
+                ..ActuatorCommand::default()
+            },
+        },
+        now,
+    );
+    let out = runtime.step_with_gps(&mut sensor(us + 20_000), None);
+    assert_eq!(out.phase, FlightPhase::Descent);
+    assert!(out.actuator_command.thrust_norm > 0.0);
+    assert!(!out.terminated);
+}
+
+#[test]
+fn gps_fix_between_telemetry_ticks_is_sent_once_and_never_replayed_into_navigation() {
+    use monoprop_flight_core::{
+        gps::LocalGps,
+        nav_inputs::{GpsSample, GpsVelocitySample},
+    };
+    let mut runtime = Runtime::new();
+    pad(&mut runtime);
+    let start = CONFIG.align_window_samples as u64 * 10_000;
+    let gps = LocalGps {
+        position: GpsSample {
+            t_us: start,
+            position: [1., 2., 3.],
+            sigma: [0.5; 3],
+        },
+        velocity: GpsVelocitySample {
+            t_us: start,
+            velocity: [0.1, 0.2, 0.3],
+            sigma: 0.1,
+        },
+    };
+    runtime.pending_gps = Some(gps);
+    let mut data = sensor(start + 10_000);
+    runtime.step_with_gps(&mut data, None);
+    assert!(data.gps_data.is_none()); // The cached event is not injected into fusion.
+    let fused = runtime.core().navigator().status().gps_position_updates;
+    let frame = runtime
+        .telemetry(1, data, ActuatorCommand::default())
+        .unwrap();
+    assert_eq!(frame.sensor_data.gps_data, Some([1., 2., 3.]));
+    // A failed serialization/queue attempt must retain the event.
+    assert!(
+        runtime
+            .telemetry(2, data, ActuatorCommand::default())
+            .unwrap()
+            .sensor_data
+            .gps_data
+            .is_some()
+    );
+    runtime.telemetry_queued();
+    assert!(
+        runtime
+            .telemetry(3, data, ActuatorCommand::default())
+            .unwrap()
+            .sensor_data
+            .gps_data
+            .is_none()
+    );
+    assert_eq!(
+        runtime.core().navigator().status().gps_position_updates,
+        fused
+    );
+    runtime.pending_gps = Some(gps);
+    data.timestamp_us = start + GPS_TELEMETRY_MAX_AGE_US + 1;
+    assert!(
+        runtime
+            .telemetry(4, data, ActuatorCommand::default())
+            .unwrap()
+            .sensor_data
+            .gps_data
+            .is_none()
+    );
+    data.timestamp_us = start - 1; // Future-dated event is not fresh.
+    assert!(
+        runtime
+            .telemetry(5, data, ActuatorCommand::default())
+            .unwrap()
+            .sensor_data
+            .gps_data
+            .is_none()
+    );
+    runtime.apply_text_command(TextCommand::ResetEkf, (start + 20_000) as f32 * 1e-6);
+    assert!(runtime.pending_gps.is_none());
+}
+
+#[test]
+fn excessive_tilt_keeps_navigation_telemetry_live_and_actuators_cut_off() {
+    let mut runtime = Runtime::new();
+    pad(&mut runtime);
+    let mut us = CONFIG.align_window_samples as u64 * 10_000;
+    let now = us as f32 * 1e-6;
+    for command in [
+        TextCommand::MissionTetheredHover,
+        TextCommand::Ready,
+        TextCommand::Arm,
+        TextCommand::Launch,
+    ] {
+        runtime.apply_text_command(command, now);
+    }
+    assert_eq!(runtime.core().state().flight_phase, FlightPhase::Hover);
+    // Real fresh gyro samples tilt the estimator through the actual flight limit.
+    for _ in 0..100 {
+        us += 10_000;
+        let mut data = sensor(us);
+        data.imu_data.as_mut().unwrap().gyro_rps = [2.0, 0.0, 0.0];
+        if runtime.step_with_gps(&mut data, None).terminated {
+            break;
+        }
+    }
+    assert_eq!(
+        runtime.core().state().termination_reason,
+        Some(TerminationReason::ExcessiveTilt)
+    );
+    let previous = runtime
+        .telemetry(1, sensor(us), ActuatorCommand::default())
+        .unwrap();
+    // Even further control packets cannot clear the latch or reactivate motors.
+    runtime.apply_command(
+        ControlCommand {
+            target_phase: FlightPhase::Hover,
+            actuator_command: ActuatorCommand {
+                thrust_norm: 0.5,
+                gimbal_rad: [0.1; 2],
+                ..ActuatorCommand::default()
+            },
+            ..ControlCommand::default()
+        },
+        us as f32 * 1e-6,
+    );
+    let mut stamp = previous.sensor_data.timestamp_us;
+    for sequence in 2..=6 {
+        us += 10_000;
+        let mut data = sensor(us);
+        data.imu_data.as_mut().unwrap().gyro_rps = [0.4, 0.0, 0.0];
+        let out = runtime.step_with_gps(&mut data, None);
+        assert!(out.terminated);
+        assert_eq!(
+            out.termination_reason,
+            Some(TerminationReason::ExcessiveTilt)
+        );
+        assert_eq!(out.actuator_command, ActuatorCommand::default());
+        let frame = runtime
+            .telemetry(sequence, data, out.actuator_command)
+            .unwrap();
+        assert!(frame.sensor_data.timestamp_us > stamp);
+        assert_ne!(
+            frame.vehicle_state.attitude_quat,
+            previous.vehicle_state.attitude_quat
+        );
+        assert_eq!(frame.actuator_command, ActuatorCommand::default());
+        stamp = frame.sensor_data.timestamp_us;
+    }
+    // Missing samples must still not acquire fabricated fresh state timestamps.
+    let mut absent = sensor(us + 10_000);
+    absent.imu_data = None;
+    let out = runtime.step_with_gps(&mut absent, None);
+    assert!(out.terminated);
+    assert_eq!(
+        runtime
+            .telemetry(7, absent, out.actuator_command)
+            .unwrap()
+            .sensor_data
+            .timestamp_us,
+        stamp
+    );
 }

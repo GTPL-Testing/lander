@@ -1,3 +1,4 @@
+use crate::gimbal::{limit_radius, step_towards};
 use crate::state::{
     ActuatorCommand, ControlLoopState, ControlMode, FlightLimits, FlightPhase, JOG_TIMEOUT_S,
     MAX_TVC_GIMBAL_RAD,
@@ -5,9 +6,9 @@ use crate::state::{
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ActuatorControllerConfig {
-    /// Maximum TVC gimbal deflection angle on X and Y axes in radians (default: 15 deg).
+    /// Maximum polar radius of the X/Y gimbal command, in radians (default: 15 deg).
     pub max_gimbal_rad: f32,
-    /// Maximum gimbal step per control update in radians (default: 15 deg).
+    /// Maximum vector length of a gimbal step per update, in radians (default: 15 deg).
     pub max_gimbal_step_rad: f32,
     /// Minimum normalized thrust command in active flight.
     pub min_thrust_norm: f32,
@@ -42,7 +43,7 @@ impl Default for ActuatorControllerConfig {
 /// 1. Gated by phase: Ready permits TVC only, Armed permits explicit motor jogging,
 ///    and active flight permits control commands. Standby/Landed/termination output zero.
 /// 2. Protected against `NaN`/`Inf` values (falling back to the last valid command),
-/// 3. Clamped to physical TVC (`+/- 15 deg`) and normalized ESC (`[0.0, 1.0]`) limits,
+/// 3. Clamped to a 15 deg polar TVC command radius and normalized ESC (`[0.0, 1.0]`) limits,
 /// 4. Slew-rate limited per control step to protect TVC servos and contra-rotating ESCs.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ActuatorController {
@@ -104,12 +105,7 @@ impl ActuatorController {
                         } else {
                             0.0
                         },
-                        gimbal_rad: [
-                            jog.gimbal_rad[0]
-                                .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad),
-                            jog.gimbal_rad[1]
-                                .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad),
-                        ],
+                        gimbal_rad: limit_radius(jog.gimbal_rad, self.config.max_gimbal_rad),
                         body_rate_cmd_rps: [
                             0.0,
                             0.0,
@@ -134,16 +130,12 @@ impl ActuatorController {
                 .filter(ActuatorCommand::is_finite)
                 .unwrap_or_default();
             let mut command = ActuatorCommand::default();
-            for axis in 0..2 {
-                let angle = target.gimbal_rad[axis]
-                    .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad);
-                let delta = (angle - state.last_command.gimbal_rad[axis]).clamp(
-                    -self.config.max_gimbal_step_rad,
-                    self.config.max_gimbal_step_rad,
-                );
-                command.gimbal_rad[axis] = (state.last_command.gimbal_rad[axis] + delta)
-                    .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad);
-            }
+            command.gimbal_rad = step_towards(
+                state.last_command.gimbal_rad,
+                target.gimbal_rad,
+                self.config.max_gimbal_rad,
+                self.config.max_gimbal_step_rad,
+            );
             state.last_command = command;
             return command;
         }
@@ -163,10 +155,6 @@ impl ActuatorController {
                 state.last_command
             };
 
-            let target_theta = sanitized.gimbal_rad[0]
-                .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad);
-            let target_phi = sanitized.gimbal_rad[1]
-                .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad);
             let mut target_thrust = normalize_thrust_input(sanitized.thrust_norm)
                 .clamp(self.config.min_thrust_norm, self.config.max_thrust_norm);
 
@@ -187,14 +175,6 @@ impl ActuatorController {
                 self.landing_ramp_start_s = None;
             }
 
-            let delta_theta = (target_theta - state.last_command.gimbal_rad[0]).clamp(
-                -self.config.max_gimbal_step_rad,
-                self.config.max_gimbal_step_rad,
-            );
-            let delta_phi = (target_phi - state.last_command.gimbal_rad[1]).clamp(
-                -self.config.max_gimbal_step_rad,
-                self.config.max_gimbal_step_rad,
-            );
             let delta_thrust = (target_thrust - state.last_command.thrust_norm).clamp(
                 -self.config.max_thrust_step_norm,
                 self.config.max_thrust_step_norm,
@@ -203,16 +183,19 @@ impl ActuatorController {
             state.last_command = ActuatorCommand {
                 thrust_norm: (state.last_command.thrust_norm + delta_thrust)
                     .clamp(self.config.min_thrust_norm, self.config.max_thrust_norm),
-                gimbal_rad: [
-                    (state.last_command.gimbal_rad[0] + delta_theta)
-                        .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad),
-                    (state.last_command.gimbal_rad[1] + delta_phi)
-                        .clamp(-self.config.max_gimbal_rad, self.config.max_gimbal_rad),
-                ],
+                gimbal_rad: step_towards(
+                    state.last_command.gimbal_rad,
+                    sanitized.gimbal_rad,
+                    self.config.max_gimbal_rad,
+                    self.config.max_gimbal_step_rad,
+                ),
                 body_rate_cmd_rps: sanitized.body_rate_cmd_rps,
             };
         }
 
+        // Enforce current limits even while holding the previous command.
+        state.last_command.gimbal_rad =
+            limit_radius(state.last_command.gimbal_rad, self.config.max_gimbal_rad);
         state.last_command
     }
 }
@@ -231,5 +214,62 @@ pub fn normalize_thrust_input(thrust: f32) -> f32 {
         (thrust * 1.0e-3).clamp(0.0, 1.0)
     } else {
         thrust.clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_and_flight_slew_inside_polar_envelope() {
+        let radius = MAX_TVC_GIMBAL_RAD;
+        let mut controller = ActuatorController::new(ActuatorControllerConfig {
+            max_gimbal_step_rad: 0.01,
+            ..ActuatorControllerConfig::default()
+        });
+        for phase in [FlightPhase::Ready, FlightPhase::Hover] {
+            let mut state = ControlLoopState {
+                flight_phase: phase,
+                ..ControlLoopState::default()
+            };
+            for target in [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]] {
+                for _ in 0..100 {
+                    let before = state.last_command.gimbal_rad;
+                    let out = controller.update(
+                        &mut state,
+                        Some(ActuatorCommand {
+                            gimbal_rad: target,
+                            thrust_norm: 0.5,
+                            ..ActuatorCommand::default()
+                        }),
+                        &FlightLimits::default(),
+                        1.0,
+                    );
+                    let [x, y] = out.gimbal_rad;
+                    assert!(libm::sqrtf(x * x + y * y) <= radius + 1e-6);
+                    let delta = [x - before[0], y - before[1]];
+                    assert!(libm::sqrtf(delta[0] * delta[0] + delta[1] * delta[1]) <= 0.010001);
+                    if phase == FlightPhase::Ready {
+                        assert_eq!(out.thrust_norm, 0.0);
+                    }
+                }
+                let [x, y] = state.last_command.gimbal_rad;
+                assert!((x.abs() - radius / core::f32::consts::SQRT_2).abs() < 1e-6);
+                assert!((y.abs() - radius / core::f32::consts::SQRT_2).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn command_clamp_preserves_direction_instead_of_clipping_each_axis() {
+        let out = ActuatorCommand {
+            gimbal_rad: [2.0, -1.0],
+            ..ActuatorCommand::default()
+        }
+        .clamped(MAX_TVC_GIMBAL_RAD);
+        let [x, y] = out.gimbal_rad;
+        assert!((x / y + 2.0).abs() < 1e-6);
+        assert!((libm::sqrtf(x * x + y * y) - MAX_TVC_GIMBAL_RAD).abs() < 1e-6);
     }
 }

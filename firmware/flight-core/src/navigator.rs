@@ -646,11 +646,9 @@ impl Navigator for MonopropNavigator {
     }
 
     fn is_ready(&self) -> bool {
+        // Ground MPC consumes the fused state. GPS availability does not gate
+        // launch; FlightCore separately requires a fresh IMU and alignment.
         self.is_aligned()
-            && (!self.cfg.gps_enabled
-                || self
-                    .last_gps_fused
-                    .is_some_and(|t| self.now_us.saturating_sub(t) <= self.cfg.gps_max_age_us))
     }
 
     fn get_state_vector(&self) -> Option<[f32; 16]> {
