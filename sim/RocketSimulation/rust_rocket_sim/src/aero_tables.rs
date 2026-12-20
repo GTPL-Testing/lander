@@ -33,7 +33,16 @@ impl AeroTable {
     /// Rows can be in any order; we sort and grid them here.
     /// Returns Err if the file is missing or malformed — caller decides the fallback.
     pub fn from_csv(path: &str) -> Result<Self, Box<dyn Error>> {
-        let mut rdr = csv::Reader::from_path(path)?;
+        Self::from_reader(std::fs::File::open(path)?)
+    }
+
+    /// The table that ships with the crate, compiled in so it loads from any working directory
+    pub fn bundled() -> Result<Self, Box<dyn Error>> {
+        Self::from_reader(include_str!("../aero_table.csv").as_bytes())
+    }
+
+    pub fn from_reader<R: std::io::Read>(reader: R) -> Result<Self, Box<dyn Error>> {
+        let mut rdr = csv::Reader::from_reader(reader);
 
         // Collect all rows first — we need to sort before building the grid.
         let mut records: Vec<AeroRecord> = rdr
@@ -79,8 +88,12 @@ impl AeroTable {
     }
 
     pub fn default() -> Option<Self> {
-        // Load aero table from root. Fail gracefully if missing.
-        match crate::aero_tables::AeroTable::from_csv("aero_table.csv") {
+        // AERO_TABLE=<path> swaps in another table; otherwise use the bundled one.
+        let table = match std::env::var("AERO_TABLE") {
+            Ok(path) => Self::from_csv(&path),
+            Err(_) => Self::bundled(),
+        };
+        match table {
             Ok(t) => {
                 // println!("Successfully loaded aero_table.csv");
                 Some(t)
@@ -250,5 +263,20 @@ mod tests {
             (rec.cd - expected_cd).abs() < 1e-10,
             "midpoint cd = {:.6}, expected {:.6}", rec.cd, expected_cd
         );
+    }
+}
+
+#[cfg(test)]
+mod bundled_table_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_table_loads_regardless_of_working_directory() {
+        let bundled = AeroTable::bundled().unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("aero_table.csv");
+        let on_disk = AeroTable::from_csv(path.to_str().unwrap()).unwrap();
+        assert_eq!(bundled.alphas, on_disk.alphas);
+        assert_eq!(bundled.machs, on_disk.machs);
+        assert!(AeroTable::default().is_some());
     }
 }
