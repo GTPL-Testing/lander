@@ -26,6 +26,9 @@ Repos that stay separate: `pl-website`, `wiki`, the papers (`lossless-navigation
 | [`legacy/`](legacy) | Nothing built | Archived. Old prototypes kept for reference: the old C++/Python estimators and `rust-ekf`, the original Monoprop crates, the old ControlLoop, the old MATLAB/Python sims and the first monoprop firmware. [`legacy/README.md`](legacy/README.md) says what replaced each one. | Delete pieces once nobody needs them for reference. |
 | [`crates/imu`](crates/imu) | crate `imu` | Live. IMU sample type, driver trait, VN-300 driver and emulator. | |
 
+Everything the team still has to do by hand (hardware, measurements, decisions) is in
+[`ACTION_ITEMS.md`](ACTION_ITEMS.md).
+
 ### Decision to confirm: what runs the test stand
 
 There were two stand controllers: the Rust `gs-stand` (driven from the ground GUI) and the old
