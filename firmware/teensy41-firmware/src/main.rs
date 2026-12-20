@@ -25,7 +25,9 @@ use monoprop_teensy41_firmware::sensors::{
     gps::GpsStream,
     m10::POLL_NAV_PVT,
 };
-use panic_halt as _;
+use monoprop_teensy41_firmware::safe_state::{
+    SafePwmCounts, WATCHDOG_TIMEOUT_MS, Watchdog, arm_safe_outputs, force_safe_outputs,
+};
 use teensy4_bsp as bsp;
 
 use bsp::board;
@@ -38,6 +40,21 @@ const _: () = assert!(
     !CONFIG.lidar_enabled,
     "p22 is ESP32 RX; move LiDAR XSHUT before enabling LiDAR"
 );
+
+/// Panic: mask interrupts, put the ESCs at idle and the TVC at trimmed
+/// neutral by writing the PWM compare registers directly, then stop. The
+/// main loop no longer feeds the watchdog, so WDOG1 resets the chip within
+/// about a second and the firmware restarts in Standby. A panic before the
+/// actuators are initialized leaves the (not yet driven) outputs alone.
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    cortex_m::interrupt::disable();
+    // SAFETY: interrupts are masked and the main loop will never run again.
+    unsafe { force_safe_outputs() };
+    loop {
+        cortex_m::asm::nop();
+    }
+}
 
 static ESP32_UART: Mutex<RefCell<Option<Esp32Uart>>> = Mutex::new(RefCell::new(None));
 
@@ -245,11 +262,6 @@ impl HardwareClock {
         self.total_us = self.total_us.wrapping_add(delta as u64);
         self.total_us
     }
-
-    #[inline]
-    fn now_s(&mut self) -> f32 {
-        (self.now_us() as f64 * 1.0e-6) as f32
-    }
 }
 
 fn poll_uart_rx(
@@ -273,7 +285,7 @@ fn poll_uart_rx(
             Some(RxEvent::Byte(byte)) => {
                 if let Some(command) = parser.ingest(byte) {
                     decoded += 1;
-                    runtime.handle_link_command(command, clock.now_s());
+                    runtime.handle_link_command(command, clock.now_us());
                 }
             }
             None => break,
@@ -312,7 +324,7 @@ fn main() -> ! {
         flexio2,
         flexio3,
         flexpwm1,
-        flexpwm4,
+        flexpwm2,
         pins,
         lpuart7,
         lpspi3,
@@ -370,11 +382,18 @@ fn main() -> ! {
     sensors.set_lidar_enabled(CONFIG.lidar_enabled);
     sensors.set_lidar_recovery(|bus| recover_vl53l1_i2c(bus, board::Lpi2cClockSpeed::KHz100));
     sensors.init();
-    let mut actuators = monoprop_actuators(flexpwm4, pins.p2, pins.p3, flexpwm1, pins.p8, pins.p7);
+    let mut actuators =
+        monoprop_actuators(flexpwm2, pins.p36, pins.p37, flexpwm1, pins.p8, pins.p7);
     actuators.init();
+    arm_safe_outputs(SafePwmCounts::flight_defaults());
     let mut runtime = Runtime::new();
     let mut parser = CommandParser::<COMMAND_BUFFER_BYTES>::new();
     let mut frame_count = 0_u32;
+    log::info!(
+        "Navigation launch gate: alignment + fresh IMU + GPS fused within {} ms (IMU-only allowed={}); GPS telemetry event cache <=100ms",
+        CONFIG.gps_max_age_us / 1000,
+        CONFIG.launch_allow_imu_only
+    );
     let mut telemetry_sequence = 0_u32;
     let mut decoded_commands = 0_u32;
     let mut tx_bytes = 0_u32;
@@ -397,7 +416,11 @@ fn main() -> ! {
         "ESP link build=rx22-tx20: RX=p22/FlexIO3 <- ESP TX/GPIO17, TX=p20/FlexIO3 -> ESP RX/GPIO16, 115200 8N1"
     );
 
+    // SAFETY: WDOG1 and its clock gate are used nowhere else.
+    let watchdog = unsafe { Watchdog::start(WATCHDOG_TIMEOUT_MS) };
+    log::info!("WDOG1 armed: {} ms", WATCHDOG_TIMEOUT_MS);
     loop {
+        watchdog.feed();
         let frame_start_us = clock.now_us();
         decoded_commands =
             decoded_commands.wrapping_add(poll_uart_rx(&mut parser, &mut runtime, &mut clock));
@@ -429,6 +452,7 @@ fn main() -> ! {
                 tx_packet[..packet_len].copy_from_slice(&packet[..packet_len]);
                 tx_len = packet_len;
                 tx_offset = 0;
+                runtime.telemetry_queued();
                 telemetry_sequence = telemetry_sequence.wrapping_add(1);
             } else {
                 encode_errors = encode_errors.wrapping_add(1);
@@ -580,6 +604,7 @@ fn main() -> ! {
         }
 
         while clock.now_us().saturating_sub(frame_start_us) < FRAME_PERIOD_US {
+            watchdog.feed();
             tx_bytes = tx_bytes.wrapping_add(poll_uart_tx(&tx_packet[..tx_len], &mut tx_offset));
             decoded_commands =
                 decoded_commands.wrapping_add(poll_uart_rx(&mut parser, &mut runtime, &mut clock));

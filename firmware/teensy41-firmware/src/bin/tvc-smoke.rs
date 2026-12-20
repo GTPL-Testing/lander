@@ -10,6 +10,7 @@ mod app {
         ActuatorInterface, MONOPROP_TVC_X_PIN, MONOPROP_TVC_Y_PIN, MonopropTvcActuators,
         TvcAnglesDeg, monoprop_tvc_actuators,
     };
+    use monoprop_teensy41_firmware::config::TVC_MAX_GIMBAL_ANGLE_DEG;
     use rtic_monotonics::systick::fugit::ExtU32;
     use rtic_monotonics::systick::*;
     use teensy4_bsp as bsp;
@@ -19,9 +20,11 @@ mod app {
     const HOLD_DELAY_MS: u32 = 1_500;
     const RAMP_STEP_MS: u32 = 20; // 50 Hz ramp step matching PWM frame
     const RAMP_RATE_DEG_PER_SEC: f32 = 10.0; // Smooth 10 deg/sec rate
-    const START_ANGLE_DEG: f32 = -3.0;
-    const MIN_SWEEP_DEG: f32 = -20.0;
-    const MAX_SWEEP_DEG: f32 = 15.0;
+    const START_ANGLE_DEG: f32 = 0.0;
+    const MIN_SWEEP_DEG: f32 = -TVC_MAX_GIMBAL_ANGLE_DEG;
+    const MAX_SWEEP_DEG: f32 = TVC_MAX_GIMBAL_ANGLE_DEG;
+    const CIRCLE_DURATION_MS: u32 = 10_000;
+    const CIRCLE_STEPS: u32 = CIRCLE_DURATION_MS / RAMP_STEP_MS;
 
     #[shared]
     struct Shared {}
@@ -55,7 +58,15 @@ mod app {
         let config = tvc.config();
         log::info!("tvc-smoke start");
         log::info!("USB serial logging enabled");
-        log::info!("Probing dual Hitec D625MW TVC servos for thrust vector control");
+        log::info!(
+            "Sweeping dual Hitec D625MW TVC servos; commanded positions only, no angle feedback"
+        );
+        let zero = config.neutral_pulses();
+        log::info!(
+            "Calibrated zero: X={}us Y={}us; ESC outputs not initialized",
+            zero.x_us,
+            zero.y_us
+        );
         log::info!(
             "Using Teensy PWM pins: X=p{} Y=p{}",
             MONOPROP_TVC_X_PIN,
@@ -84,7 +95,7 @@ mod app {
             HOLD_DELAY_MS
         );
         log::info!(
-            "Sequence: start at {:.1} deg, sweep {:.1} to {:.1} deg on X then Y",
+            "Sequence: start at {:.1} deg, sweep {:.1} to {:.1} deg on X then Y, then one polar-limit circle",
             START_ANGLE_DEG,
             MIN_SWEEP_DEG,
             MAX_SWEEP_DEG
@@ -139,12 +150,53 @@ mod app {
         });
     }
 
+    async fn trace_circle(tvc: &mut MonopropTvcActuators) {
+        log::info!(
+            ">>> [Circle] Ramp from calibrated center to radius={:.1}deg; duration={}ms",
+            MAX_SWEEP_DEG,
+            CIRCLE_DURATION_MS
+        );
+        ramp_to(tvc, MAX_SWEEP_DEG, 0.0).await;
+        Systick::delay(HOLD_DELAY_MS.millis()).await;
+        for step in 1..=CIRCLE_STEPS {
+            // Close exactly at the starting point; phase increases through all quadrants.
+            let phase = if step == CIRCLE_STEPS {
+                0.0
+            } else {
+                core::f32::consts::TAU * step as f32 / CIRCLE_STEPS as f32
+            };
+            let [x_deg, y_deg] = monoprop_flight_core::gimbal::circle_point(MAX_SWEEP_DEG, phase);
+            tvc.set_angles_deg(TvcAnglesDeg { x_deg, y_deg });
+            if step % (CIRCLE_STEPS / 4) == 0 {
+                let applied = tvc.last_angles();
+                let pulses = tvc.last_pulses();
+                log::info!(
+                    ">>> [Circle] phase={}deg X={:.2}deg Y={:.2}deg (X={}us Y={}us)",
+                    step * 360 / CIRCLE_STEPS,
+                    applied.x_deg,
+                    applied.y_deg,
+                    pulses.x_us,
+                    pulses.y_us
+                );
+            }
+            Systick::delay(RAMP_STEP_MS.millis()).await;
+        }
+        ramp_to(tvc, 0.0, 0.0).await;
+        let pulses = tvc.last_pulses();
+        log::info!(
+            ">>> [Circle] Complete; calibrated center X={}us Y={}us",
+            pulses.x_us,
+            pulses.y_us
+        );
+        Systick::delay(HOLD_DELAY_MS.millis()).await;
+    }
+
     #[task(local = [tvc])]
     async fn run_sequence(cx: run_sequence::Context) {
         let tvc = cx.local.tvc;
 
         loop {
-            // Initial starting position hold (-3.0 deg)
+            // Calibrated zero; the inactive axis stays here throughout each sweep.
             tvc.set_angles_deg(TvcAnglesDeg {
                 x_deg: START_ANGLE_DEG,
                 y_deg: START_ANGLE_DEG,
@@ -162,64 +214,158 @@ mod app {
             Systick::delay(HOLD_DELAY_MS.millis()).await;
 
             // X Axis: START -> MAX -> MIN -> MAX -> MIN -> START
-            log::info!(">>> [X-Axis] Ramping {:.1} -> {:.1} deg", START_ANGLE_DEG, MAX_SWEEP_DEG);
+            log::info!(
+                ">>> [X-Axis] Ramping {:.1} -> {:.1} deg",
+                START_ANGLE_DEG,
+                MAX_SWEEP_DEG
+            );
             ramp_to(tvc, MAX_SWEEP_DEG, START_ANGLE_DEG).await;
             let pulses = tvc.last_pulses();
-            log::info!(">>> [X-Axis] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms", MAX_SWEEP_DEG, pulses.x_us, pulses.y_us, HOLD_DELAY_MS);
+            log::info!(
+                ">>> [X-Axis] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms",
+                MAX_SWEEP_DEG,
+                pulses.x_us,
+                pulses.y_us,
+                HOLD_DELAY_MS
+            );
             Systick::delay(HOLD_DELAY_MS.millis()).await;
 
             for sweep in 1..=2 {
-                log::info!(">>> [X-Axis Sweep {}/2] Ramping {:.1} -> {:.1} deg", sweep, MAX_SWEEP_DEG, MIN_SWEEP_DEG);
+                log::info!(
+                    ">>> [X-Axis Sweep {}/2] Ramping {:.1} -> {:.1} deg",
+                    sweep,
+                    MAX_SWEEP_DEG,
+                    MIN_SWEEP_DEG
+                );
                 ramp_to(tvc, MIN_SWEEP_DEG, START_ANGLE_DEG).await;
                 let pulses = tvc.last_pulses();
-                log::info!(">>> [X-Axis Sweep {}/2] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms", sweep, MIN_SWEEP_DEG, pulses.x_us, pulses.y_us, HOLD_DELAY_MS);
+                log::info!(
+                    ">>> [X-Axis Sweep {}/2] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms",
+                    sweep,
+                    MIN_SWEEP_DEG,
+                    pulses.x_us,
+                    pulses.y_us,
+                    HOLD_DELAY_MS
+                );
                 Systick::delay(HOLD_DELAY_MS.millis()).await;
 
-                log::info!(">>> [X-Axis Sweep {}/2] Ramping {:.1} -> {:.1} deg", sweep, MIN_SWEEP_DEG, MAX_SWEEP_DEG);
+                log::info!(
+                    ">>> [X-Axis Sweep {}/2] Ramping {:.1} -> {:.1} deg",
+                    sweep,
+                    MIN_SWEEP_DEG,
+                    MAX_SWEEP_DEG
+                );
                 ramp_to(tvc, MAX_SWEEP_DEG, START_ANGLE_DEG).await;
                 let pulses = tvc.last_pulses();
-                log::info!(">>> [X-Axis Sweep {}/2] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms", sweep, MAX_SWEEP_DEG, pulses.x_us, pulses.y_us, HOLD_DELAY_MS);
+                log::info!(
+                    ">>> [X-Axis Sweep {}/2] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms",
+                    sweep,
+                    MAX_SWEEP_DEG,
+                    pulses.x_us,
+                    pulses.y_us,
+                    HOLD_DELAY_MS
+                );
                 Systick::delay(HOLD_DELAY_MS.millis()).await;
             }
 
-            log::info!(">>> [X-Axis] Returning to starting position {:.1} deg", START_ANGLE_DEG);
+            log::info!(
+                ">>> [X-Axis] Returning to starting position {:.1} deg",
+                START_ANGLE_DEG
+            );
             ramp_to(tvc, START_ANGLE_DEG, START_ANGLE_DEG).await;
             let pulses = tvc.last_pulses();
-            log::info!(">>> [X-Axis] At starting position {:.1} deg (X={}us, Y={}us). Holding {}ms", START_ANGLE_DEG, pulses.x_us, pulses.y_us, HOLD_DELAY_MS);
+            log::info!(
+                ">>> [X-Axis] At starting position {:.1} deg (X={}us, Y={}us). Holding {}ms",
+                START_ANGLE_DEG,
+                pulses.x_us,
+                pulses.y_us,
+                HOLD_DELAY_MS
+            );
             Systick::delay(HOLD_DELAY_MS.millis()).await;
 
             // Intermediate pause before moving Y
-            log::info!("--- Finished X-Axis test. Holding at starting position for {}ms before Y-Axis ---", HOLD_DELAY_MS);
+            log::info!(
+                "--- Finished X-Axis test. Holding at starting position for {}ms before Y-Axis ---",
+                HOLD_DELAY_MS
+            );
             Systick::delay(HOLD_DELAY_MS.millis()).await;
 
             // Y Axis: START -> MAX -> MIN -> MAX -> MIN -> START (while X stays at START_ANGLE_DEG)
-            log::info!(">>> [Y-Axis] Ramping {:.1} -> {:.1} deg", START_ANGLE_DEG, MAX_SWEEP_DEG);
+            log::info!(
+                ">>> [Y-Axis] Ramping {:.1} -> {:.1} deg",
+                START_ANGLE_DEG,
+                MAX_SWEEP_DEG
+            );
             ramp_to(tvc, START_ANGLE_DEG, MAX_SWEEP_DEG).await;
             let pulses = tvc.last_pulses();
-            log::info!(">>> [Y-Axis] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms", MAX_SWEEP_DEG, pulses.x_us, pulses.y_us, HOLD_DELAY_MS);
+            log::info!(
+                ">>> [Y-Axis] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms",
+                MAX_SWEEP_DEG,
+                pulses.x_us,
+                pulses.y_us,
+                HOLD_DELAY_MS
+            );
             Systick::delay(HOLD_DELAY_MS.millis()).await;
 
             for sweep in 1..=2 {
-                log::info!(">>> [Y-Axis Sweep {}/2] Ramping {:.1} -> {:.1} deg", sweep, MAX_SWEEP_DEG, MIN_SWEEP_DEG);
+                log::info!(
+                    ">>> [Y-Axis Sweep {}/2] Ramping {:.1} -> {:.1} deg",
+                    sweep,
+                    MAX_SWEEP_DEG,
+                    MIN_SWEEP_DEG
+                );
                 ramp_to(tvc, START_ANGLE_DEG, MIN_SWEEP_DEG).await;
                 let pulses = tvc.last_pulses();
-                log::info!(">>> [Y-Axis Sweep {}/2] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms", sweep, MIN_SWEEP_DEG, pulses.x_us, pulses.y_us, HOLD_DELAY_MS);
+                log::info!(
+                    ">>> [Y-Axis Sweep {}/2] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms",
+                    sweep,
+                    MIN_SWEEP_DEG,
+                    pulses.x_us,
+                    pulses.y_us,
+                    HOLD_DELAY_MS
+                );
                 Systick::delay(HOLD_DELAY_MS.millis()).await;
 
-                log::info!(">>> [Y-Axis Sweep {}/2] Ramping {:.1} -> {:.1} deg", sweep, MIN_SWEEP_DEG, MAX_SWEEP_DEG);
+                log::info!(
+                    ">>> [Y-Axis Sweep {}/2] Ramping {:.1} -> {:.1} deg",
+                    sweep,
+                    MIN_SWEEP_DEG,
+                    MAX_SWEEP_DEG
+                );
                 ramp_to(tvc, START_ANGLE_DEG, MAX_SWEEP_DEG).await;
                 let pulses = tvc.last_pulses();
-                log::info!(">>> [Y-Axis Sweep {}/2] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms", sweep, MAX_SWEEP_DEG, pulses.x_us, pulses.y_us, HOLD_DELAY_MS);
+                log::info!(
+                    ">>> [Y-Axis Sweep {}/2] Reached {:.1} deg (X={}us, Y={}us). Holding {}ms",
+                    sweep,
+                    MAX_SWEEP_DEG,
+                    pulses.x_us,
+                    pulses.y_us,
+                    HOLD_DELAY_MS
+                );
                 Systick::delay(HOLD_DELAY_MS.millis()).await;
             }
 
-            log::info!(">>> [Y-Axis] Returning to starting position {:.1} deg", START_ANGLE_DEG);
+            log::info!(
+                ">>> [Y-Axis] Returning to starting position {:.1} deg",
+                START_ANGLE_DEG
+            );
             ramp_to(tvc, START_ANGLE_DEG, START_ANGLE_DEG).await;
             let pulses = tvc.last_pulses();
-            log::info!(">>> [Y-Axis] At starting position {:.1} deg (X={}us, Y={}us). Holding {}ms", START_ANGLE_DEG, pulses.x_us, pulses.y_us, HOLD_DELAY_MS);
+            log::info!(
+                ">>> [Y-Axis] At starting position {:.1} deg (X={}us, Y={}us). Holding {}ms",
+                START_ANGLE_DEG,
+                pulses.x_us,
+                pulses.y_us,
+                HOLD_DELAY_MS
+            );
             Systick::delay(HOLD_DELAY_MS.millis()).await;
 
-            log::info!("=== Completed full TVC sweep cycle. Restarting in {}ms ===", HOLD_DELAY_MS * 2);
+            trace_circle(tvc).await;
+
+            log::info!(
+                "=== Completed X/Y sweeps and polar circle. Restarting in {}ms ===",
+                HOLD_DELAY_MS * 2
+            );
             Systick::delay((HOLD_DELAY_MS * 2).millis()).await;
         }
     }

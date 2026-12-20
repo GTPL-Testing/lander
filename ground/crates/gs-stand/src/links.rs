@@ -49,6 +49,8 @@ struct Link {
     probe_outstanding: bool,
     probe_misses: u32,
     setup_pending: VecDeque<String>,
+    /// Cells that answered `<name> loadcell ready` since this board last reset.
+    ready: HashSet<String>,
 }
 
 struct QueuedCmd {
@@ -116,6 +118,11 @@ impl BoardManager {
         self.loadcell.as_ref().is_some_and(|l| l.blocked.is_none() && l.setup_pending.is_empty())
     }
 
+    /// `<name> setup` completed (HX711 begun and tared) since the load-cell board last reset.
+    pub fn loadcell_ready(&self, name: &str) -> bool {
+        self.loadcell.as_ref().is_some_and(|l| l.ready.contains(name))
+    }
+
     pub fn actuation_path(&self) -> Option<&str> {
         self.actuation.as_ref().map(|l| l.board.path())
     }
@@ -181,6 +188,7 @@ impl BoardManager {
                         link.probe_misses = 0;
                         if role == Role::Loadcell {
                             link.setup_pending = setup_list(&self.loadcells);
+                            link.ready.clear();
                         }
                         // Re-sync like a fresh connect: a throwaway command absorbs any bytes
                         // the sketch drops right after reset.
@@ -193,6 +201,7 @@ impl BoardManager {
                         events.push(LinkEvent::SyncLevel(value != 0));
                     }
                     BoardMsg::LoadcellReady(name) => {
+                        link.ready.insert(name.clone());
                         if let Some((expected, _)) = &link.blocked {
                             if *expected == name {
                                 link.blocked = None;
@@ -408,6 +417,7 @@ impl BoardManager {
             probe_outstanding: false,
             probe_misses: 0,
             setup_pending,
+            ready: HashSet::new(),
         });
         events.push(LinkEvent::Connected(role, path));
     }

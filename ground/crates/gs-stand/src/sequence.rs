@@ -11,7 +11,13 @@
 //! ```
 //!
 //! MTV profile DSL (from legacy `get_angle_profile`): space separated `hold-<pct>-<dur>` and
-//! `ramp-<pct1>-<pct2>-<dur>` segments, played back to back from `start_t`.
+//! `ramp-<pct1>-<pct2>-<dur>` segments, played back to back from `start_t`. Like the legacy
+//! `Angle_Profile(initial_angle=0, final_angle=0)` the MTV is closed (0 %) before the profile
+//! starts (unless `preposition = true`) and is commanded back to 0 % when it ends.
+//!
+//! Every file must also say where the stand ends up: `on_complete` is a list of actions run, in
+//! order, when the last step has fired. Before that list gs-stand always commands the MTV to 0 %
+//! (legacy `procedure.py` did `mtv.command(0)` at the end of every run).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -239,8 +245,9 @@ pub fn parse_profile(dsl: &str) -> Result<Vec<Segment>> {
 pub struct MtvProfile {
     pub start_t: f32,
     pub segments: Vec<Segment>,
-    /// Command the first segment's start percent at T-0 (legacy `mtv.command(START_ANGLE)`
-    /// before the sequence) so the valve is positioned before the profile begins.
+    /// Command the first segment's start percent at T-0 instead of keeping the MTV closed
+    /// until `start_t`. Off by default: the current legacy `Angle_Profile` returns 0 before
+    /// the profile starts.
     pub preposition: bool,
 }
 
@@ -311,6 +318,8 @@ pub struct Sequence {
     /// Sorted by time; equal times keep file order.
     pub steps: Vec<Step>,
     pub mtv_profile: Option<MtvProfile>,
+    /// Run in order when the sequence completes normally, after the MTV goes to 0 %.
+    pub on_complete: Vec<Action>,
     /// Last step time, or the profile end if later.
     pub duration_s: f32,
 }
@@ -322,6 +331,8 @@ struct SequenceFile {
     #[serde(default)]
     description: String,
     mtv_profile: Option<ProfileFile>,
+    /// Required: the defined end state. `[]` is allowed but has to be written.
+    on_complete: Option<Vec<String>>,
     #[serde(default)]
     step: Vec<StepFile>,
 }
@@ -331,11 +342,8 @@ struct SequenceFile {
 struct ProfileFile {
     start_t: f32,
     profile: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     preposition: bool,
-}
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -380,6 +388,22 @@ impl Sequence {
             },
             None => None,
         };
+        let mut on_complete = Vec::new();
+        match &file.on_complete {
+            None => errors.push(
+                "missing `on_complete = [...]`: list the actions that leave the stand in its \
+                 end state (the MTV is closed regardless)"
+                    .to_string(),
+            ),
+            Some(list) => {
+                for (i, a) in list.iter().enumerate() {
+                    match parse_action(a) {
+                        Ok(action) => on_complete.push(action),
+                        Err(e) => errors.push(format!("on_complete {}: {e}", i + 1)),
+                    }
+                }
+            }
+        }
         if !errors.is_empty() {
             bail!("sequence '{name}':\n  {}", errors.join("\n  "));
         }
@@ -398,8 +422,23 @@ impl Sequence {
             description: file.description,
             steps,
             mtv_profile,
+            on_complete,
             duration_s,
         })
+    }
+
+    /// Load cells this sequence streams (`loadcell <name> begin`); they must be set up
+    /// (HX711 begin + tare done) before it may start.
+    pub fn required_loadcells(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for s in &self.steps {
+            if let Action::Loadcell { name, begin: true } = &s.action {
+                if !out.contains(&name.as_str()) {
+                    out.push(name);
+                }
+            }
+        }
+        out
     }
 
     pub fn load_file(path: &Path) -> Result<Self> {
@@ -549,6 +588,7 @@ mod tests {
     fn sequence_parse_sorts_and_measures() {
         let text = r#"
 description = "test"
+on_complete = ["valve omv close", "output igniter off"]
 [mtv_profile]
 start_t = 5.0
 profile = "hold-20-8"
@@ -569,11 +609,37 @@ action = "output igniter off"
         assert_eq!(s.steps[2].raw, "output igniter off");
         assert!((s.duration_s - 13.0).abs() < 1e-5);
         assert_eq!(s.steps[0].describe(), "T+0.5 igniter on");
+        assert_eq!(s.on_complete.len(), 2);
+        assert!(!s.mtv_profile.as_ref().unwrap().preposition, "preposition defaults off");
+    }
+
+    #[test]
+    fn sequence_requires_valid_on_complete() {
+        let body = "[[step]]\nt = 0\naction = \"valve omv open\"\n";
+        let e = Sequence::parse("x", body).unwrap_err().to_string();
+        assert!(e.contains("on_complete"), "{e}");
+        let e = Sequence::parse("x", &format!("on_complete = [\"valve nope close\"]\n{body}"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("nope"), "{e}");
+        let s = Sequence::parse("x", &format!("on_complete = []\n{body}")).unwrap();
+        assert!(s.on_complete.is_empty());
+    }
+
+    #[test]
+    fn required_loadcells_are_the_streamed_ones() {
+        let s = Sequence::parse(
+            "x",
+            "on_complete = []\n[[step]]\nt = 0\naction = \"loadcell rcs begin\"\n[[step]]\nt = 0.1\naction = \"loadcell rcs begin\"\n[[step]]\nt = 1\naction = \"loadcell engine end\"\n",
+        )
+        .unwrap();
+        assert_eq!(s.required_loadcells(), vec!["rcs"]);
     }
 
     #[test]
     fn sequence_rejects_unknown_valves_listing_all() {
         let text = r#"
+on_complete = []
 [[step]]
 t = 0
 action = "valve foo open"
@@ -590,7 +656,7 @@ action = "valve omv open"
 
     #[test]
     fn sequence_rejects_unknown_keys() {
-        assert!(Sequence::parse("x", "[[step]]\nt = 0\naction = \"mtv 1\"\nfoo = 1").is_err());
+        assert!(Sequence::parse("x", "on_complete = []\n[[step]]\nt = 0\naction = \"mtv 1\"\nfoo = 1").is_err());
     }
 
     #[test]
@@ -603,5 +669,35 @@ action = "valve omv open"
         let hf = &seqs["hotfire"];
         assert!((hf.duration_s - 63.8).abs() < 1e-3, "{}", hf.duration_s);
         assert_eq!(hf.mtv_profile.as_ref().unwrap().start_t, 53.6);
+    }
+
+    /// Every shipped sequence keeps the MTV closed until its profile and ends with the igniter
+    /// off and every feed / pressurant valve it touched closed (the MTV is closed by the engine).
+    #[test]
+    fn shipped_sequences_end_safe() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stand/sequences");
+        for (name, seq) in load_dir(&dir).unwrap() {
+            if let Some(p) = &seq.mtv_profile {
+                assert!(!p.preposition, "{name}: MTV must stay closed until the profile");
+            }
+            let mut open = std::collections::BTreeSet::new();
+            let mut igniter = false;
+            for a in seq.steps.iter().map(|s| &s.action).chain(&seq.on_complete) {
+                match a {
+                    Action::Valve { id, open: true } => {
+                        open.insert(valve_tag(*id));
+                    }
+                    Action::Valve { id, open: false } => {
+                        open.remove(valve_tag(*id));
+                    }
+                    Action::Output { id: StandOutput::Igniter, on } => igniter = *on,
+                    _ => {}
+                }
+            }
+            assert!(!igniter, "{name}: igniter left on");
+            for v in ["omv", "igv", "ofill", "pumv", "pufill", "puiso"] {
+                assert!(!open.contains(v), "{name}: {v} left open at the end");
+            }
+        }
     }
 }

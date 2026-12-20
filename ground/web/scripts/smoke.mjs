@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // End-to-end smoke test against a bridge that starts in Standby (e.g. mock-bridge without --auto).
-// With a test stand on the link (mock-bridge --stand, or gs-bridge --stand) it also drives the stand:
+// With a test stand on the link (gs-bridge --stand in front of gs-stand --fake-arduino) it also drives the stand:
 // arm, valve interlock, MTV, igniter, a sequence, stand abort, and the recording control.
 //   node scripts/smoke.mjs [url] [outDir]
 import { chromium } from "playwright";

@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod gps;
+pub mod gimbal;
 pub mod imu_pair;
 pub mod nav_inputs;
 mod stationary;

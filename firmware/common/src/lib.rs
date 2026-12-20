@@ -2,13 +2,18 @@
 
 use serde::{Deserialize, Serialize};
 
+mod esc_test;
+pub mod wire;
+pub use esc_test::{EscTestPhase, EscTestTelemetry};
+
 pub use monoprop_flight_core::state::{
-    ActuatorCommand, ControlLoopState, ControlMode, DEFAULT_MPC_STEP_DT_S, FlightError,
-    FlightLimits, FlightPhase, ImuData, JOG_TIMEOUT_S, JogSetpoint, MAX_TVC_GIMBAL_DEG,
+    ActuatorCommand, ControlLoopState, ControlMode, DEFAULT_MPC_STEP_DT_US, FlightError,
+    FlightLimits, FlightPhase, ImuData, JOG_TIMEOUT_US, JogSetpoint, MAX_TVC_GIMBAL_DEG,
     MAX_TVC_GIMBAL_RAD, MPC_HORIZON_STEPS, MissionMode, MpcCommandSequence, SensorData,
     TerminationReason, VehicleState,
 };
 
+/// Operator commands. Append new variants only: postcard encodes the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextCommand {
     Ready,
@@ -23,6 +28,9 @@ pub enum TextCommand {
     MissionTetheredHover,
     // Append variants to preserve existing Postcard command discriminants.
     ResetEkf,
+    /// Clear a latched termination (abort, kill or a safety trip) and return
+    /// to Standby. Nothing else clears the latch.
+    ResetTermination,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
@@ -35,6 +43,13 @@ pub struct TelemetryFrame {
     pub actuator_command: ActuatorCommand,
 }
 
+/// Single-step ground control command.
+///
+/// `sequence` must strictly increase between accepted commands (replays and
+/// reordered packets are dropped). `target_phase` is the phase the sender
+/// believes the vehicle is in; it never changes the phase (use a
+/// `TextCommand`), and the command is dropped when it does not match.
+/// `actuator_command.thrust_norm` is normalized collective throttle in `[0, 1]`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ControlCommand {
     pub sequence: u32,
@@ -53,18 +68,11 @@ impl Default for ControlCommand {
 }
 
 impl ControlCommand {
+    /// Finite values and throttle in the one wire unit (normalized `[0, 1]`).
+    /// Out-of-range throttle is rejected, not rescaled. Gimbal angles are
+    /// radians and are limited to the TVC disk by the vehicle.
     pub fn is_valid(&self) -> bool {
-        self.actuator_command.thrust_norm.is_finite()
-            && self
-                .actuator_command
-                .gimbal_rad
-                .iter()
-                .all(|v| v.is_finite())
-            && self
-                .actuator_command
-                .body_rate_cmd_rps
-                .iter()
-                .all(|v| v.is_finite())
+        self.actuator_command.is_finite() && self.actuator_command.thrust_in_range()
     }
 }
 
@@ -97,8 +105,9 @@ impl Default for LegacyGroundCommand {
 }
 
 impl LegacyGroundCommand {
+    /// Finite values and every throttle step normalized to `[0, 1]`.
     pub fn is_valid(&self) -> bool {
-        self.thrust_seq.iter().all(|v| v.is_finite())
+        self.thrust_seq.iter().all(|v| (0.0..=1.0).contains(v))
             && self.gimbal_theta_seq.iter().all(|v| v.is_finite())
             && self.gimbal_phi_seq.iter().all(|v| v.is_finite())
     }
@@ -111,23 +120,23 @@ impl LegacyGroundCommand {
         }
     }
 
-    pub fn to_mpc_sequence(&self, received_at_s: f32, step_dt_s: f32) -> MpcCommandSequence {
-        MpcCommandSequence {
-            seq_id: self.seq_id,
-            received_at_s,
-            step_dt_s: if step_dt_s.is_finite() && step_dt_s > 0.0 {
-                step_dt_s
+    pub fn to_mpc_sequence(&self, received_at_us: u64, step_dt_us: u64) -> MpcCommandSequence {
+        MpcCommandSequence::horizon(
+            self.seq_id,
+            received_at_us,
+            if step_dt_us > 0 {
+                step_dt_us
             } else {
-                DEFAULT_MPC_STEP_DT_S
+                DEFAULT_MPC_STEP_DT_US
             },
-            thrust_seq: self.thrust_seq,
-            gimbal_theta_seq: self.gimbal_theta_seq,
-            gimbal_phi_seq: self.gimbal_phi_seq,
-        }
+            self.thrust_seq,
+            self.gimbal_theta_seq,
+            self.gimbal_phi_seq,
+        )
     }
 
-    pub fn to_default_mpc_sequence(&self, received_at_s: f32) -> MpcCommandSequence {
-        self.to_mpc_sequence(received_at_s, DEFAULT_MPC_STEP_DT_S)
+    pub fn to_default_mpc_sequence(&self, received_at_us: u64) -> MpcCommandSequence {
+        self.to_mpc_sequence(received_at_us, DEFAULT_MPC_STEP_DT_US)
     }
 }
 
@@ -163,8 +172,8 @@ mod tests {
         cmd.thrust_seq[4] = 0.75;
         assert!(cmd.is_valid());
 
-        let seq = cmd.to_default_mpc_sequence(2.0);
-        let (idx, act) = seq.command_at(2.42);
+        let seq = cmd.to_default_mpc_sequence(2_000_000);
+        let (idx, act) = seq.command_at(2_420_000);
         assert_eq!(idx, 4);
         assert!((act.thrust_norm - 0.75).abs() < 1.0e-6);
         assert!((act.gimbal_rad[0] - 0.05).abs() < 1.0e-6);

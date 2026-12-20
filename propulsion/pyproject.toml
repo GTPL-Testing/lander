@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gtpl-propulsion"
+version = "0.1.0"
+description = "GT Propulsive Landers propulsion design scripts and shared library (gtpl_prop)"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=2.0",        # np.trapezoid
+    "scipy>=1.11",
+    "matplotlib>=3.8",
+    "CoolProp>=6.6",
+]
+
+[project.optional-dependencies]
+valve-sim = ["pandas>=2.0", "openpyxl>=3.1"]
+test = ["pytest>=7"]
+
+[tool.setuptools]
+packages = ["gtpl_prop"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

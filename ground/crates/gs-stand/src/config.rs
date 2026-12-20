@@ -47,8 +47,8 @@ pub struct SerialConfig {
     pub actuation_port: String,
     pub loadcell_port: String,
     pub baud: u32,
-    /// The sketch frames commands by a 10 ms silence (`Serial.setTimeout(10)` + `readString()`)
-    /// and drains its input after each command, so back-to-back writes merge or vanish.
+    /// Minimum spacing between commands to one board. Commands are `\n`-terminated now, but
+    /// spacing them keeps a slow board (or the old silence-framed sketch) from merging them.
     pub min_command_gap_ms: u64,
     /// How long to wait for the sketch's `connected` banner after opening (DTR reset).
     pub connect_timeout_s: f64,
@@ -114,6 +114,10 @@ pub struct LoadcellConfig {
     pub scale: f32,
     #[serde(default)]
     pub offset: f32,
+    /// What `scale`/`offset` produce. `"raw"` (the default) means not calibrated: gs-stand
+    /// says so in an event when the ground connects, and the UI labels these channels raw.
+    #[serde(default = "raw")]
+    pub units: String,
     /// Send `<name> setup` (HX711 begin + tare) when the load-cell board connects.
     /// The sketch blocks forever in `setup` if that cell is not wired, so keep this off
     /// for cells that are not on the stand today.
@@ -123,6 +127,9 @@ pub struct LoadcellConfig {
 fn one() -> f32 {
     1.0
 }
+fn raw() -> String {
+    "raw".into()
+}
 impl LoadcellConfig {
     fn new(name: &str, channel: StandChannel, setup: bool) -> Self {
         Self {
@@ -130,8 +137,13 @@ impl LoadcellConfig {
             channel,
             scale: 1.0,
             offset: 0.0,
+            units: raw(),
             setup_on_connect: setup,
         }
+    }
+
+    pub fn calibrated(&self) -> bool {
+        self.units != "raw"
     }
 }
 
@@ -140,18 +152,17 @@ impl LoadcellConfig {
 pub struct ValvesConfig {
     /// OISO is a motorized ball valve; hotfire.txt says ~21 s per stroke.
     pub oiso_travel_s: f64,
-    /// De-energized state of each valve, for the record. From the sketch: OVENT and PUVENT
-    /// are `HIGH == closed` (normally open); every other valve is `HIGH == open`.
+    /// State of each valve with its pin LOW, for the record. From the sketch: OVENT, PUVENT
+    /// and (since 2026-11-05) PUISO are `LOW == open`; every other valve is `HIGH == open`.
     pub fail_state: BTreeMap<String, String>,
 }
 impl Default for ValvesConfig {
     fn default() -> Self {
         let mut fail_state = BTreeMap::new();
-        for v in [
-            "omv", "igv", "ofill", "pumv", "pufill", "puiso", "lfvnt",
-        ] {
+        for v in ["omv", "igv", "ofill", "pumv", "pufill", "lfvnt"] {
             fail_state.insert(v.to_string(), "closed".to_string());
         }
+        fail_state.insert("puiso".into(), "open".into());
         fail_state.insert("ovnt".into(), "open".into());
         fail_state.insert("puvnt".into(), "open".into());
         fail_state.insert("oiso".into(), "holds".into());
@@ -165,9 +176,10 @@ impl Default for ValvesConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SafingConfig {
-    /// Send the sketch's `reset all` first: one command that drops every output, igniter and
-    /// DAQ sync included, and opens OVENT/PUVENT. The explicit list follows for anything it
-    /// does not cover (LFVENT open) and so the log shows each valve.
+    /// Send the sketch's `reset all` first: one command that puts every output in the safe
+    /// state (igniter and DAQ sync off, feed and pressurant closed, OVENT/PUVENT/LFVENT open).
+    /// The explicit list follows so the log shows each valve and an older sketch, whose
+    /// `reset all` left LFVENT closed, still ends safe.
     pub use_reset_all: bool,
     /// Run the safing list when the actuation board (re)connects. Off by default: the
     /// Arduino's own reset just closed the vents and started closing OISO, and the operator
@@ -250,14 +262,28 @@ pub enum MtvBackendKind {
     None,
 }
 
+/// The MTV calibration. This is the one source: the Rust backends use it directly and the
+/// `python` backend passes it to `stand/mtv_helper.py`. Defaults are the 2026-11-05
+/// `calibrate_mtv.py` result (`stand/legacy-python/mtv_calibration.txt`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MtvConfig {
     pub backend: MtvBackendKind,
-    /// Servo degrees at valve closed, before the gear ratio (`MTV(close_angle=44)`).
+    /// Lead servo's logical reference in valve degrees, i.e. servo degrees / gear ratio
+    /// (`DEFAULT_CLOSE_ANGLE`).
     pub close_angle_deg: f32,
-    /// Servo turns per valve turn (`MTV(gear_ratio=2)`).
+    /// Servo turns per valve turn (`DEFAULT_GEAR_RATIO`).
     pub gear_ratio: f32,
+    /// Added to servo 2's logical angle, in servo degrees (`DEFAULT_SERVO2_OFFSET`).
+    pub servo2_offset_deg: f32,
+    /// `1`: PWM angle = logical angle. `-1`: PWM angle = servo range - logical angle.
+    pub servo1_direction: i8,
+    pub servo2_direction: i8,
+    /// `-1` swaps valve 0 and 90 before the servo mapping (`DEFAULT_VALVE_DIRECTION`).
+    pub valve_direction: i8,
+    /// Jetson BOARD pins (Jetson.GPIO numbering) for the `python` backend.
+    pub pin1: u32,
+    pub pin2: u32,
     /// Degrees the servo spans between `pulse_min_us` and `pulse_max_us` (`servo_range=355`).
     pub servo_range_deg: f32,
     /// `Servo(hz=333, low=500, high=2500)`.
@@ -266,12 +292,6 @@ pub struct MtvConfig {
     pub pulse_max_us: f32,
     /// Valve degrees at 100 % (`percent_to_angle(angle_limit=90)`).
     pub full_open_deg: f32,
-    /// Added to servo 2 (`servo2_offset`, 0 in every legacy script).
-    pub servo2_offset_deg: f32,
-    /// Startup re-home: legacy commands valve angle -40 (past the closed stop) for 3 s, then
-    /// the start angle. We go -40, hold, then 0 %.
-    pub home_valve_deg: f32,
-    pub home_hold_s: f64,
     pub sysfs: MtvSysfsConfig,
     pub python: MtvPythonConfig,
 }
@@ -279,16 +299,19 @@ impl Default for MtvConfig {
     fn default() -> Self {
         Self {
             backend: MtvBackendKind::Auto,
-            close_angle_deg: 44.0,
+            close_angle_deg: 20.0,
             gear_ratio: 2.0,
+            servo2_offset_deg: 5.0,
+            servo1_direction: -1,
+            servo2_direction: -1,
+            valve_direction: -1,
+            pin1: 15,
+            pin2: 32,
             servo_range_deg: 355.0,
             pwm_hz: 333.0,
             pulse_min_us: 500.0,
             pulse_max_us: 2500.0,
             full_open_deg: 90.0,
-            servo2_offset_deg: 0.0,
-            home_valve_deg: -40.0,
-            home_hold_s: 3.0,
             sysfs: MtvSysfsConfig::default(),
             python: MtvPythonConfig::default(),
         }
@@ -310,7 +333,7 @@ impl Default for MtvSysfsConfig {
                 channel: 0,
             },
             servo2: PwmChannel {
-                chip: 1,
+                chip: 4,
                 channel: 0,
             },
         }
@@ -332,18 +355,13 @@ pub struct MtvPythonConfig {
     pub helper: PathBuf,
     /// Directory holding the legacy `mtv_module.py` / `mtv_servo.py`.
     pub legacy_dir: PathBuf,
-    /// Jetson BOARD pin numbers (`Procedure(pin1=15, pin2=33)`).
-    pub pin1: u32,
-    pub pin2: u32,
 }
 impl Default for MtvPythonConfig {
     fn default() -> Self {
         Self {
             python: "python3".into(),
             helper: "stand/mtv_helper.py".into(),
-            legacy_dir: "jetson stuff/jetson/mtv".into(),
-            pin1: 15,
-            pin2: 33,
+            legacy_dir: "stand/legacy-python".into(),
         }
     }
 }
@@ -385,12 +403,7 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         self.safing_actions()?;
-        if self.mtv.gear_ratio <= 0.0 || self.mtv.servo_range_deg <= 0.0 || self.mtv.pwm_hz <= 0.0 {
-            bail!("mtv geometry must be positive");
-        }
-        if self.mtv.pulse_max_us <= self.mtv.pulse_min_us {
-            bail!("mtv.pulse_max_us must exceed pulse_min_us");
-        }
+        self.validate_mtv()?;
         for c in &self.loadcells.cell {
             if !matches!(c.name.as_str(), "engine" | "nitrous" | "rcs") {
                 bail!(
@@ -398,10 +411,58 @@ impl Config {
                     c.name
                 );
             }
+            if !c.calibrated() && (c.scale != 1.0 || c.offset != 0.0) {
+                bail!(
+                    "loadcell '{}' has a scale/offset but units = \"raw\"; set units to what \
+                     the calibration produces (e.g. \"N\" or \"kg\")",
+                    c.name
+                );
+            }
         }
         if self.serial.min_command_gap_ms < 15 {
             bail!("serial.min_command_gap_ms below 15 will merge commands on the Arduino");
         }
+        Ok(())
+    }
+
+    fn validate_mtv(&self) -> Result<()> {
+        let m = &self.mtv;
+        let finite = [
+            m.close_angle_deg,
+            m.gear_ratio,
+            m.servo2_offset_deg,
+            m.servo_range_deg,
+            m.pwm_hz,
+            m.pulse_min_us,
+            m.pulse_max_us,
+            m.full_open_deg,
+        ];
+        if finite.iter().any(|v| !v.is_finite()) {
+            bail!("mtv calibration values must be finite numbers");
+        }
+        if m.gear_ratio <= 0.0 || m.servo_range_deg <= 0.0 || m.pwm_hz <= 0.0 {
+            bail!("mtv geometry must be positive");
+        }
+        if m.pulse_max_us <= m.pulse_min_us {
+            bail!("mtv.pulse_max_us must exceed pulse_min_us");
+        }
+        if !(m.full_open_deg > 0.0 && m.full_open_deg <= crate::mtv::VALVE_STROKE_DEG) {
+            bail!("mtv.full_open_deg must be in (0, 90]");
+        }
+        for (name, d) in [
+            ("servo1_direction", m.servo1_direction),
+            ("servo2_direction", m.servo2_direction),
+            ("valve_direction", m.valve_direction),
+        ] {
+            if d != 1 && d != -1 {
+                bail!("mtv.{name} must be 1 or -1, got {d}");
+            }
+        }
+        if m.pin1 == m.pin2 || !(1..=40).contains(&m.pin1) || !(1..=40).contains(&m.pin2) {
+            bail!("mtv.pin1 and mtv.pin2 must be distinct BOARD pins 1..=40");
+        }
+        // Same check as mtv_module.MTV: the whole 0..90 valve stroke must fit both servos.
+        crate::mtv::Geometry::from(m).check_full_stroke()?;
         Ok(())
     }
 
@@ -440,6 +501,67 @@ mod tests {
         let cfg: Config = toml::from_str("").unwrap();
         assert_eq!(cfg.udp.port, 8889);
         assert_eq!(cfg.loadcells.cell.len(), 3);
+    }
+
+    fn shipped() -> Config {
+        Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stand/config.toml")).unwrap()
+    }
+
+    /// `mtv_calibration.txt` (calibrate_mtv.py output) and `[mtv]` must agree, so a new
+    /// calibration that was not copied into config.toml fails CI instead of being ignored.
+    #[test]
+    fn shipped_mtv_matches_saved_calibration() {
+        let txt = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stand/legacy-python/mtv_calibration.txt"),
+        )
+        .unwrap();
+        let get = |key: &str| -> f32 {
+            txt.lines()
+                .filter_map(|l| l.split_once('='))
+                .find(|(k, _)| k.trim() == key)
+                .unwrap_or_else(|| panic!("{key} missing from mtv_calibration.txt"))
+                .1
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        for m in [shipped().mtv, MtvConfig::default()] {
+            assert_eq!(m.close_angle_deg, get("DEFAULT_CLOSE_ANGLE"));
+            assert_eq!(m.servo2_offset_deg, get("DEFAULT_SERVO2_OFFSET"));
+            assert_eq!(m.gear_ratio, get("DEFAULT_GEAR_RATIO"));
+            assert_eq!(m.servo_range_deg, get("DEFAULT_SERVO_RANGE"));
+            assert_eq!(m.servo1_direction as f32, get("DEFAULT_SERVO1_DIRECTION"));
+            assert_eq!(m.servo2_direction as f32, get("DEFAULT_SERVO2_DIRECTION"));
+            assert_eq!(m.valve_direction as f32, get("DEFAULT_VALVE_DIRECTION"));
+            assert_eq!(m.pin1 as f32, get("DEFAULT_SERVO1_PIN"));
+            assert_eq!(m.pin2 as f32, get("DEFAULT_SERVO2_PIN"));
+        }
+    }
+
+    #[test]
+    fn rejects_bad_mtv_calibration() {
+        for bad in [
+            "[mtv]\nservo1_direction = 0",
+            "[mtv]\nvalve_direction = 2",
+            "[mtv]\npin2 = 15",
+            "[mtv]\nclose_angle_deg = 100.0",
+            "[mtv]\nfull_open_deg = 120.0",
+            "[mtv]\nhome_valve_deg = -40.0",
+        ] {
+            let parsed: Result<Config, _> = toml::from_str(bad);
+            assert!(parsed.map_or(true, |c| c.validate().is_err()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn loadcells_default_to_uncalibrated_and_reject_half_calibration() {
+        assert!(shipped().loadcells.cell.iter().all(|c| !c.calibrated()));
+        let half = "[[loadcells.cell]]\nname = \"engine\"\nchannel = \"Thrust\"\nscale = 0.01\n";
+        assert!(toml::from_str::<Config>(half).unwrap().validate().is_err());
+        let full = format!("{half}units = \"N\"\n");
+        let cfg: Config = toml::from_str(&full).unwrap();
+        cfg.validate().unwrap();
+        assert!(cfg.loadcells.cell[0].calibrated());
     }
 
     #[test]

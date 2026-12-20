@@ -21,18 +21,37 @@ pub enum Effect {
     Event(Severity, String),
 }
 
+/// What the I/O layer can do right now; Arm and StartSequence check it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Links {
     pub actuation: bool,
     pub loadcell: bool,
+    /// The MTV backend is healthy (no failed command, helper alive).
+    pub mtv: bool,
+    /// Load cells that reported `<name> loadcell ready` since the board last reset, indexed
+    /// like [`LOADCELL_NAMES`].
+    pub loadcells_ready: [bool; 3],
 }
 
+/// The sketch's load-cell device names, in [`Links::loadcells_ready`] order.
+pub const LOADCELL_NAMES: [&str; 3] = ["engine", "nitrous", "rcs"];
+
 impl Links {
+    /// Everything up and every load cell ready.
     pub fn both() -> Self {
         Self {
             actuation: true,
             loadcell: true,
+            mtv: true,
+            loadcells_ready: [true; 3],
         }
+    }
+
+    pub fn loadcell_ready(&self, name: &str) -> bool {
+        LOADCELL_NAMES
+            .iter()
+            .position(|n| *n == name)
+            .is_some_and(|i| self.loadcells_ready[i])
     }
 }
 
@@ -188,7 +207,7 @@ impl Stand {
             }
             CommandKind::Stand(StandCommand::StartSequence(name)) => {
                 self.require_armed()?;
-                self.start_sequence(name, now, fx)
+                self.start_sequence(name, links, now, fx)
             }
             _ => Err(REJECT_NOT_STAND.to_string()),
         }
@@ -218,11 +237,20 @@ impl Stand {
         if !down.is_empty() {
             return Err(format!("{} Arduino link down", down.join(" and ")));
         }
+        if !links.mtv {
+            return Err("MTV backend failed (see events); fix it and restart gs-stand".into());
+        }
         self.set_mode(StandMode::Armed, fx);
         Ok(())
     }
 
-    fn start_sequence(&mut self, name: &str, now: f64, fx: &mut Vec<Effect>) -> Result<(), String> {
+    fn start_sequence(
+        &mut self,
+        name: &str,
+        links: Links,
+        now: f64,
+        fx: &mut Vec<Effect>,
+    ) -> Result<(), String> {
         let Some(seq) = self.rules.sequences.get(name) else {
             let known: Vec<&str> = self.rules.sequences.keys().map(String::as_str).collect();
             return Err(format!(
@@ -230,6 +258,21 @@ impl Stand {
                 known.join(", ")
             ));
         };
+        if !links.mtv {
+            return Err("MTV backend failed; a sequence cannot run without it".into());
+        }
+        let missing: Vec<&str> = seq
+            .required_loadcells()
+            .into_iter()
+            .filter(|c| !links.loadcell_ready(c))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "load cell {} not set up (set setup_on_connect = true for it in stand/config.toml, \
+                 then reconnect the load-cell board)",
+                missing.join(", ")
+            ));
+        }
         let profile_pct = seq
             .mtv_profile
             .as_ref()
@@ -284,11 +327,11 @@ impl Stand {
         fx.push(Effect::Event(Severity::Info, "safing list".into()));
         if self.rules.use_reset_all {
             fx.push(Effect::Serial(Role::Actuation, "reset all".into()));
-            // What `reset all` does on the sketch: every valve LOW (closed), vents LOW (open),
-            // OISO driven closed, KABOOM and SYNC LOW.
+            // What `reset all` does on the sketch: feed and pressurant valves closed, all three
+            // vents open, OISO driven closed, KABOOM and SYNC LOW.
             for (id, _) in STAND_VALVES {
                 let state = match id {
-                    ValveId::OVnt | ValveId::PuVnt => ValveState::Open,
+                    ValveId::OVnt | ValveId::PuVnt | ValveId::LfVnt => ValveState::Open,
                     _ => ValveState::Closed,
                 };
                 self.valves.insert(*id, state);
@@ -387,17 +430,15 @@ impl Stand {
                     }
                 }
                 None if t >= p.end_t() && self.run.as_ref().unwrap().profile_active => {
+                    // Legacy Angle_Profile(final_angle=0): closed as soon as the profile ends.
                     let run = self.run.as_mut().unwrap();
                     run.profile_active = false;
-                    let end = p.final_percent();
+                    run.last_profile_pct = Some(0.0);
                     fx.push(Effect::Event(
                         Severity::Info,
-                        format!("T+{:.1} MTV profile end, holding {end:.1} %", p.end_t()),
+                        format!("T+{:.1} MTV profile end, closing", p.end_t()),
                     ));
-                    if run.last_profile_pct != Some(end) {
-                        run.last_profile_pct = Some(end);
-                        self.apply(&Action::Mtv(end), now, &mut fx);
-                    }
+                    self.apply(&Action::Mtv(0.0), now, &mut fx);
                 }
                 None => {}
             }
@@ -409,8 +450,13 @@ impl Stand {
             self.run = None;
             fx.push(Effect::Event(
                 Severity::Info,
-                format!("sequence '{name}' complete at T+{t:.1}"),
+                format!("sequence '{name}' complete at T+{t:.1}: MTV closed, running on_complete"),
             ));
+            self.apply(&Action::Mtv(0.0), now, &mut fx);
+            for a in &seq.on_complete {
+                self.apply(a, now, &mut fx);
+                fx.push(Effect::Event(Severity::Info, format!("end: {a}")));
+            }
             self.apply(&Action::Output { id: StandOutput::DaqSync, on: false }, now, &mut fx);
             self.set_mode(StandMode::Armed, &mut fx);
         }
@@ -434,8 +480,8 @@ impl Stand {
         self.daq_sync_on = false;
         fx.push(Effect::Event(
             Severity::Warning,
-            "actuation Arduino connected: boot state has OVENT/PUVENT CLOSED and OISO driving \
-             closed; valves Unknown until commanded (Disarm runs the safing list)"
+            "actuation Arduino connected: boot state has OVENT/PUVENT CLOSED, PUISO closed and \
+             OISO driving closed; valves Unknown until commanded (Disarm runs the safing list)"
                 .into(),
         ));
         self.set_mode(StandMode::Safe, &mut fx);
@@ -445,7 +491,8 @@ impl Stand {
         fx
     }
 
-    pub fn on_actuation_lost(&mut self) -> Vec<Effect> {
+    /// The Arduino outputs are out of reach, but the MTV is on the Jetson's own PWM: close it.
+    pub fn on_actuation_lost(&mut self, now: f64) -> Vec<Effect> {
         let mut fx = Vec::new();
         if let Some(run) = self.run.take() {
             fx.push(Effect::Event(
@@ -461,6 +508,11 @@ impl Stand {
                 "actuation Arduino link lost; outputs frozen at last state".into(),
             ));
         }
+        self.apply(&Action::Mtv(0.0), now, &mut fx);
+        fx.push(Effect::Event(
+            Severity::Warning,
+            "MTV commanded closed (Jetson PWM, independent of the lost Arduino)".into(),
+        ));
         self.forget_valve_states();
         self.set_mode(StandMode::Safe, &mut fx);
         fx
@@ -595,6 +647,7 @@ mod tests {
         Sequence::parse(
             "t",
             r#"
+on_complete = ["valve omv close", "output igniter off"]
 [mtv_profile]
 start_t = 1.0
 profile = "hold-20-1 ramp-20-100-1"
@@ -691,12 +744,15 @@ action = "loadcell engine end"
     #[test]
     fn arm_requires_safe_and_links() {
         let mut s = stand();
-        let (ack, _) = s.handle(&ARM, Links { actuation: false, loadcell: true }, 0.0);
+        let (ack, _) = s.handle(&ARM, Links { actuation: false, ..Links::both() }, 0.0);
         assert!(matches!(ack, AckResult::Rejected(r) if r.contains("actuation")));
-        let (ack, _) = s.handle(&ARM, Links { actuation: true, loadcell: false }, 0.0);
+        let (ack, _) = s.handle(&ARM, Links { loadcell: false, ..Links::both() }, 0.0);
         assert!(matches!(ack, AckResult::Rejected(r) if r.contains("load-cell")));
         let (ack, _) = s.handle(&ARM, Links::default(), 0.0);
         assert!(matches!(ack, AckResult::Rejected(r) if r.contains("actuation and load-cell")));
+        assert_eq!(s.mode(), StandMode::Safe);
+        let (ack, _) = s.handle(&ARM, Links { mtv: false, ..Links::both() }, 0.0);
+        assert!(matches!(ack, AckResult::Rejected(r) if r.contains("MTV")));
         assert_eq!(s.mode(), StandMode::Safe);
         accepted(&mut s, ARM);
         assert_eq!(s.mode(), StandMode::Armed);
@@ -844,13 +900,47 @@ action = "loadcell engine end"
     }
 
     #[test]
-    fn start_sequence_raises_sync_and_prepositions_mtv() {
+    fn start_sequence_raises_sync_and_keeps_mtv_closed_until_profile() {
         let mut s = armed();
         let fx = accepted(&mut s, start("t"));
         let cmds = serial_cmds(&fx);
         assert_eq!(cmds, vec!["sync high".to_string()]);
-        assert!(fx.contains(&Effect::Mtv(20.0)));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Mtv(_))), "{fx:?}");
         assert_eq!(s.mode(), StandMode::Sequence);
+        assert_eq!(s.mtv_percent(), 0.0);
+        // Nothing moves the MTV before start_t = 1.0.
+        let fx = s.tick(100.9);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Mtv(_))), "{fx:?}");
+    }
+
+    #[test]
+    fn preposition_is_opt_in() {
+        let mut s = armed();
+        let mut seq = s.rules.sequences["t"].clone();
+        seq.mtv_profile.as_mut().unwrap().preposition = true;
+        s.rules.sequences.insert("t".into(), seq);
+        let fx = accepted(&mut s, start("t"));
+        assert!(fx.contains(&Effect::Mtv(20.0)));
+    }
+
+    #[test]
+    fn start_sequence_checks_mtv_and_required_loadcells() {
+        let mut s = armed();
+        let mut seq = s.rules.sequences["t"].clone();
+        seq.steps.push(crate::sequence::Step {
+            t: 0.0,
+            action: Action::Loadcell { name: "rcs".into(), begin: true },
+            raw: "loadcell rcs begin".into(),
+        });
+        s.rules.sequences.insert("t".into(), seq);
+        let no_rcs = Links { loadcells_ready: [true, true, false], ..Links::both() };
+        let (ack, _) = s.handle(&start("t"), no_rcs, 1.0);
+        assert!(matches!(&ack, AckResult::Rejected(r) if r.contains("rcs") && r.contains("setup_on_connect")), "{ack:?}");
+        let (ack, _) = s.handle(&start("t"), Links { mtv: false, ..Links::both() }, 1.0);
+        assert!(matches!(&ack, AckResult::Rejected(r) if r.contains("MTV")), "{ack:?}");
+        assert_eq!(s.mode(), StandMode::Armed);
+        let (ack, _) = s.handle(&start("t"), Links::both(), 1.0);
+        assert_eq!(ack, AckResult::Accepted);
     }
 
     #[test]
@@ -882,13 +972,19 @@ action = "loadcell engine end"
         assert_eq!(prog.next_step, None);
         assert_eq!(prog.steps_total, 4);
         assert!((prog.duration_s - 3.0).abs() < 1e-5);
-        // Profile end at 3.0: hold 100, sequence complete, sync low, Armed.
+        // Profile end at 3.0: MTV closed (legacy final_angle = 0), sequence complete,
+        // on_complete runs, sync low, back to Armed.
         let fx = s.tick(13.0);
-        assert!(fx.contains(&Effect::Mtv(100.0)));
-        assert_eq!(serial_cmds(&fx), vec!["sync low".to_string()]);
+        assert!(fx.contains(&Effect::Mtv(0.0)));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Mtv(p) if *p > 0.0)), "{fx:?}");
+        assert_eq!(
+            serial_cmds(&fx),
+            vec!["omv close".to_string(), "kaboom end".to_string(), "sync low".to_string()]
+        );
         assert_eq!(s.mode(), StandMode::Armed);
         assert!(!s.sequence_running());
-        assert_eq!(s.mtv_percent(), 100.0, "profile end value is held, not reset");
+        assert_eq!(s.mtv_percent(), 0.0);
+        assert_eq!(s.valve_state(ValveId::Omv, 13.0), ValveState::Closed);
     }
 
     #[test]
@@ -985,11 +1081,21 @@ action = "loadcell engine end"
     }
 
     #[test]
-    fn actuation_loss_ends_sequence_and_goes_safe() {
+    fn actuation_loss_ends_sequence_closes_mtv_and_goes_safe() {
         let mut s = in_sequence();
-        let fx = s.on_actuation_lost();
+        s.tick(11.5); // profile running at 20 %
+        assert_eq!(s.mtv_percent(), 20.0);
+        let fx = s.on_actuation_lost(11.5);
         assert_eq!(s.mode(), StandMode::Safe);
+        assert!(fx.contains(&Effect::Mtv(0.0)));
+        assert!(serial_cmds(&fx).is_empty(), "nothing to say to a lost board");
+        assert_eq!(s.mtv_percent(), 0.0);
         assert!(fx.iter().any(|e| matches!(e, Effect::Event(Severity::Critical, _))));
+        // And from Armed with the MTV open.
+        let mut s = armed();
+        accepted(&mut s, mtv(60.0));
+        let fx = s.on_actuation_lost(200.0);
+        assert!(fx.contains(&Effect::Mtv(0.0)));
     }
 
     #[test]
