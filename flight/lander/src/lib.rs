@@ -9,3 +9,5 @@ pub mod imu_serial;
 // The shared IMU crate, re-exported so users of Lander (the simulator) get the exact same types,
 // including the VN-300 driver and its emulator.
 pub use imu;
+#[cfg(test)]
+mod tests;
