@@ -33,9 +33,9 @@ than repaired; the Rust ES-EKF replaces all of it.
 - **`Madgwick.cpp` deletes stack objects.** `delete &x` on local `std::vector`s, `double`s and
   members is undefined behaviour (typically a crash on the first update).
 - **Wrong magnetic reference field.** `Fouratis.cpp` uses a horizontal-only reference
-  `{5e-5, 0, 0}` (no dip, and not the field the simulator generates), and the Madgwick
-  implementations build the reference as `b = [0, |h|, 0, h_z]`, taking the norm of all three
-  components instead of the horizontal part `sqrt(h_x^2 + h_y^2)`. The field the simulator and
+  `{5e-5, 0, 0}` (no dip, and not the field the simulator generates), and `Madgwick.cpp` builds
+  the reference as `b = [0, |h|, 0, h_z]`, taking the norm of all three components instead of the
+  horizontal part `sqrt(h_x^2 + h_y^2)` (`madgwick.py` gets this part right). The field the simulator and
   the live filter use is `rust_ekf::constants::MAG_FIELD_WORLD`.
 - **`complementary.py` roll is wrong.** Roll is computed as `atan2(a_y, a_x)`; it should be
   `atan2(a_y, a_z)`. The filter also blends Euler angles linearly, which breaks near +/-180 deg.
