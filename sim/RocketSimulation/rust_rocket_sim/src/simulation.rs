@@ -69,6 +69,38 @@ impl Simulation {
         self.rocket.simulation_stop_reason()
     }
 
+    /// One line describing how the run ended, for headless runs and CI logs.
+    /// A touchdown counts as soft below 2 m/s vertical, 1 m/s lateral and 10 deg of tilt.
+    pub fn outcome_summary(&self) -> String {
+        use crate::contact::SimulationStopReason;
+        let phase = self.fsm.get_state().flight_phase;
+        match self.stop_reason() {
+            Some(SimulationStopReason::LandedPhase) => {
+                format!("Outcome: landed (FSM reached Landed) at t = {:.2} s, position [{:.2}, {:.2}, {:.2}] m",
+                    self.current_time, self.rocket.position.x, self.rocket.position.y, self.rocket.position.z)
+            }
+            Some(SimulationStopReason::FlightTerminated { reason }) => {
+                format!("Outcome: flight terminated at t = {:.2} s in {:?}: {}",
+                    self.current_time, phase, reason.as_deref().unwrap_or("no reason given"))
+            }
+            Some(SimulationStopReason::PhysicalContact { event_index }) => {
+                let event = &self.rocket.contact_events()[*event_index];
+                let v = event.pre_clamp_state.velocity_world_mps;
+                let q = event.pre_clamp_state.orientation_xyzw;
+                let attitude = UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(q[3], q[0], q[1], q[2]));
+                let tilt = (attitude * Vector3::z()).z.clamp(-1.0, 1.0).acos().to_degrees();
+                let lateral = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                let soft = v[2] > -2.0 && lateral < 1.0 && tilt < 10.0;
+                let p = event.pre_clamp_state.position_world_m;
+                format!("Outcome: {} touchdown at t = {:.2} s in {:?}: vz {:.2} m/s, lateral {:.2} m/s, tilt {:.1} deg, {:.2} m from the pad",
+                    if soft { "soft" } else { "hard" }, event.step_end_time_s, phase, v[2], lateral, tilt,
+                    (p[0] * p[0] + p[1] * p[1]).sqrt())
+            }
+            None => format!("Outcome: still flying at t = {:.2} s in {:?}, position [{:.2}, {:.2}, {:.2}] m",
+                self.current_time, phase, self.rocket.position.x, self.rocket.position.y, self.rocket.position.z),
+        }
+    }
+
     pub fn init(&mut self) {
         self.rocket.record_simulation_stop(None);
         if self.debug {
