@@ -4,22 +4,27 @@ function [K,S,P] = calculateLQRNum(symA, symB, full_state, full_input, m, f, cDr
     rt_num, f_num, cDrag_num, areaVar_num, inertia_num, inertia_s_num, inertia_a_num, inertia_b_num)
     
     A = subs(symA, [m f cDrag areaVar], [m_num f_num cDrag_num areaVar_num]);
-    A = subs(symA, full_input, input);
-    A = subs(symA, full_state, state);
-    A = subs(symA, rc, rc_num);
-    A = subs(symA, rt, rt_num);
-    A = subs(symA, [inertia inertia_s inertia_a inertia_b], [inertia_num inertia_s_num inertia_a_num inertia_b_num]);
+    A = subs(A, full_input, input);
+    A = subs(A, full_state, state);
+    A = subs(A, rc, rc_num);
+    A = subs(A, rt, rt_num);
+    A = subs(A, [inertia inertia_s inertia_a inertia_b], [inertia_num inertia_s_num inertia_a_num inertia_b_num]);
 
     B = subs(symB, [m f cDrag areaVar], [m_num f_num cDrag_num areaVar_num]);
-    B = subs(symB, full_input, input);
-    B = subs(symB, full_state, state);
-    B = subs(symB, rc, rc_num);
-    B = subs(symB, rt, rt_num);
-    B = subs(symB, [inertia inertia_s inertia_a inertia_b], [inertia_num inertia_s_num inertia_a_num inertia_b_num]);
+    B = subs(B, full_input, input);
+    B = subs(B, full_state, state);
+    B = subs(B, rc, rc_num);
+    B = subs(B, rt, rt_num);
+    B = subs(B, [inertia inertia_s inertia_a inertia_b], [inertia_num inertia_s_num inertia_a_num inertia_b_num]);
 
     A = double(A);
     B = double(B);
 
+    % Each subs above must build on the previous result (they all used to start
+    % from symA/symB, so only the last substitution survived).
+    % Full-state output: C and D are only needed to build the ss object.
+    C = eye(size(A, 1));
+    D = zeros(size(A, 1), size(B, 2));
     sys_c = ss(A, B, C, D);
     sys_d = c2d(sys_c, t, 'zoh');
     A_d = sys_d.A;

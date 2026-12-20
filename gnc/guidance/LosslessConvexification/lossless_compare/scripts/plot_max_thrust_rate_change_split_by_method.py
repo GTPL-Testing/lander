@@ -29,7 +29,8 @@ RESOLUTION_COLORS = {
 
 
 def parse_args() -> argparse.Namespace:
-    default_root = Path(__file__).resolve().parents[1]
+    # Generated data and figures live under the git-ignored output/ directory.
+    default_root = Path(__file__).resolve().parents[1] / "output"
     parser = argparse.ArgumentParser(
         description=(
             "Create max thrust rate-of-change bar chart split by method "

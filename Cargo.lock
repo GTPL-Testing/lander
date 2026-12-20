@@ -57,6 +57,8 @@ dependencies = [
  "plotters",
  "rand 0.9.5",
  "rand_distr",
+ "tracing",
+ "vehicle",
 ]
 
 [[package]]
@@ -5419,6 +5421,8 @@ version = "0.1.0"
 dependencies = [
  "clarabel",
  "rust_lossless",
+ "tracing",
+ "vehicle",
 ]
 
 [[package]]
@@ -7666,10 +7670,6 @@ dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
 ]
-
-[[package]]
-name = "rcs"
-version = "0.1.0"
 
 [[package]]
 name = "re_analytics"
@@ -9979,6 +9979,8 @@ name = "rust_lossless"
 version = "0.1.0"
 dependencies = [
  "clarabel",
+ "tracing",
+ "vehicle",
 ]
 
 [[package]]

@@ -1,0 +1,2 @@
+# Demo plots written by `cargo run -p MPC`
+*.png

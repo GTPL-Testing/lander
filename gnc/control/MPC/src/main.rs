@@ -1,11 +1,11 @@
-mod mpc_crate;
+//! Closed-loop MPC demo: OpEn MPC against a noisy "truth" plant, with vehicle numbers from
+//! vehicle/full-scale.toml. Writes mpc_simulation.png, mpc_thrust.png and mpc_gimbal.png to the
+//! current directory (git-ignored).
 mod externaldynamics;
 
-// use mpc_crate for MPC functions
-use mpc_crate::{mpc_main, dynamics};
-use externaldynamics::{real_dynamics};
+use MPC::mpc_crate::{self, PlantModel};
+use externaldynamics::real_dynamics;
 use ndarray::{Array1, Array2};
-use std::f64::consts::PI;
 
 // plotting
 use plotters::prelude::*;
@@ -15,7 +15,7 @@ fn main() {
    // Problem sizes
     let n = 13; // [x, y, z, qx, qy, qz, qw, x_dot, y_dot, z_dot, wx, wy, wz]
     let m = 3;  // [gimbal_theta, gimbal_phi, thrust]
-    let n_steps = 10;
+    let n_steps = 20; // 2 s horizon; 1 s is too short to stabilise the lateral mode
     // let t_total = 60.0; // 60 seconds for lander scenario
     let t_total = 20.0; // 20 seconds for tethered hover scenario
     let dt = 0.1;
@@ -42,9 +42,10 @@ fn main() {
     let mut xref_traj = Array2::from_shape_fn((n_steps + 1, n), |(_, j)| xref[j]);
     let mut xref_traj_vec: Vec<Array1<f64>> = xref_traj.axis_iter(ndarray::Axis(0)).map(|row| row.to_owned()).collect();
 
-    // Warm start: hover thrust (thrust = mass * gravity, gimbal angles = 0)
-    let mut m_rocket = 80.0;
-    let g = 9.81;
+    // Vehicle numbers come from the vehicle crate.
+    let vehicle = vehicle::VehicleParams::full_scale();
+    let mut m_rocket = vehicle.mass.wet_kg;
+    let g = mpc_crate::GRAVITY;
     let hover_thrust = m_rocket * g;
     let mut u_warm = Array2::<f64>::zeros((n_steps, m));
     for i in 0..n_steps {
@@ -69,11 +70,9 @@ fn main() {
     ]));
 
     // Bounds on control inputs
-    let gimbal_limit = 15.0 * PI / 180.0; // +/- 15 degrees
-    let thrust_min = 300.0;
-    let thrust_max = 1000.0;
-    let u_min = Array1::from(vec![-gimbal_limit, -gimbal_limit, thrust_min]);
-    let u_max = Array1::from(vec![gimbal_limit, gimbal_limit, thrust_max]);
+    let gimbal_limit = vehicle.tvc.max_gimbal_rad();
+    let thrust_min = vehicle.propulsion.min_thrust_n;
+    let thrust_max = vehicle.propulsion.max_thrust_n;
 
     // Store state and control history for plotting
     let mut x_history = Vec::with_capacity(iters);
@@ -81,7 +80,6 @@ fn main() {
 
     let tolerance = 1e-4;
     let lbfgs_memory = 20;
-    let max_iter = 200;
     let n_dim_u = m * n_steps;
     let mut panoc_cache = optimization_engine::panoc::PANOCCache::new(n_dim_u, tolerance, lbfgs_memory);
 
@@ -93,7 +91,6 @@ fn main() {
         if k as f64 * dt <= 10.0 {
             
             // change reference point after 5 seconds
-            let f_iters = iters as f64;
             let f_k = k as f64;
             xref[0] = -0.0 * (f_k*dt)/10.0;
             xref[1] = 0.0 * (f_k*dt)/10.0;
@@ -105,7 +102,6 @@ fn main() {
         } else if k as f64 * dt > 15.0 && k as f64 * dt <= 25.0 {
             
             // change reference point after 10 seconds
-            let f_iters = iters as f64;
             let f_k = k as f64;
             xref[0] = 0.0 * ((f_k*dt)-15.0)/10.0;
             xref[1] = 0.0 * ((f_k*dt)-15.0)/10.0;
@@ -144,14 +140,18 @@ fn main() {
         println!("Time step: {}/{}", x_history.len() + 1, iters);
         // Solve MPC to get optimal control sequence
 
-        // solve using mpc_main
-        // let mut u_warm_vec: Vec<Array1<f64>> = u_warm.axis_iter(ndarray::Axis(0)).map(|row| row.to_owned()).collect();
-        // let (u_warm_vec, x_new, mut u_apply) = mpc_main(&x, &mut u_warm_vec, &xref_traj_vec, &q, &r, &qn, &u_min, &u_max, 2, 0.05);
-        
-        // OR we solve using OpEn
-        // OpEnSolve now takes the inertia and step size; use the same values as `real_dynamics`.
-        let moi = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, 3.0]));
-        let (mut u_apply, u_warm, _debug_info) = mpc_crate::OpEnSolve(&x, &u_warm.axis_iter(ndarray::Axis(0)).map(|row| row.to_owned()).collect(), &xref_traj_vec, &q, &r, &qn, &smoothing_weight, &mut panoc_cache, m_rocket, &moi, thrust_min, thrust_max, gimbal_limit, dt);
+        // Prediction model at the current mass (lever arm and inertia interpolated).
+        let plant = PlantModel::from_vehicle(&vehicle, m_rocket).expect("full-scale vehicle is complete");
+        let warm: Vec<Array1<f64>> = u_warm.axis_iter(ndarray::Axis(0)).map(|row| row.to_owned()).collect();
+        let (mut u_apply, u_seq, info) = mpc_crate::OpEnSolveWithPlant(&x, &warm, &xref_traj_vec, &q, &r, &qn, &smoothing_weight, &mut panoc_cache, &plant, thrust_min, thrust_max, gimbal_limit, dt, None);
+        if !info.status.is_optimized() {
+            println!("MPC status {:?} at step {}", info.status, k);
+        }
+        // Shift the warm start.
+        for i in 0..n_steps {
+            let src = (i + 1).min(n_steps - 1);
+            u_warm.row_mut(i).assign(&u_seq.row(src));
+        }
 
         // exponential filter
         if k >= 1 {
@@ -162,11 +162,9 @@ fn main() {
 
         u_history.push(u_apply.clone());
 
-        m_rocket = m_rocket - 0.00 * u_apply[2] * dt; // decrease mass directly proportional to thrust
-        println!("Time step: {}, Mass: {}", k as f64 * dt, m_rocket);
-
-        // Simulate dynamics for one time step
-        x = real_dynamics(&x, &u_apply, Some(m_rocket));
+        // Simulate the truth plant for one step, then burn propellant.
+        x = real_dynamics(&x, &u_apply, &plant, dt);
+        m_rocket = (m_rocket - plant.mdot_per_newton * u_apply[2] * dt).max(vehicle.mass.dry_kg);
 
         // print x and u for debugging
         // println!("Time step: {}", x_history.len());

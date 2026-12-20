@@ -4,7 +4,7 @@ This crate owns the multi-method comparison workflow.
 
 It depends on `../rust_lossless` for the ZOH solver and keeps the Chebyshev solver, comparison runner, sweep binaries, and Python reporting scripts in one place.
 
-Archived run outputs, figures, and baseline truth/reference CSVs live under `output/`.
+Baseline truth CSVs are checked in under `fixtures/`. Everything a run or a script generates goes under `output/`, which is git-ignored.
 
 ## What This Crate Does
 
@@ -19,14 +19,17 @@ Archived run outputs, figures, and baseline truth/reference CSVs live under `out
 - `src/chebyshev_lossless.rs`: the Chebyshev-based comparison solver.
 - `src/bin/test_chebyshev.rs`: quick Chebyshev smoke test.
 - `src/bin/sweep_soft_corridor.rs`: parameter sweep for the soft terminal corridor.
-- `scripts/`: post-processing and plotting scripts.
+- `fixtures/`: baseline truth trajectories (`trajectory_*_truth*.csv`) read by `src/main.rs`.
+- `scripts/`: post-processing and plotting scripts, plus `inspect_rust_lossless*.py` for plotting a single trajectory CSV.
+
+The study parameters in `src/main.rs` (50 kg dry, 30 kg propellant, 400..1000 N, Isp 180 s) are pinned to match the fixtures. The fixtures were generated before `rust_lossless` switched from forward Euler to exact ZOH dynamics and the second-order thrust bound; regenerate them before drawing new conclusions from the comparison. `test_chebyshev` and `sweep_soft_corridor` use the full-scale vehicle from the `vehicle` crate.
 
 ## End-To-End Process
 
 1. Configure the scenario and enabled methods in `src/main.rs`.
 2. Run the comparison executable.
-3. The executable writes method-specific outputs under a run directory such as `offset_limited_descent_moreglide/long/`.
-4. The executable calls `scripts/batch_compare_rust_lossless.py` to compare those outputs against a baseline truth CSV from `output/`.
+3. The executable writes method-specific outputs under a run directory such as `output/offset_limited_descent_moreglide/long/`.
+4. The executable calls `scripts/batch_compare_rust_lossless.py` to compare those outputs against a baseline truth CSV from `fixtures/`.
 5. Use the scripts in `scripts/` to merge, summarize, and plot results across groups and run types.
 
 ## Running The Comparison
@@ -39,8 +42,8 @@ cargo run
 
 `src/main.rs` currently:
 
-- writes outputs under this crate directory
-- looks up the baseline truth CSV under `output/`
+- writes outputs under `output/`
+- looks up the baseline truth CSV under `fixtures/`
 - writes per-method `trajectory_*.csv`
 - writes per-method `solve_metrics.csv`
 - writes `simple_solve_metrics.csv`
@@ -52,6 +55,12 @@ Run the main comparison:
 
 ```powershell
 cargo run
+```
+
+Run the unit tests (Clenshaw-Curtis weights, glide-slope anchoring, search termination):
+
+```powershell
+cargo test -p lossless_compare
 ```
 
 Run the Chebyshev smoke test:

@@ -1,131 +1,123 @@
-# Lossless Convexification Folder
+# Lossless Convexification
 
-A folder containing all files related to our implementation of programatically solving the soft landing problem with lossless convexification.
+3DOF powered-descent guidance by lossless convexification (Acikmese and Ploen 2007; Blackmore et
+al. 2010): a fuel-optimal landing trajectory from a single second-order cone program per time of
+flight, solved with Clarabel.
 
-## Features
-
-- **Rust Naive Lossless Implementation**: A Rust-based implementation of the naive method of time-based discretization of the lossless convexification problem. This is implemented as a struct, so it can be instantiated and easily used in other Rust files. This will be our baseline Rust implementation. This handles the entire solving of the landing problem and returns the entire computed trajectory.
-- **Python Naive Lossless Implementation**: This is a rougher implemntation that is done in Python to serve as a sort of ground truth for how the lossless implementations should work. The file is known to be correct, so setting the same initial conditions between two implementations will allow us to compare if the new implementation is correct.
-- **Trajectory Visualization**: Can plot the position, velocity, mass, and thrust of a trajectory from a CSV file. This is useful in determining the validity of the solver, as well as in predicting the fuel usage over the course of a trajectory for mass estimation and propellant purposes.
-
-
-## Project Structure
-
-Files such as image and CSV files are excluded here for the sake of brevity.
+## Layout
 
 ```
 LosslessConvexification/
-├── rust_lossless/src/
-│   ├── chebyshevlossless.rs       # Template for the creation of the Chebyshev polynomial implemtation of lossless
-│   ├── inspect_rust_lossless.py   # Plots and stores position, velocity, mass, and thrust throughout a trajectory CSV
-│   ├── lossless.rs                # Naive Rust lossless implementation
-│   ├── main.rs                    # Rust file to run the Rust lossless and create a CSV of trajectory
-│   └── lossless_venv.sh           # Creates a virtual environment with all packages installed for running inspect_rust_lossless.py
-├── lossless_hover_estimator.py    # Estimates the propellant consumption of hovering
-├── lossless_venv.sh               # Creates a virtual environment with all packages installed for running the Python lossless
-├── lossless.py                    # The Python implementation of lossless convexification
-└── parse_trajectory.py            # Prints out the total impulse from the Python lossless
+├── rust_lossless/                 # Canonical solver crate, used by flight/lander and sim/
+│   └── src/
+│       ├── lossless.rs            # LosslessSolver, TrajectoryResult, SolveStatus, unit tests
+│       ├── lib.rs                 # Re-exports lossless::*
+│       └── main.rs                # Runs one solve on the full-scale vehicle, writes generated/trajectory.csv
+├── lossless_compare/              # ZOH vs Chebyshev (CGL) comparison study
+│   ├── src/chebyshev_lossless.rs  # Chebyshev pseudospectral solver (and its unit tests)
+│   ├── src/main.rs                # Comparison runner; writes under output/ (git-ignored)
+│   ├── src/bin/test_chebyshev.rs  # Chebyshev smoke test
+│   ├── src/bin/sweep_soft_corridor.rs
+│   ├── fixtures/                  # trajectory_*_truth*.csv baselines read by the runner
+│   └── scripts/                   # Comparison, plotting and inspect_rust_lossless*.py scripts
+└── python_imp/                    # Original cvxpy prototype
+    ├── lossless.py                # Python lossless solver (coarse search, then fine solve)
+    ├── lossless_hover_estimator.py  # Propellant used by a hover
+    ├── parse_trajectory.py        # Total impulse of a trajectory_data.csv
+    └── lossless_venv.sh           # Creates a venv with the packages these scripts need
 ```
 
+Generated outputs (`rust_lossless/generated/`, `lossless_compare/output/`, figures, run
+directories) are git-ignored; see `.gitignore`.
 
-## File Usage
+## `rust_lossless`
 
-### Naive Rust Lossless (lossless.rs)
+The canonical implementation. Build a solver with struct-update syntax so new fields keep their
+defaults, then call `solve()`:
 
-This calculates the trajectory by first running a rough pass with a high `dt` to find the time frame of the trajectory, then a second calculation with a lower `dt` to produce a higher resolution solution. It returns the solution in the form of a `TrajectoryResult`, which contains the position, velocity, mass, thrust vector, and thrust bound in the form of `Vec<f64>` and `Vec<[f64; 3]>` arrays. To use, simply instantiate the solver with all the parameters filled in, call `solve()` on the solver struct, and store/use the returned `TrajectoryResult` as necessary.
-
-**Example Usage**
 ```rust
-mod lossless; // Adjust these imports as needed depending on where in the directory you are. This is used in a file in the same folder as lossless.rs.
-use crate::lossless::LosslessSolver;
+use rust_lossless::{LosslessSolver, SolveStatus};
 
-fn main() {
-    let mut solver = LosslessSolver {
-        landing_point: [0.0, 0.0, 0.0], // This is the point where you want to end up.
-        initial_position: [0.0, 0.0, 50.0], // This is the point where you start from.
-        initial_velocity: [0.0, 0.0, 0.0], // This is the velocity you start with.
-        max_velocity: 500.0, // This is the maximum velocity the vehicle can/should achieve in flight.
-        dry_mass: 50.0, // This is the mass of the vehicle, without any fuel/propellant on board.
-        fuel_mass: 30.0, // This is the mass of the fuel/propellant.
-        alpha: 1.0/(9.81 * 180.0), // This is the conversion ratio from thrust to delta mass.
-        lower_thrust_bound: 1000.0 * 0.4, // This is the minimum thrust the vehicle must keep.
-        upper_thrust_bound: 1000.0, // This is the maximmum thrust the vehicle can attain.
-        tvc_range_rad: 15_f64.to_radians(), // This is the range from the vertical axis that the thrust vector control can deviate.
-        coarse_delta_t: 0.5, // This is the dt used to solve for the time frame of the trajectory.
-        fine_delta_t: 0.05, // This is the dt used to solve for the higher resolution trajectory.
-        use_glide_slope: false, // Enables the glide-slope corridor constraint.
-        glide_slope: 5_f64.to_radians(), // Half-angle used to define the allowable lateral-vs-vertical excursion from each endpoint.
-        N: 20, // This is the number of time steps the solver uses. It is set here, but is recalculated internally solve() is called. This is simply exposed so that the number of time steps can be accessed externally, if necessary.
-        ..Default::default()
-    };
-    
-    let mut traj_result = solver.solve();
-    
-
-    match traj_result {
-        Some(result) => {
-            println!("Final position: {:?}", result.positions.last().unwrap());
-            println!("Final velocity: {:?}", result.velocities.last().unwrap());
-            println!("Final mass: {:?}", result.masses.last().unwrap());
-            println!("Final thrust: {:?}", result.thrusts.last().unwrap());
-            
-            write_trajectory_to_csv("trajectory.csv", &result)
-                .expect("Failed to write CSV");
-        }
-        None => {
-            eprintln!("Solve failed!");
-        }
-    }
+let vehicle = vehicle::VehicleParams::full_scale();
+let mut solver = LosslessSolver {
+    landing_point: [0.0, 0.0, 0.0],
+    initial_position: [10.0, 20.0, 50.0],
+    initial_velocity: [0.0, 0.0, -2.0],
+    max_velocity: 15.0,
+    coarse_delta_t: 0.5,
+    fine_delta_t: 0.1,
+    coarse_line_search_delta_t: 0.5,
+    fine_line_search_delta_t: 0.1,
+    timeout: 1.0,                      // seconds for the whole solve
+    ..LosslessSolver::from_vehicle(&vehicle)
+};
+let run = solver.solve();
+match run.status {
+    SolveStatus::Converged => { let traj = run.trajectory.unwrap(); /* ... */ }
+    other => eprintln!("guidance failed: {other:?}"),
 }
 ```
 
-**Glide Slope Constraint**
+`solve()` searches the number of coarse steps upward from a lower bound on the time of flight
+until the SOCP is feasible, then re-solves at `fine_delta_t`, trying up to `fine_search_attempts`
+step counts. `SolveRunResult::status` says what happened; `trajectory` is `Some` only when the
+fine pass converged (`coarse_trajectory` holds the coarse solution).
 
-The Rust ZOH lossless solver does not use the older one-sided "stay above the landing cone" interpretation anymore. Instead, it applies a two-sided corridor between the start point and end point.
+### Formulation
 
-Let the state position at step `k` be `p_k = [x_k, y_k, z_k]^T`, and let `p_s` and `p_f` be the start and finish positions. Define the lateral distance from an anchor point `a` as:
+Variables per step: position `r`, velocity `v`, log mass `w = ln m`, thrust acceleration `u = T/m`
+and its slack `sigma`.
 
-```text
-r_a(p_k) = || [x_k - a_x, y_k - a_y] ||_2
-```
+| Constraint | Form |
+|---|---|
+| Dynamics (exact zero-order hold) | `r+ = r + dt v + dt^2/2 (u + g)`, `v+ = v + dt (u + g)`, `w+ = w - alpha dt sigma` |
+| Relaxation | `‖u‖ ≤ sigma` |
+| Thrust bounds | `mu1 [1 - dz + dz^2/2] ≤ sigma ≤ mu2 [1 - dz]`, `dz = w - z0(t)`, `z0 = ln(max(m0 - alpha rho2 t, m_dry))` |
+| Log-mass box | `ln(m0 - alpha rho2 t) ≤ w ≤ ln(m0 - alpha rho1 t)`, `w_N ≥ ln m_dry` |
+| Pointing | `d · u ≥ sigma cos(tvc_range_rad)` |
+| Speed | `‖v_k‖ ≤ max_velocity` for every node after the first |
+| Glide slope (optional) | see below |
+| Terminal lateral tube (optional) | `‖xy_k - xy_pad‖ ≤ radius` for the last `terminal_lateral_hard_tube_time_s` near a grounded endpoint |
 
-For a glide-slope angle `gamma`, the solver enforces:
+Objective: minimise `sum sigma_k dt` (fuel).
 
-```text
-r_a(p_k) <= |z_k - a_z| / tan(gamma)
-```
+### Glide slope
 
-using second-order-cone constraints. The solver applies those cones from both endpoints, but with the direction chosen so the trajectory stays between the endpoint altitudes:
-
-- If `z_start >= z_end`, then every node must stay above the landing-point cone and below the start-point cone.
-- If `z_start < z_end`, then every node must stay above the start-point cone and below the landing-point cone.
-
-That means the trajectory is kept inside a corridor that widens laterally away from each endpoint while also preventing the rocket from going far above the higher endpoint or far below the lower endpoint.
-
-Mathematically, each bound is written in SOC form as either:
-
-```text
-|| [x_k - a_x, y_k - a_y] ||_2 <= (z_k - a_z) / tan(gamma)
-```
-
-or
+`glide_slope` is an **elevation angle above the horizontal**, in radians (clamped to 0..89°). With
+`use_bottom_glide_slope` every interior node satisfies
 
 ```text
-|| [x_k - a_x, y_k - a_y] ||_2 <= (a_z - z_k) / tan(gamma)
+z_k - z_b >= tan(glide_slope) * ‖[x_k - x_b, y_k - y_b]‖
 ```
 
-depending on whether that anchor provides the lower or upper vertical bound.
+where `b` is the lower endpoint (the landing pad for a descent, the launch pad for a climb). `0`
+only forbids going below that endpoint; larger angles force a steeper approach.
+`use_top_glide_slope` adds the mirror-image cone hanging from the upper endpoint. When that
+endpoint is the initial state and the vehicle is still climbing, the apex is lifted by the height
+it must still gain, so replans with upward velocity stay feasible. Both cones are off by default
+and are not applied at the endpoints, which are pinned anyway.
 
-### Chebyshev Rust Lossless (chebyshev_lossless.rs)
-This is currently incomplete and mostly a copy of `lossless.rs` with some TODO comments attached to areas that need to be changed for the Chebyshev parametization version of the lossless problem. However, in the future, it should function similarly to `lossless.rs` and contain a solver struct that returns a `TrajectoryResult` struct.
+### Running
 
-### Python Lossless (lossless.py)
-This is fairly straightforward to use. Since this is mostly just a rough draft, it is not intended to be instantiated into other Python classes. TO change parameters, adjust lines `123-141` for the initial constraints and rough `dt` and see line `247` for the fine `dt`. The Python file still contains the older commented one-sided glide-slope cone near the landing point; the Rust ZOH solver is the more up-to-date reference for the current two-sided corridor implementation.
-To actually run it, simply activate the venv then run `python3 lossless.py` from the main `LosslessConvexification` folder. It should automatically save images and plots of the trajectory, as well as produce a CSV file containing the trajectory information.
+```sh
+cargo test -p rust_lossless          # unit tests
+cargo run -p rust_lossless           # writes rust_lossless/generated/trajectory.csv
+python3 lossless_compare/scripts/inspect_rust_lossless.py rust_lossless/generated/trajectory.csv
+```
 
-### Python Venvs (lossless_venv.sh)
-This applies for both of the `lossless_venv.sh`. To run, simply navigate to the directory of the `lossless_venv.sh` and run `./lossless_venv.sh`. Then, after the script is done running, run `source ./venv/bin/activate` to activate and enter the virtual environment. Now, you'll have whatever packages you need to run whatever Python files are in that directory. You can also run Rust files in this as well, making debugging Rust implementations easier.
+## `lossless_compare`
 
-## Python Visualization and Helper Files (inspect_rust_lossless.py, lossless_hover_estimator.py, parse_trajectory.py)
-For `inspect_rust_lossless.py` and `parse_trajectory.py`, run the lossless implemetation in their directories, then directly run the python files with `python3 [filename]`. These will display and save additional information about the trajectories that can be useful for debugging or propellant estimation.
-For `lossless_hover_estimator.py`, adjust the parameters at the top of the file and run it with `python3 lossless_hover_estimator.py`. It will print out the total impulse over the hover period, remaining fuel mass after the hover, and remaining vehicle mass after the hover.
+See [lossless_compare/README.md](lossless_compare/README.md).
+
+## `python_imp`
+
+The original cvxpy prototype. It still uses forward-Euler dynamics and the ball pointing
+constraint, so it no longer matches `rust_lossless` exactly. Edit the parameters in the
+`__main__` block, then from `python_imp/`:
+
+```sh
+./lossless_venv.sh && source venv/bin/activate
+python3 lossless.py                  # writes trajectory_data.csv and PNG plots
+python3 parse_trajectory.py          # total impulse of that trajectory
+python3 lossless_hover_estimator.py  # propellant used by a hover (edit the constants at the top)
+```

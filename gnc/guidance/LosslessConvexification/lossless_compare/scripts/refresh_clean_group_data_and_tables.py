@@ -5,7 +5,8 @@ from pathlib import Path
 
 
 def parse_args() -> argparse.Namespace:
-    project_root = Path(__file__).resolve().parents[1]
+    # Generated data and figures live under the git-ignored output/ directory.
+    project_root = Path(__file__).resolve().parents[1] / "output"
     default_clean_output = project_root / "clean_group_graph_data.csv"
     default_figures_dir = project_root / "figures"
     default_table_output = project_root / "figures" / "tables" / "run_config_summary_table.png"

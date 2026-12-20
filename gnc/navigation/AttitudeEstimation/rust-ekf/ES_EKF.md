@@ -5,7 +5,7 @@ implemented in `src/es_ekf/` and the rocket INS model in
 `src/models/full_state_esekf.rs`. It covers the theory, the math, how the code maps
 to that math, how to run it, and the current limitations / roadmap.
 
-For the classic (Euler-angle) EKF, see the main [README](README.md).
+The old Euler-angle EKF that used to live next to it has been removed; see the [README](README.md).
 
 > **See also:** `src/bare_es_ekf/` is a no-heap version of this filter (fixed-size matrices, no `std`) that
 > covers most of the limitations and roadmap below: physical Q from IMU noise densities, magnetometer yaw
@@ -97,27 +97,37 @@ The filter lives in [`src/es_ekf/filter.rs`](src/es_ekf/filter.rs); the model in
 
    The mean error is not propagated: it stays 0 because the nominal absorbs it.
 
-### 3.2 Update (slow GPS loop) — `update(z, R)`
+### 3.2 Update (slow loop): `update(z, R)` / `update_with` / `update_gated`
 
 ```
-y = z - h(x_nom)          # innovation, h = position (measurement_prediction)
-S = H P Hᵀ + R            # innovation covariance
-K = P Hᵀ S^-1             # Kalman gain
-dx = K y                  # ERROR estimate (not a new state)
+y   = z - h(x_nom)                    # innovation
+S   = H P Hᵀ + R                      # innovation covariance, factored S = L Lᵀ (Cholesky)
+NIS = yᵀ S⁻¹ y                        # optional chi-square gate (update_gated)
+K   = P Hᵀ S⁻¹                        # computed as (S⁻¹ H P)ᵀ with the Cholesky solve
+dx  = K y                             # ERROR estimate (not a new state)
+P   = (I - K H) P (I - K H)ᵀ + K R Kᵀ  # Joseph form
 ```
 
-`H` (`measurement_jacobian`) is the Jacobian of `h` **with respect to the error state**;
-for GPS position it is `[I3 | 0]` (3x15).
+`H` is the Jacobian of `h` **with respect to the error state**; for GPS position it is
+`[I3 | 0]` (3x15). If the Cholesky factorization of `S` fails (S not positive definite:
+a zero or negative R with an uninformative H, or a corrupted P) the update returns
+`UpdateOutcome::RejectedSingular` and leaves the state and `P` untouched. Non-finite
+measurements return `RejectedNonFinite`, gated outliers `RejectedGate { nis }`.
 
-### 3.3 Inject + reset — `inject_error(x_nom, dx)`
+### 3.3 Inject + reset: `inject_error(x_nom, dx)` and `reset_jacobian`
 
 ```
 p, v, biases : added directly
 q_corrected  = q_nom (x) dq,  dq = normalize([1, 0.5*dtheta])
+P            = G P Gᵀ,  G = blockdiag(I, I, I - [dtheta/2]x, I, I)
+P            = (P + Pᵀ) / 2
 ```
 
-After injection the error state is implicitly reset to 0 (the nominal now contains it).
-This multiplicative step is what keeps the quaternion unit-norm.
+After injection the error state is reset to 0 (the nominal now contains it). Because the
+attitude correction is local, the attitude error after the reset is expressed in the
+corrected frame, so the covariance is rotated with the reset Jacobian `G` (Sola sec. 7.2).
+`ESEKFModel::reset_jacobian` returns `G`; the default (`None`) is identity, `RocketState`
+returns the attitude block above.
 
 ---
 
@@ -134,8 +144,8 @@ use ndarray::{array, Array1, Array2};
 let mut initial_state = Array1::<f64>::zeros(16);
 initial_state[6] = 1.0; // qw
 
-let initial_p = Array2::<f64>::eye(15) * 0.01; // error covariance P (15x15)
-let q         = Array2::<f64>::eye(15) * 1e-4; // process noise Q (15x15)
+let initial_p = RocketState::initial_covariance(); // error covariance P (15x15)
+let q         = RocketState::process_noise(dt);    // discrete process noise Q for this IMU dt
 
 let mut ekf = RocketESEKF::new(initial_state, initial_p, q, RocketState);
 
@@ -166,106 +176,35 @@ cargo run --bin esekf_test
 
 ---
 
-## 5. Limitations (current state)
+## 5. Status and limitations
 
-**Modeling**
+Done (and covered by unit tests in `src/models/full_state_esekf.rs` and `src/es_ekf/tests.rs`):
 
-- `F` uses first-order Euler discretization (`F = I + A*dt`); the attitude block is
-  `I - skew(w)*dt` rather than the exact `exp(-[w]x*dt)`. Fine at 100 Hz / small
-  rotations, approximate at high spin rates.
-- Process noise `Q` is added raw (`TODO(process-noise)` in `filter.rs`), not derived
-  from IMU noise spectral densities and bias random walk, and not scaled by `dt`.
-- No post-injection covariance reset `P <- G P Gᵀ` (`TODO(covariance-reset)`).
-- **Position-only GPS** means weak observability: yaw about gravity is unobservable
-  (no magnetometer / dual antenna), and roll/pitch/accel-bias are only observable during
-  maneuvers. No gravity/accelerometer or GPS-velocity update.
-- GPS antenna assumed at the IMU origin (`TODO(lever-arm)`).
-- Gravity and frame (`Z-up`, `g = 9.81`) are hardcoded; `RocketState` is not
-  configurable.
+- Physical process noise from the VN-200 datasheet (`RocketState::process_noise(dt)`,
+  constants in `src/constants.rs`) and bounded initial covariance
+  (`RocketState::initial_covariance()`).
+- Magnetometer yaw aid (`mag_prediction` / `mag_jacobian`) and barometric height
+  (`baro_prediction` / `baro_jacobian`) through `update_with`.
+- Joseph-form update, symmetrized P, reset Jacobian, Cholesky solve, skip on non-PD `S`.
+- NaN/Inf rejection on IMU and measurements; optional chi-square gate (`update_gated`).
+- F and every H checked against finite differences; quaternion norm; exact P symmetry and
+  PSD; static-attitude convergence; replay of `src/testing/flight_data.csv` against its
+  reference attitude.
 
-**Numerical / software**
+Still open:
 
-- Covariance update is the simple `(I - KH)P` form, not Joseph-stabilized, and is not
-  re-symmetrized; can lose positive-definiteness over long runs.
-- No innovation / chi-square gating for outlier rejection (only a singular-`S`
-  fallback).
-- No initialization / static alignment routine (initial attitude = identity, biases = 0).
-
-**Validation**
-
-- No ground-truth position data in `flight_data.csv`, so no accuracy/RMSE evaluation.
-- No unit or regression tests (only the manual smoke-test driver).
+- `F` uses first-order discretization (`I - skew(w)*dt` instead of `exp(-[w]x*dt)`);
+  fine at 100-300 Hz, approximate at high spin rates.
+- GPS antenna assumed at the IMU origin (`TODO(lever-arm)` in `full_state_esekf.rs`).
+  The canonical `Estimation` crate has `update_gps_offset` for this.
+- No GPS-velocity update, no static alignment / bias initialization routine (the
+  `bare_es_ekf` and `Estimation` filters have TRIAD alignment).
+- Gravity and frame (`Z-up`, `g = 9.81`) are hardcoded; `RocketState` is not configurable.
+- `flight_data.csv` has no position truth, so position accuracy is not evaluated.
 
 ---
 
-## 6. Roadmap to a full implementation
-
-```mermaid
-flowchart TD
-    A["1. Build physical Q from IMU noise/bias-walk specs"] --> B["2. Add gravity/accel update + GPS velocity (fix observability)"]
-    B --> C["3. Add magnetometer or dual-antenna yaw aid"]
-    C --> D["4. Joseph-form + symmetrize covariance; add innovation gating"]
-    D --> E["5. Covariance reset G P Gᵀ; exact exp() attitude transition"]
-    E --> F["6. Static alignment + bias init routine"]
-    F --> G["7. Lever arm + configurable frame/params"]
-    G --> H["8. Validate against truth data; add unit/regression tests"]
-```
-
-Priorities 1-2 give the biggest correctness gains (the filter is currently
-under-constrained and mistuned); 4-5 harden numerical robustness; 8 is what lets you
-trust the output. The `TODO(...)` markers in the source map to steps 1, 5, and 7.
-
----
-
-## 7. What is still needed to do (checklist)
-
-Concrete, actionable items to take this from "runs without crashing" to a trustworthy
-navigation filter. Ordered roughly by impact.
-
-### Correctness / observability (do first)
-
-- [ ] **Physical process noise `Q`.** Replace the raw `eye(15)*1e-4` with a `Q` built
-      from IMU datasheet values: accel white noise, gyro white noise, accel-bias random
-      walk, gyro-bias random walk; discretize and scale by `dt`. Location:
-      `es_ekf/filter.rs` (`TODO(process-noise)`) and the model constructor.
-- [ ] **GPS velocity update.** Add a velocity measurement (`H = [0 I3 0 0 0]`) so
-      velocity and, through the dynamics, attitude become strongly observable.
-- [ ] **Gravity / accelerometer update (or ZUPT).** Use the accel direction as a
-      measurement when not maneuvering to make roll/pitch observable at rest.
-- [ ] **Yaw aid.** Add a magnetometer (or dual-antenna GPS) measurement; without it,
-      heading about gravity is unobservable and will drift.
-
-### Numerical robustness
-
-- [ ] **Joseph-form covariance update** in `es_ekf/filter.rs`:
-      `P = (I-KH) P (I-KH)ᵀ + K R Kᵀ`, and re-symmetrize `P <- 0.5*(P + Pᵀ)`.
-- [ ] **Innovation / chi-square gating** to reject GPS outliers before applying `K`.
-- [ ] **Covariance reset after injection**: `P <- G P Gᵀ` with
-      `G = blockdiag(I, I, I - 0.5*skew(dtheta), I, I)` (`TODO(covariance-reset)`).
-- [ ] **Exact attitude transition**: replace `I - skew(w)*dt` with `exp(-[w]x*dt)`
-      (Rodrigues) in `error_transition_jacobian` for high spin rates.
-
-### Modeling completeness
-
-- [ ] **Lever arm** in `measurement_prediction` / `measurement_jacobian`
-      (`p + R*r_arm`, skew block in `H`) — `TODO(lever-arm)`.
-- [ ] **Configurable `RocketState`**: make gravity, world frame (Z-up/down), and noise
-      parameters constructor arguments instead of hardcoded constants.
-- [ ] **Initialization / static alignment**: estimate initial roll/pitch from gravity
-      and initial gyro bias from a static average before the run starts.
-
-### Validation
-
-- [ ] **Ground-truth data**: obtain a log with real position (GPS) columns to compute
-      accuracy/RMSE; the current `flight_data.csv` has none.
-- [ ] **Unit / regression tests**: assert quaternion norm stays 1, verify `F` blocks
-      against a numerical Jacobian, and add a known-trajectory regression test.
-- [ ] **Real fusion driver**: extend `esekf_test.rs` (or add a new binary) to fuse real
-      measurements instead of the synthetic zero-GPS smoke test.
-
----
-
-## 8. References
+## 6. References
 
 - [Joan Sola, "Quaternion kinematics for the error-state Kalman filter"](https://arxiv.org/abs/1711.02508)
 - [Wikipedia: Extended Kalman Filter](https://en.wikipedia.org/wiki/Extended_Kalman_filter)
