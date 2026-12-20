@@ -1,46 +1,56 @@
 # Python reference planners (`gtpl_guidance`)
 
-Reference implementations of the newer landing-guidance planners. They are the specification for a
-future Rust port (see [`../PORTING.md`](../PORTING.md)); nothing in flight software or the sim calls
-them today.
+Reference implementations of the landing-guidance planners developed in the lossless-navigation
+research. **Planner F** (`landing.py`, `fcg.py`, `flat.py`) is the intended flight guidance
+algorithm for the lander; see [LANDING-ALGORITHM.md](LANDING-ALGORITHM.md). Nothing in flight
+software or the sim calls this code yet: the flight code still uses `rust_lossless` as interim
+guidance, and porting planner F to Rust is follow-up work ([../PORTING.md](../PORTING.md)).
 
 ## Source
 
 Copied without history from
 [`GTPL-Testing/lossless-navigation-paper`](https://github.com/GTPL-Testing/lossless-navigation-paper),
-directory `solver/`, at commit `64ed3dd43f14ab99c2a9d6bdd46572cea69d594d` (2026-11-10). The design
-write-ups, proofs, benchmark results and run scripts stay in that repository
-(`LANDING-ALGORITHM.md`, `solver/README.md`, `solver/RESULTS*.md`, `solver/PORTING.md`,
-`solver/scripts/`). Fix bugs there first, or note here where this copy diverges.
+branch `claude/project-thread-vefwjk`, at commit
+`1c5e06b4bdb7b5889c15eedc079b2dc3e4ca6b10` (2026-12-20):
 
-No source changes were needed: the tests import `gtpl_guidance` from this directory through the
-`sys.path` line at the top of each test file.
+| Here | Upstream |
+|---|---|
+| `gtpl_guidance/` (whole package) | `solver/gtpl_guidance/` |
+| `tests/`, `pytest.ini` | `solver/tests/`, `solver/pytest.ini` |
+| `scripts/example_landing.py`, `scripts/run_mc_flat.py` | `solver/scripts/` |
+| `scripts/run_montecarlo.py` | `solver/scripts/` (imported by `run_mc_flat.py`) |
+| `LANDING-ALGORITHM.md` | `LANDING-ALGORITHM.md` |
+| `PORTING.md` | `solver/PORTING.md` |
+
+The source files are unmodified. Relative links in `LANDING-ALGORITHM.md` and `PORTING.md` point
+into the upstream repository layout (`math/`, `paper/`, `AUDIT-2026-11.md`, `solver/...`); follow
+them there. Proofs, benchmark results (`solver/RESULTS*.md`) and the other run scripts stay
+upstream. Fix bugs upstream first, or note here where this copy diverges.
 
 ## Contents
 
 | Module | What it is |
 |---|---|
-| `landing.py` | `LandingGuidance`: the recommended entry point (planner F plus the time-of-flight search) |
+| `landing.py` | `LandingGuidance`: the entry point of the landing algorithm (planner F plus the time-of-flight search) |
 | `fcg.py`, `flat.py`, `flatcert.py` | Planner F: one convex program on the flat output (centre of percussion), its B-spline machinery and certificate |
+| `fuelbound.py` | Certified fuel lower bound used to rate planner F |
 | `aacg.py` | Planner B: attitude-aware convex guidance (sequence of SOCPs) |
 | `scvx6dof.py` | Baseline S: standard 6DOF successive convexification |
 | `certify.py` | A-posteriori certificates for planner B and the 3DOF baseline |
-| `lcvx3dof.py` | 3DOF lossless-convexification baselines, including a re-implementation of the old `rust_lossless` |
+| `lcvx3dof.py` | 3DOF lossless-convexification baselines (a re-implementation of the old `rust_lossless`) |
 | `attitude.py`, `dynamics.py`, `rotations.py`, `params.py` | Shared models and helpers |
 | `guidance.py`, `sim6dof.py`, `reference_nlp.py` | Receding-horizon wrappers, 6DOF closed-loop simulator, IPOPT reference |
 
-The task named `aacg.py`, `flat.py`, `landing.py`, `scvx6dof.py` and `certify.py`; the rest of the
-package is copied because those modules and their tests import it.
+## Running
 
-## Running the tests
-
-Needs Python 3.10+ with `numpy`, `scipy`, `cvxpy` (with Clarabel), `casadi` and `pytest`:
+Needs Python 3.10+ with `numpy`, `scipy`, `cvxpy`, `clarabel`, `casadi` and `pytest`. With
+[uv](https://docs.astral.sh/uv/):
 
 ```sh
 cd gnc/guidance/python
-python3 -m venv .venv && .venv/bin/pip install numpy scipy cvxpy clarabel casadi pytest
-OMP_NUM_THREADS=1 .venv/bin/python -m pytest -q
+uv venv -p 3.12 .venv && VIRTUAL_ENV=.venv uv pip install numpy scipy cvxpy clarabel casadi pytest
+OMP_NUM_THREADS=1 .venv/bin/python -m pytest -q          # add -m "not slow" to skip closed-loop/NLP tests
+OMP_NUM_THREADS=1 .venv/bin/python scripts/example_landing.py
 ```
 
-27 tests, about 50 s on an M-series Mac (`slow` marks the closed-loop and NLP tests; deselect with
-`-m "not slow"`).
+`scripts/run_mc_flat.py` and `run_montecarlo.py` write JSON under `results/` (git-ignored).
