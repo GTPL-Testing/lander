@@ -87,8 +87,8 @@ fn calibrated_horizon_reaches_teensy_with_ten_steps_and_correct_units() {
         LinkCommand::LegacyControl(actual) => {
             assert_eq!(actual.seq_id, 128);
             assert_eq!(actual.thrust_seq, cmd.thrust_seq);
-            let horizon = actual.to_default_mpc_sequence(2.0);
-            let (i, applied) = horizon.command_at(2.42);
+            let horizon = actual.to_default_mpc_sequence(2_000_000);
+            let (i, applied) = horizon.command_at(2_420_000);
             assert_eq!(i, 4);
             assert!((applied.thrust_norm - 5.0 / 16.0).abs() < 1e-6);
         }
@@ -263,7 +263,7 @@ fn sensors_navigation_startup_solver_and_kill_use_the_actual_runtime() {
         TextCommand::Arm,
         TextCommand::Launch,
     ] {
-        runtime.handle_link_command(through_parser(&command), 2.201);
+        runtime.handle_link_command(through_parser(&command), 2_201_000);
     }
     assert_eq!(runtime.core().state().flight_phase, FlightPhase::Hover);
     let model = config().vehicle;
@@ -276,10 +276,10 @@ fn sensors_navigation_startup_solver_and_kill_use_the_actual_runtime() {
             2_200_000,
         )
         .unwrap();
-    runtime.handle_link_command(through_parser(&result.command), 2.202);
+    runtime.handle_link_command(through_parser(&result.command), 2_202_000);
     let step = runtime.step(sensors(2_220_000));
     assert!(step.actuator_command.thrust_norm > 0.0 && step.actuator_command.thrust_norm <= 1.0);
-    runtime.handle_link_command(through_parser(&TextCommand::Kill), 2.223);
+    runtime.handle_link_command(through_parser(&TextCommand::Kill), 2_223_000);
     assert_eq!(
         runtime
             .step(sensors(2_240_000))

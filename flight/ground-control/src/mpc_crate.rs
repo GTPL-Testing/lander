@@ -2,7 +2,7 @@
 //! force/max_force; only the final packet uses the ESC calibration curve.
 use crate::{config::Vehicle, protocol::validate_horizon};
 use anyhow::{Result, ensure};
-use monoprop_common::{DEFAULT_MPC_STEP_DT_S, LegacyGroundCommand, MPC_HORIZON_STEPS};
+use monoprop_common::{DEFAULT_MPC_STEP_DT_US, LegacyGroundCommand, MPC_HORIZON_STEPS};
 use optimization_engine::{
     Optimizer, Problem, SolverError,
     constraints::Rectangle,
@@ -11,7 +11,7 @@ use optimization_engine::{
 use std::{cell::RefCell, time::Duration};
 
 pub const N: usize = MPC_HORIZON_STEPS;
-pub const DT: f64 = DEFAULT_MPC_STEP_DT_S as f64;
+pub const DT: f64 = DEFAULT_MPC_STEP_DT_US as f64 * 1e-6;
 pub type State = [f64; 13];
 pub type References = [State; N + 1];
 

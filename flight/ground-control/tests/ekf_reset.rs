@@ -32,18 +32,23 @@ fn sample(phase: FlightPhase) -> Sample {
 }
 
 #[test]
-fn ekf_reset_reaches_teensy_in_enum_string_and_ascii_forms() {
+fn ekf_reset_reaches_teensy_only_as_a_framed_enum() {
     assert_eq!(
         protocol::text_command(" EKF RESET ").unwrap(),
         TextCommand::ResetEkf
     );
     assert!(protocol::text_command("reset").is_err()); // Ground-local reset stays local.
+    // On the ESP32 UART the Teensy accepts only CRC-checked binary commands since the firmware
+    // link hardening (PR #4): raw ASCII lines and framed strings are dropped, the framed enum works.
     for packet in [
-        protocol::encode(&TextCommand::ResetEkf).unwrap(),
-        protocol::encode(&"ekf reset").unwrap(),
         b"ekf reset\0".to_vec(),
         b"EKF RESET\r\n".to_vec(),
+        protocol::encode(&"ekf reset").unwrap(),
     ] {
+        let mut parser = CommandParser::<256>::new();
+        assert_eq!(packet.into_iter().filter_map(|b| parser.ingest(b)).count(), 0);
+    }
+    for packet in [protocol::encode(&TextCommand::ResetEkf).unwrap()] {
         let mut parser = CommandParser::<256>::new();
         let messages: Vec<_> = packet
             .into_iter()

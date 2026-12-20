@@ -1,4 +1,5 @@
 use anyhow::{Result, bail, ensure};
+use monoprop_common::wire;
 use monoprop_common::{
     FlightPhase, LegacyDroneTelemetry, LegacyGroundCommand, TelemetryFrame, TextCommand,
 };
@@ -38,9 +39,11 @@ impl Sample {
     }
 }
 
+/// One CRC-checked link frame (`monoprop_common::wire`), the only form the Teensy accepts.
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    let mut buffer = [0u8; 256];
-    Ok(postcard::to_slice_cobs(value, &mut buffer)?.to_vec())
+    let mut buffer = [0u8; wire::MAX_FRAME_BYTES];
+    let len = wire::encode_frame(value, &mut buffer).map_err(|e| anyhow::anyhow!("frame encoding failed: {e:?}"))?;
+    Ok(buffer[..len].to_vec())
 }
 
 /// ESP32 delimiter mode sends complete frames including the zero.
@@ -52,18 +55,16 @@ pub fn decode_datagram(bytes: &[u8], now: Instant) -> Result<Vec<Sample>> {
     );
     let mut samples = Vec::new();
     for frame in bytes.split_inclusive(|b| *b == 0).filter(|f| f.len() > 1) {
+        // CRC-checked frames (monoprop_common::wire): a corrupted frame is rejected whole.
         let mut scratch = frame.to_vec();
-        let modern = postcard::take_from_bytes_cobs::<TelemetryFrame>(&mut scratch)
-            .ok()
-            .filter(|(_, rest)| rest.is_empty())
-            .map(|(t, _)| t);
+        let payload = wire::verify_frame(&mut scratch)
+            .map_err(|e| anyhow::anyhow!("bad telemetry frame: {e:?}"))?;
+        let modern = wire::decode_payload::<TelemetryFrame>(payload).ok();
         let nav = if let Some(t) = modern {
             t.as_legacy()
         } else {
-            scratch.copy_from_slice(frame);
-            let (nav, rest) = postcard::take_from_bytes_cobs::<LegacyDroneTelemetry>(&mut scratch)?;
-            ensure!(rest.is_empty(), "trailing telemetry bytes");
-            nav
+            wire::decode_payload::<LegacyDroneTelemetry>(payload)
+                .map_err(|e| anyhow::anyhow!("bad telemetry payload: {e:?}"))?
         };
         ensure!(
             nav.timestamp_us > 0

@@ -23,7 +23,7 @@ impl Drop for ChildGuard {
 }
 
 #[test]
-fn ground_process_controls_stops_and_resets_ekf_through_udp_cobs() {
+fn ground_process_controls_and_stops_through_udp_cobs_and_withholds_ekf_reset_in_flight() {
     let bridge = UdpSocket::bind("127.0.0.1:0").unwrap();
     bridge.set_nonblocking(true).unwrap();
     let directory =
@@ -83,7 +83,6 @@ fn ground_process_controls_stops_and_resets_ekf_through_udp_cobs() {
             panic!("ground exited early: {exit}");
         }
         let now_us = 2_200_000 + started.elapsed().as_micros() as u64;
-        let now_s = now_us as f32 * 1e-6;
         let mut bytes = [0u8; 2048];
         while let Ok((len, sender)) = bridge.recv_from(&mut bytes) {
             peer = Some(sender);
@@ -101,16 +100,13 @@ fn ground_process_controls_stops_and_resets_ekf_through_udp_cobs() {
                     ) {
                         got_kill = true;
                     }
-                    let resetting = matches!(
+                    if matches!(
                         command,
                         LinkCommand::Text(monoprop_common::TextCommand::ResetEkf)
-                    );
-                    runtime.handle_link_command(command, now_s);
-                    if resetting {
-                        assert_eq!(runtime.core().state().flight_phase, FlightPhase::Standby);
-                        assert!(!runtime.core().navigator().is_aligned());
+                    ) {
                         got_ekf_reset = true;
                     }
+                    runtime.handle_link_command(command, now_us);
                 }
             }
         }
@@ -170,9 +166,12 @@ fn ground_process_controls_stops_and_resets_ekf_through_udp_cobs() {
                 stage = 6;
                 stage_at = Instant::now();
             }
-            6 if got_ekf_reset && runtime.core().navigator().is_aligned() => {
+            // Since the firmware kill latch (PR #4) a kill holds the phase, and the ground withholds
+            // an EKF reset outside Standby, so nothing reaches the Teensy.
+            6 if stage_at.elapsed() > Duration::from_millis(300) => {
+                assert!(!got_ekf_reset, "ground sent an EKF reset in flight");
                 assert_eq!(after_kill, 0);
-                assert_eq!(phase, FlightPhase::Standby);
+                assert_eq!(phase, FlightPhase::Hover);
                 assert_eq!(
                     runtime.core().state().last_command,
                     ActuatorCommand::default()
@@ -190,6 +189,6 @@ fn ground_process_controls_stops_and_resets_ekf_through_udp_cobs() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(sent_preview);
-    assert!(got_ekf_reset);
+    assert!(!got_ekf_reset);
     assert!(horizons >= 3);
 }
