@@ -683,6 +683,11 @@ impl Rocket {
         self.mass_properties.mass_kg
     }
 
+    /// Mass, CoM (from the frame origin, body axes) and inertia about the CoM used by the last tick.
+    pub fn mass_properties(&self) -> MassProperties {
+        self.mass_properties
+    }
+
     pub fn get_dry_mass(&self) -> f64 {
         self.assembly.mass_kg() + self.dry_engine.mass_kg()
     }

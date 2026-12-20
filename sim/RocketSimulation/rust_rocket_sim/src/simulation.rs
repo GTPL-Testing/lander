@@ -79,6 +79,7 @@ impl Simulation {
             // This connects to the 'rerun --web-viewer' running in your other terminal.
             self.rec = Some(
                 RecordingStreamBuilder::new("rocket_sim")
+                    .recording_name(format!("full-scale {}", self.start_state))
                     .connect_grpc()
                     .expect("🚨 FATAL: Failed to connect to the Rerun viewer!")
             );
@@ -98,6 +99,11 @@ impl Simulation {
         }
 
         self.has_exceeded_angle = false;
+
+        // Position sensors hold their last reading between updates. Seed that
+        // reading too, so a nonzero start does not initially report the origin.
+        self.rocket.gps.last_reading.position = self.rocket.position;
+        self.rocket.uwb.last_reading.position = self.rocket.position;
         
         self.fsm.initialize();
         self.fsm.get_state_mut().mass = self.rocket.get_mass();
@@ -239,6 +245,14 @@ impl Simulation {
             println!("Thrust Vector: {:?}", self.rocket.thrust_vector);
 
             if let Some(rec) = &self.rec {
+                rec.set_duration_secs("simulation_time", self.current_time);
+                let properties = self.rocket.mass_properties();
+                let _ = rec.log("vehicle/estimated_mass_kg", &Scalars::new([self.fsm.get_state().mass]));
+                let _ = rec.log("vehicle/plant_mass_kg", &Scalars::new([properties.mass_kg]));
+                for axis in 0..3 {
+                    let _ = rec.log(format!("vehicle/com_m/{axis}"), &Scalars::new([properties.center_of_mass_m[axis]]));
+                    let _ = rec.log(format!("vehicle/inertia_kg_m2/{axis}"), &Scalars::new([properties.inertia_kg_m2[(axis, axis)]]));
+                }
                 let rocket_color = if self.has_exceeded_angle {
                     Color::from_rgb(255, 0, 0)
                 } else {

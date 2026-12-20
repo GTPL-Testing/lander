@@ -122,9 +122,26 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         // Your original simulation logic
         let mut sim = Simulation::default();
         sim.debug = true;
-        // sim.rocket.position = Vector3::new(0.0, 0.0, 49.0);
-        // sim.start_state = "hover".to_string();
-        // sim.min_time = 3.0;
+        if args.iter().any(|arg| arg == "--no-sensor-noise") {
+            sim.rocket.imu.accel_noise_sigma.fill(0.0);
+            sim.rocket.imu.gyro_noise_sigma.fill(0.0);
+            sim.rocket.imu.mag_noise_sigma.fill(0.0);
+            sim.rocket.gps.pos_noise_sigma.fill(0.0);
+            sim.rocket.uwb.pos_noise_sigma.fill(0.0);
+            sim.rocket.m2_pt.noise_sigma = 0.0;
+            sim.rocket.o_pt.noise_sigma = 0.0;
+            sim.rocket.oa_pt.noise_sigma = 0.0;
+        }
+        if args.iter().any(|arg| arg == "--hover") {
+            sim.rocket.position.z = 49.0;
+            sim.start_state = "hover".to_string();
+            sim.min_time = 3.0;
+        }
+        // Bound test runs even if the vehicle never reaches a terminal phase.
+        let duration = args.windows(2)
+            .find(|pair| pair[0] == "--duration")
+            .map(|pair| pair[1].parse::<f64>().expect("--duration requires seconds"))
+            .unwrap_or(60.0);
         // Record every flight to MCAP. The file is overwritten on each run,
         // so copy it somewhere else first if you want to keep it.
         // --mcap <file> picks a different name.
@@ -140,12 +157,25 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
         sim.init();
 
+        let mut controller_log = BufWriter::new(File::create("controller.csv")?);
+        writeln!(controller_log, "time,x,y,z,mass,thrust,theta,phi")?;
         let flight_result = loop {
+            if sim.current_time >= duration {
+                break Ok(false);
+            }
             match sim.try_step() {
-                Ok(true) => continue,
+                Ok(true) => {
+                    let state = sim.fsm.get_state();
+                    writeln!(controller_log, "{},{},{},{},{},{},{},{}",
+                        sim.current_time, state.vehicle_state.position.x,
+                        state.vehicle_state.position.y, state.vehicle_state.position.z,
+                        state.mass, state.last_thrust, state.last_gimbal_theta,
+                        state.last_gimbal_phi)?;
+                }
                 other => break other,
             }
         };
+        controller_log.flush()?;
 
         sim.finish_sim();
         if let Some(logger) = sim.mcap.take() {
