@@ -1,9 +1,8 @@
 from pathlib import Path
 from datetime import datetime
-import subprocess
 import os
-import re
 import math
+import sys
 import time
 from dataclasses import dataclass
 from typing import Callable, Dict, Tuple, Optional, List
@@ -13,6 +12,12 @@ import CoolProp.CoolProp as CP
 import matplotlib.pyplot as plt
 
 from concurrent.futures import ProcessPoolExecutor, as_completed
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+
+from gtpl_prop import cea as cea_tools  # noqa: E402
+from gtpl_prop import injector  # noqa: E402
 
 
 # ============================================================
@@ -144,15 +149,20 @@ PID_RATE_LIMIT_PCT_PER_S = 120.0
 # -----------------------------
 # CEA PATHS
 # -----------------------------
-CEA_EXE = Path(r"C:\Users\chald\Downloads\cea-main\cea-main\build\source\cea.exe")
-CEA_DATA_DIR = Path(r"C:\Users\chald\Downloads\cea-main\cea-main\data")
-BASE_DIR = Path(r"C:\Users\chald\FeedSystemDesign\pythonProject1\CEA Run")
+# Set CEA_EXE / CEA_DATA_DIR, or put cea.exe and data/ next to this file.
+# Runs and caches are written next to this file (gitignored).
+CEA_RUNNER = cea_tools.CEARunner.from_env(SCRIPT_DIR)
+BASE_DIR = SCRIPT_DIR
+
+# Oxidizer card for CEA: saturated liquid N2O at the feed temperature.
+# "N2O(G)" reproduces the old gas-at-298 K deck.
+CEA_OXIDIZER = "N2O(L)"
+CEA_OX_TEMP_K = TEMPERATURE_C_DEFAULT + 273.15
 
 # -----------------------------
 # CEA CACHE SETTINGS
 # -----------------------------
 CEA_CACHE_DIR = BASE_DIR / "CEA_Cache"
-CEA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 USE_CEA_CACHE = True
 REBUILD_CEA_CACHE = False
@@ -165,7 +175,6 @@ MAX_CEA_WORKERS = max(1, (os.cpu_count() or 4) - 1)
 # FEEDFORWARD CACHE SETTINGS
 # -----------------------------
 FF_CACHE_DIR = BASE_DIR / "FF_Cache"
-FF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 USE_FF_CACHE = True
 REBUILD_FF_CACHE = False
@@ -219,6 +228,10 @@ def pa_to_bar(p_pa: float) -> float:
 
 def safe_sqrt(x: float) -> float:
     return math.sqrt(max(x, 0.0))
+
+def injector_mass_flow(cda_m2: float, rho_kg_m3: float, dp_pa: float) -> float:
+    """SPI injector flow (gtpl_prop.injector); zero for non-positive dP."""
+    return injector.spi_mass_flow(1.0, cda_m2, rho_kg_m3, max(dp_pa, 0.0))
 
 def safe_float(x, default=np.nan):
     try:
@@ -294,7 +307,7 @@ class UpstreamPFSModel:
         if mdot_kg_s < 0.0:
             raise ValueError("mdot_kg_s must be non-negative.")
         rho = self.calc_density_upstream(temperature_C)
-        dP_pa = (mdot_kg_s / self.cda_pfs_m2) ** 2 / (2.0 * rho)
+        dP_pa = injector.spi_dp(mdot_kg_s, self.cda_pfs_m2, rho)
         return pa_to_bar(dP_pa)
 
     def calc_p1_bar(self, mdot_kg_s: float, temperature_C: float) -> float:
@@ -347,7 +360,7 @@ class MTVModel:
         if not np.isfinite(rho1) or rho1 <= 0.0:
             return np.nan
 
-        dP_pa = (mdot_kg_s / cda_theta) ** 2 / (2.0 * rho1)
+        dP_pa = injector.spi_dp(mdot_kg_s, cda_theta, rho1)
         p2_bar = p1_bar - pa_to_bar(dP_pa)
 
         if not np.isfinite(p2_bar) or p2_bar <= 0.0:
@@ -425,110 +438,14 @@ class FeedSideModel:
 # ============================================================
 
 def build_cea_input_text(pc_bar: float, of_ratio: float, pressure_ratio: float) -> str:
-    return f"""problem rocket equilibrium
-  p(bar)={pc_bar}
-  o/f={of_ratio}
-  pi/p={pressure_ratio}
-reactants
-  fuel=Paraffin wt%=100 t(k)=298.15 h,cal/mol=-444600 C 73 H 124
-  oxid=N2O wt%=100 t(k)=298.15
-output siunits
-end
-"""
-
-def run_cea_case(case_name: str, pc_bar: float, of_ratio: float, pressure_ratio: float, results_dir: Path) -> str:
-    base = results_dir / case_name
-    inp_path = base.with_suffix(".inp")
-    out_path = base.with_suffix(".out")
-
-    inp_path.write_text(build_cea_input_text(pc_bar, of_ratio, pressure_ratio), encoding="utf-8")
-
-    env = os.environ.copy()
-    env["CEA_DATA_DIR"] = str(CEA_DATA_DIR)
-
-    subprocess.run(
-        [str(CEA_EXE), str(base)],
-        check=True,
-        cwd=str(results_dir),
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    return cea_tools.build_input_text(
+        pc_bar, of_ratio, pressure_ratio, oxidizer=CEA_OXIDIZER, ox_temp_k=CEA_OX_TEMP_K
     )
 
-    return out_path.read_text(encoding="utf-8", errors="ignore")
+def run_cea_case(case_name: str, pc_bar: float, of_ratio: float, pressure_ratio: float, results_dir: Path) -> str:
+    return CEA_RUNNER.run(case_name, build_cea_input_text(pc_bar, of_ratio, pressure_ratio), results_dir, quiet=True)
 
-def parse_property_row(out_text: str, row_name: str) -> List[float]:
-    float_pattern = r"[-+]?\d*\.?\d+(?:[EeDd][-+]?\d+)?"
-    row_name_up = row_name.upper()
-
-    for line in out_text.splitlines():
-        line_clean = line.strip().upper().replace("D", "E")
-        if line_clean.startswith(row_name_up):
-            nums = re.findall(float_pattern, line_clean)
-            return [safe_float(x) for x in nums]
-    return []
-
-def parse_cea_output(out_text: str) -> dict:
-    data = {
-        "cf": np.nan,
-        "isp_raw": np.nan,
-        "ivac_raw": np.nan,
-        "tc": np.nan,
-        "gamma_c": np.nan,
-        "gamma_e": np.nan,
-        "mw_c": np.nan,
-        "mw_e": np.nan,
-        "mach_e": np.nan,
-        "sonic_e": np.nan,
-        "cstar": np.nan,
-    }
-
-    vals = parse_property_row(out_text, "CF")
-    if len(vals) >= 1:
-        data["cf"] = vals[-1]
-
-    vals = parse_property_row(out_text, "ISP")
-    if len(vals) >= 1:
-        data["isp_raw"] = vals[-1]
-
-    vals = parse_property_row(out_text, "IVAC")
-    if len(vals) >= 1:
-        data["ivac_raw"] = vals[-1]
-
-    vals = parse_property_row(out_text, "T, K")
-    if len(vals) >= 1:
-        data["tc"] = vals[0]
-
-    vals = parse_property_row(out_text, "GAMM")
-    if len(vals) >= 1:
-        data["gamma_c"] = vals[0]
-    if len(vals) >= 2:
-        data["gamma_e"] = vals[-1]
-
-    vals = parse_property_row(out_text, "M, (1/N)")
-    if len(vals) >= 1:
-        data["mw_c"] = vals[0]
-    if len(vals) >= 2:
-        data["mw_e"] = vals[-1]
-
-    if np.isnan(data["mw_c"]):
-        vals = parse_property_row(out_text, "MOL WT")
-        if len(vals) >= 1:
-            data["mw_c"] = vals[0]
-        if len(vals) >= 2:
-            data["mw_e"] = vals[-1]
-
-    vals = parse_property_row(out_text, "MACH")
-    if len(vals) >= 1:
-        data["mach_e"] = vals[-1]
-
-    vals = parse_property_row(out_text, "SON VEL")
-    if len(vals) >= 1:
-        data["sonic_e"] = vals[-1]
-
-    isp_s = data["isp_raw"] / G0 if not np.isnan(data["isp_raw"]) else np.nan
-    data["cstar"] = compute_cstar_from_isp_cf(isp_s, data["cf"])
-    return data
+parse_cea_output = cea_tools.parse_cea_output
 
 def fill_nan_1d(arr: np.ndarray, x_vals: np.ndarray) -> np.ndarray:
     arr = np.array(arr, dtype=float)
@@ -556,6 +473,7 @@ def fill_nan_grid_along_of(grid: np.ndarray, of_values: np.ndarray, grid_name: s
     return filled
 
 def save_cea_grid_cache(cea_grid: dict, cache_file: Path) -> None:
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
     np.savez(
         cache_file,
         pc_values_bar=cea_grid["pc_values_bar"],
@@ -607,6 +525,7 @@ def build_ff_cache_filename(
 
 
 def save_ff_map_cache(ff_map: Dict[str, np.ndarray], cache_file: Path) -> None:
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
     np.savez(
         cache_file,
         pc_bar=np.array(ff_map["pc_bar"], dtype=float),
@@ -641,7 +560,8 @@ def build_cache_filename(
         f"of_{of_min:.3f}_{of_max:.3f}_{of_step:.3f}_"
         f"pe_{pe_bar:.5f}_"
         f"etacstar_{eta_cstar:.5f}_"
-        f"etacf_{eta_cf:.5f}"
+        f"etacf_{eta_cf:.5f}_"
+        f"ox_{CEA_OXIDIZER.replace('(', '').replace(')', '')}_{CEA_OX_TEMP_K:.2f}"
     ).replace(".", "p")
     return CEA_CACHE_DIR / f"{safe_name}.npz"
 
@@ -654,8 +574,8 @@ def _run_single_cea_case(args):
         out_text = run_cea_case(case_name, pc_bar, of_ratio, pressure_ratio, results_dir)
         parsed = parse_cea_output(out_text)
 
-        isp_s = parsed["isp_raw"] / G0 if not np.isnan(parsed["isp_raw"]) else np.nan
-        ivac_s = parsed["ivac_raw"] / G0 if not np.isnan(parsed["ivac_raw"]) else np.nan
+        isp_s = parsed["isp_s"]
+        ivac_s = parsed["ivac_s"]
 
         cstar_val = parsed["cstar"] * ETA_CSTAR
         cf_val = parsed["cf"] * ETA_CF
@@ -1027,7 +947,7 @@ def solve_engine_from_p2(
         if dP_inj_pa <= 0.0:
             raise ValueError("Injector pressure drop became nonphysical.")
 
-        m_dot_o = cda_inj_m2 * safe_sqrt(2.0 * rho2 * dP_inj_pa)
+        m_dot_o = injector_mass_flow(cda_inj_m2, rho2, dP_inj_pa)
 
         if not np.isfinite(m_dot_o) or m_dot_o <= 0.0:
             raise ValueError("Injector predicted nonphysical oxidizer flow.")
@@ -1353,7 +1273,7 @@ def compute_engine_state_from_current_pc(
         }
 
     rho2 = props.density_from_PT(p2_bar, temperature_C)
-    m_dot_o = cda_inj_m2 * safe_sqrt(2.0 * rho2 * dP_inj_pa)
+    m_dot_o = injector_mass_flow(cda_inj_m2, rho2, dP_inj_pa)
 
     if not np.isfinite(m_dot_o) or m_dot_o <= 0.0:
         raise ValueError("Injector predicted nonphysical oxidizer flow.")
@@ -1994,7 +1914,7 @@ def run_time_marching_burn(
             if dP_inj_pa_old <= 0.0:
                 m_dot_o_target = 0.0
             else:
-                m_dot_o_target = CDA_INJ_M2 * safe_sqrt(2.0 * rho2 * dP_inj_pa_old)
+                m_dot_o_target = injector_mass_flow(CDA_INJ_M2, rho2, dP_inj_pa_old)
 
             alpha_m = dt_s / tau_mdot_s if tau_mdot_s > 0.0 else 1.0
             alpha_m = min(max(alpha_m, 0.0), 1.0)
@@ -2604,7 +2524,7 @@ class MTVSimulation:
                 rho2 = props.density_from_PT(feed["p2_bar"], cfg.temperature_c)
                 dP_inj_pa_old = bar_to_pa(max(feed["p2_bar"] - pc_bar, 0.0))
                 m_dot_o_target = (
-                    CDA_INJ_M2 * safe_sqrt(2.0 * rho2 * dP_inj_pa_old)
+                    injector_mass_flow(CDA_INJ_M2, rho2, dP_inj_pa_old)
                     if dP_inj_pa_old > 0.0 else 0.0
                 )
 
