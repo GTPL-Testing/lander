@@ -65,3 +65,18 @@ impl ActuatorController {
         ]
     }
 }
+
+#[cfg(test)]
+mod constraint_tests {
+ use super::*;
+ #[test]
+ fn bounded_request_is_slew_limited_without_overshoot() {
+  let mut a=ActuatorController::new(); let mut s=ControlLoopState::default();
+  s.last_gimbal_theta=0.0; s.last_gimbal_phi=0.0;
+  let limit=15_f64.to_radians();
+  let first=a.update(&mut s,Some([limit,-limit,800.0]),1.0);
+  assert!((first[0]-2_f64.to_radians()).abs()<1e-12);
+  assert!((first[1]+2_f64.to_radians()).abs()<1e-12);
+  for k in 0..20 { let o=a.update(&mut s,Some([limit,-limit,800.0]),1.0+k as f64*0.02); assert!(o[0]<=limit && o[1]>=-limit); }
+ }
+}

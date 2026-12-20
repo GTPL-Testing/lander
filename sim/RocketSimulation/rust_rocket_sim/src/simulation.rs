@@ -134,6 +134,8 @@ impl Simulation {
                 )
             }),
             gps_data: Some([gps_reading.position.x, gps_reading.position.y, gps_reading.position.z]),
+            // The simulated UWB fix is taken this tick, so it is stamped with the current time.
+            uwb_acquired_at: Some(self.current_time),
             uwb_data: if (self.rocket.position - self.rocket.uwb.origin).norm() <= self.rocket.uwb.range {
                 Some([uwb_reading.position.x, uwb_reading.position.y, uwb_reading.position.z])
             } else {
