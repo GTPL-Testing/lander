@@ -4,28 +4,6 @@ extern crate MPC as mpc_crate;
 use super::Controller;
 use crate::state::FlightPhase;
 
-/// Gimbal-to-CoM lever arm hardcoded in `gnc/control/MPC`'s prediction model (`dynamics`, d = 0.286 m).
-pub const MPC_MODEL_LEVER_ARM_M: f64 = 0.286;
-
-/// Inertia to hand the MPC so its model has the vehicle's rotational dynamics despite the
-/// hardcoded lever arm. In the model the only torque is d_model x thrust, and the gyroscopic term
-/// I^-1 (w x I w) does not change when I is scaled, so scaling the whole tensor by
-/// d_model / d_vehicle gives exactly the vehicle's angular acceleration for any command.
-/// TODO(MPC API): pass the lever arm to mpc_main directly once it takes one, and drop this.
-pub fn mpc_model_inertia(inertia_kg_m2: &nalgebra::Matrix3<f64>, lever_arm_m: Option<f64>) -> nalgebra::Matrix3<f64> {
-    match lever_arm_m {
-        Some(d) if d.is_finite() && d > 0.0 => inertia_kg_m2 * (MPC_MODEL_LEVER_ARM_M / d),
-        _ => *inertia_kg_m2,
-    }
-}
-
-/// Main-engine thrust weight in R. The MPC cost penalises the absolute control u^T R u, not the
-/// deviation from the reference control (mpc_main does not take one), so in hover a thrust weight
-/// trades altitude for thrust: with R_T = 1 the optimum sat about 20 m below the hover point and
-/// the closed-loop vehicle fell toward minimum thrust. Keep it small enough that the steady-state
-/// offset is centimetres. TODO(MPC API): penalise u - u_ref once mpc_main accepts u_ref.
-pub const THRUST_WEIGHT: f64 = 0.005;
-
 pub struct MPC {
     pub n: usize,
     pub m: usize,
@@ -40,6 +18,12 @@ pub struct MPC {
     /// Gimbal point to CoM along the thrust axis [m], from the vehicle parameters, kept current
     /// with the remaining propellant by the autopilot. None if the vehicle file does not give it.
     pub gimbal_lever_arm_m: Option<f64>,
+    /// Dry mass [kg]: the prediction model's mass depletion stops here.
+    pub dry_mass_kg: f64,
+    /// Propellant mass flow per newton of thrust, 1 / (Isp g0) [kg/(N s)].
+    pub mdot_per_newton: f64,
+    /// Outcome of the last solve.
+    pub last_status: mpc_crate::MpcStatus,
     pub q: Array2<f64>,
     pub r: Array2<f64>,
     pub qn: Array2<f64>,
@@ -67,6 +51,9 @@ impl Clone for MPC {
             inertia_kg_m2: self.inertia_kg_m2,
             gimbal_limit_rad: self.gimbal_limit_rad,
             gimbal_lever_arm_m: self.gimbal_lever_arm_m,
+            dry_mass_kg: self.dry_mass_kg,
+            mdot_per_newton: self.mdot_per_newton,
+            last_status: self.last_status,
             q: self.q.clone(),
             r: self.r.clone(),
             qn: self.qn.clone(),
@@ -112,7 +99,7 @@ impl MPC {
         ];
         let q = Array2::<f64>::from_diag(&Array1::from(q_vec));
         
-        let r = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, THRUST_WEIGHT]));
+        let r = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, 1.0]));
         
         let qn_vec = vec![
             40.0, 40.0, 80.0,   // position x, y, z
@@ -135,6 +122,9 @@ impl MPC {
             inertia_kg_m2: vehicle.mass_properties().inertia_kg_m2,
             gimbal_limit_rad: vehicle.tvc.max_angle_rad,
             gimbal_lever_arm_m: vehicle.tvc.lever_arm_m(1.0),
+            dry_mass_kg: vehicle.dry_mass_kg(),
+            mdot_per_newton: vehicle.engines[0].propulsion.alpha(),
+            last_status: mpc_crate::MpcStatus::Converged,
             q,
             r,
             qn,
@@ -147,6 +137,20 @@ impl MPC {
             manual_weights: false,
             panoc_cache,
         }
+    }
+
+    /// The MPC's prediction model: the current mass, the vehicle's dry mass, inertia (updated with
+    /// the remaining propellant), gimbal lever arm and mass flow.
+    pub fn plant_model(&self) -> Result<mpc_crate::PlantModel, String> {
+        let lever_arm = self.gimbal_lever_arm_m.ok_or("vehicle parameters give no gimbal lever arm")?;
+        Ok(mpc_crate::PlantModel {
+            mass_kg: self.mass,
+            dry_mass_kg: self.dry_mass_kg,
+            moi: Array2::from_shape_fn((3, 3), |(r, c)| self.inertia_kg_m2[(r, c)]),
+            thrust_arm_m: lever_arm,
+            mdot_per_newton: self.mdot_per_newton,
+            gravity: mpc_crate::GRAVITY,
+        })
     }
 
     /// Clear solver history after changing the starting state or horizon, preserving tuning.
@@ -197,21 +201,13 @@ impl MPC {
             }
         }
         
-        let model_inertia = mpc_model_inertia(&self.inertia_kg_m2, self.gimbal_lever_arm_m);
-        let moi = Array2::from_shape_fn((3, 3), |(row, col)| model_inertia[(row, col)]);
-        
-        let gimbal_limit = self.gimbal_limit_rad;
-        let thrust_min = self.min_thrust;
-        let thrust_max = self.max_thrust;
+        let plant = self.plant_model()?;
+        let u_min = Array1::from(vec![-self.gimbal_limit_rad, -self.gimbal_limit_rad, self.min_thrust]);
+        let u_max = Array1::from(vec![self.gimbal_limit_rad, self.gimbal_limit_rad, self.max_thrust]);
 
-        let u_min = Array1::from(vec![-gimbal_limit, -gimbal_limit, thrust_min]);
-        let u_max = Array1::from(vec![gimbal_limit, gimbal_limit, thrust_max]);
-        
         let trace = std::env::var_os("GTPL_NOV17_TRACE").is_some();
         let warm_start_for_trace = if trace { u_warm.clone() } else { Vec::new() };
-        // mpc_main hardcodes the gimbal lever arm (MPC_MODEL_LEVER_ARM_M); `moi` above is scaled so
-        // the model still has the vehicle's lever arm (see mpc_model_inertia).
-        let (u_warm_seq, _, u_apply) = mpc_crate::mpc_main(
+        let (u_warm_seq, _, u_apply, info) = mpc_crate::mpc_step(
             current_state,
             &mut u_warm,
             reference_trajectory,
@@ -221,12 +217,25 @@ impl MPC {
             &u_min,
             &u_max,
             3,
-            2e-6,
-            self.mass,
-            &moi,
+            &plant,
             self.dt,
         );
-        
+        self.last_status = info.status;
+        match info.status {
+            // An accepted step, or (line search failed) the bound-projected warm start, which is
+            // the previous plan shifted by one step: both are flyable.
+            mpc_crate::MpcStatus::Converged
+            | mpc_crate::MpcStatus::MaxIterations
+            | mpc_crate::MpcStatus::LineSearchFailed => {}
+            // The caller holds the last command (see Autopilot::update_mpc).
+            status => {
+                return Err(format!("MPC {:?}: {}", status, info.message.unwrap_or_default()));
+            }
+        }
+        if u_warm_seq.len() < self.n_steps.saturating_sub(1) || !u_apply.iter().all(|v| v.is_finite()) {
+            return Err("MPC returned an incomplete or non-finite sequence".to_string());
+        }
+
         let mut U_optimal = vec![u_apply];
         U_optimal.extend(u_warm_seq[0..self.n_steps - 1].to_vec());
         
@@ -289,7 +298,7 @@ impl Controller for MPC {
                         100.0, 100.0, 2000.0,
                         500.0, 500.0, 500.0
                     ]));
-                    self.r = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, THRUST_WEIGHT]));
+                    self.r = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, 0.005]));
                     self.qn = Array2::<f64>::from_diag(&Array1::from(vec![
                         150.0, 150.0, 600.0,
                         50000.0, 50000.0, 0.0, 0.0,
@@ -304,7 +313,7 @@ impl Controller for MPC {
                         100.0, 100.0, 250.0,
                         500.0, 500.0, 500.0
                     ]));
-                    self.r = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, THRUST_WEIGHT]));
+                    self.r = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, 1.0]));
                     self.qn = Array2::<f64>::from_diag(&Array1::from(vec![
                         200.0, 200.0, 1000.0,
                         100000.0, 100000.0, 0.0, 0.0,
@@ -385,22 +394,27 @@ mod hover_tests {
     }
 
     #[test]
-    fn scaled_inertia_reproduces_the_vehicle_lever_arm() {
-        let inertia = nalgebra::Matrix3::from_diagonal(&nalgebra::Vector3::new(25.1, 25.1, 3.78));
-        let lever_arm = 0.58;
-        let scaled = mpc_model_inertia(&inertia, Some(lever_arm));
-        let moi = Array2::from_shape_fn((3, 3), |(r, c)| scaled[(r, c)]);
-        let mass = 70.0;
-        let thrust = 700.0;
-        let gimbal: f64 = 0.05;
-        let dt = 0.01;
-        let x = Array1::from(vec![0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        let u = Array1::from(vec![gimbal, 0.0, thrust]);
-        let next = mpc_crate::dynamics(&x, &u, mass, &moi, dt);
-        // Vehicle: torque about y = lever arm * lateral thrust; alpha = torque / I_yy.
-        let expected = lever_arm * thrust * gimbal.sin() / inertia[(1, 1)];
-        let got = next[11] / dt;
-        assert!((got.abs() - expected).abs() < 1e-9 * expected.max(1.0), "{got} vs {expected}");
-        assert_eq!(mpc_model_inertia(&inertia, None), inertia);
+    fn plant_model_comes_from_the_vehicle_parameters() {
+        let source = vehicle::full_scale();
+        let mpc = MPC::new();
+        let plant = mpc.plant_model().unwrap();
+        assert_eq!(plant.thrust_arm_m, source.tvc.lever_arm_wet_m.unwrap());
+        assert_eq!(plant.dry_mass_kg, source.mass.dry_kg);
+        assert_eq!(plant.moi[(1, 1)], source.mass.inertia_wet_kg_m2.unwrap()[1]);
+        // Same Isp; Lander's mass model rounds g0 to 9.81.
+        let alpha = source.propulsion.alpha().unwrap();
+        assert!((plant.mdot_per_newton - alpha).abs() < 1e-3 * alpha);
+    }
+
+    #[test]
+    fn invalid_input_is_an_error_not_a_command() {
+        let mut mpc = MPC::new();
+        let mass = mpc.mass;
+        let mut bad = hover_state(50.0);
+        bad[2] = f64::NAN;
+        let xref = vec![hover_state(50.0); mpc.n_steps + 1];
+        let uref = vec![Array1::from(vec![0.0, 0.0, mass * 9.81]); mpc.n_steps];
+        assert!(mpc.update(&bad, &xref, &uref, &uref, mass).is_err());
+        assert_eq!(mpc.last_status, mpc_crate::MpcStatus::InvalidInput);
     }
 }
