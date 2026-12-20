@@ -1,0 +1,32 @@
+[package]
+name = "Lander"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "Lander"
+path = "src/lib.rs"
+
+[[bin]]
+name = "Lander"
+path = "src/main.rs"
+
+[dependencies]
+nalgebra = { version = "0.33", features = ["serde-serialize"] }
+ndarray = "0.15"
+ndarray-linalg = "0.16"
+optimization_engine = "0.6.0"
+rust-ekf = { git = "https://github.com/Propulsive-Landers-GT/navigation.git" }
+rust_lossless = { git = "https://github.com/Propulsive-Landers-GT/guidance.git" }
+MPC = { git = "https://github.com/Propulsive-Landers-GT/control.git" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+mcap = "0.25.0"
+libc = "0.2"
+# Ground-station wire protocol (telemetry downlink / command uplink), see src/telemetry.rs.
+gs-protocol = { git = "https://github.com/Propulsive-Landers-GT/ground-system.git" }
+# Vehicle-independent IMU sample type and driver trait (shared no_std crate in common/).
+imu = { path = "../common/imu", features = ["serde"] }
+# Serial link to the VN-300 (src/imu_serial.rs). No default features: port enumeration is not
+# needed, which keeps the libudev system library out of the Linux build.
+serialport = { version = "4", default-features = false }
