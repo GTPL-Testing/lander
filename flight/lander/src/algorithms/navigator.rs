@@ -9,7 +9,7 @@
 //! - UWB fixes must carry a fresh acquisition time (`uwb_acquired_at`); GPS fixes are fused when
 //!   present, with the antenna lever arm.
 //! - The magnetometer only corrects heading (yaw), with a realistic noise and a configurable field.
-use nalgebra::{Quaternion, UnitQuaternion, Vector3};
+use nalgebra::{Quaternion, UnitQuaternion};
 use ndarray::{Array1, Array2};
 use Estimation::{Esekf, ImuDensities, Mat, Nominal, Quat, V3, horizontal_heading, initial_covariance};
 
@@ -285,6 +285,7 @@ impl super::Navigator for Navigator {
 mod tests {
     use super::*;
     use crate::state::ImuSample;
+    use nalgebra::Vector3;
 
     fn data(t: f64) -> SensorData {
         SensorData {

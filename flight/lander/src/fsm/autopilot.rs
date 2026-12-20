@@ -1,6 +1,6 @@
 use ndarray::Array1;
 use crate::state::{SensorData, ControlLoopState, FlightPhase};
-use crate::algorithms::{Navigator, GuidancePlanner, Controller};
+use crate::algorithms::{Navigator, GuidancePlanner, GuidanceOutcome, Controller};
 use crate::algorithms::navigator;
 use crate::algorithms::guidance::Lossless;
 use crate::algorithms::control::MPC;
@@ -346,53 +346,49 @@ impl Autopilot {
     }
 
     fn generate_ascent_trajectory(&mut self, state: &mut ControlLoopState, goal: [f64; 3], now: f64) {
-        let current_pos = state.vehicle_state.position;
-        let current_vel = state.vehicle_state.velocity;
-        let propellant_mass = state.mass - state.vehicle_state.dry_mass;
-        
-        self.guidance.configure(self.vehicle_parameters.ascent_max_velocity_m_s, self.vehicle_parameters.min_thrust_n(), state.vehicle_state.dry_mass);
-        
-        if let Some(trajectory) = self.guidance.solve(
-            [current_pos.x, current_pos.y, current_pos.z],
-            [current_vel.x, current_vel.y, current_vel.z],
-            goal,
-            propellant_mass
-        ) {
-            state.trajectory_state = Some(trajectory.clone());
-            state.trajectory_generation_time = now;
-            let msg = format!("Ascent trajectory regenerated: {:.2}s flight time", trajectory.time_of_flight_s);
-            println!("{}", msg);
-            state.diagnostics_queue.push(msg);
-        } else {
-            let msg = "Warning: Ascent trajectory regeneration failed! Falling back to last valid trajectory.".to_string();
-            println!("{}", msg);
-            state.diagnostics_queue.push(msg);
-        }
+        let max_velocity = self.vehicle_parameters.ascent_max_velocity_m_s;
+        self.generate_trajectory(state, goal, max_velocity, "Ascent", now);
     }
 
     fn generate_descent_trajectory(&mut self, state: &mut ControlLoopState, now: f64) {
+        let landing_point = [0.0, 0.0, 1.5];
+        let max_velocity = self.vehicle_parameters.descent_max_velocity_m_s;
+        self.generate_trajectory(state, landing_point, max_velocity, "Descent", now);
+    }
+
+    fn generate_trajectory(&mut self, state: &mut ControlLoopState, target: [f64; 3], max_velocity: f64, name: &str, now: f64) {
         let current_pos = state.vehicle_state.position;
         let current_vel = state.vehicle_state.velocity;
-        let landing_point = [0.0, 0.0, 1.5];
         let propellant_mass = state.mass - state.vehicle_state.dry_mass;
-        
-        self.guidance.configure(self.vehicle_parameters.descent_max_velocity_m_s, self.vehicle_parameters.min_thrust_n(), state.vehicle_state.dry_mass);
-        
-        if let Some(trajectory) = self.guidance.solve(
+
+        self.guidance.configure(max_velocity, self.vehicle_parameters.min_thrust_n(), state.vehicle_state.dry_mass);
+
+        match self.guidance.plan(
             [current_pos.x, current_pos.y, current_pos.z],
             [current_vel.x, current_vel.y, current_vel.z],
-            landing_point,
-            propellant_mass
+            target,
+            propellant_mass,
+            now,
         ) {
-            state.trajectory_state = Some(trajectory.clone());
-            state.trajectory_generation_time = now;
-            let msg = format!("Descent trajectory regenerated: {:.2}s flight time", trajectory.time_of_flight_s);
-            println!("{}", msg);
-            state.diagnostics_queue.push(msg);
-        } else {
-            let msg = "Warning: Descent trajectory regeneration failed! Falling back to last valid trajectory.".to_string();
-            println!("{}", msg);
-            state.diagnostics_queue.push(msg);
+            GuidanceOutcome::Ready { trajectory, planned_at, target: planned_target } if planned_target == target => {
+                let msg = format!("{} trajectory regenerated: {:.2}s flight time", name, trajectory.time_of_flight_s);
+                state.trajectory_state = Some(trajectory);
+                // The reference starts where the plan started, which is earlier than now when the
+                // planner runs on its own thread.
+                state.trajectory_generation_time = planned_at;
+                println!("{}", msg);
+                state.diagnostics_queue.push(msg);
+            }
+            GuidanceOutcome::Ready { .. } => {
+                // Planned for the previous phase's target (an asynchronous solve that finished
+                // after a phase change): discard; the next guidance tick plans again.
+            }
+            GuidanceOutcome::Pending => {}
+            GuidanceOutcome::Failed => {
+                let msg = format!("Warning: {} trajectory regeneration failed! Falling back to last valid trajectory.", name);
+                println!("{}", msg);
+                state.diagnostics_queue.push(msg);
+            }
         }
     }
 }
