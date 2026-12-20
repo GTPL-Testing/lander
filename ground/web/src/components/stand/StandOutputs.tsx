@@ -31,7 +31,7 @@ export function LoadCells() {
   useTick();
   return (
     <section className="panel loadcells" aria-label="Load cells">
-      <h2 className="panel-title">Load cells</h2>
+      <h2 className="panel-title">Load cells <span className="title-note">uncalibrated: raw HX711 units</span></h2>
       <div className="lc-grid" role="group" aria-label="Load cells">
         {LOAD_CELLS.map((ch) => {
           const v = tele.channels.get(ch);
@@ -40,7 +40,7 @@ export function LoadCells() {
             <div key={ch} className="lc" data-missing={v === undefined || undefined}>
               <span className="readout-label">{CHANNEL_LABEL[ch]}</span>
               <span className="lc-value">
-                <span className="val" data-live>{num(v, unit === "kg" ? 2 : 0)}</span>
+                <span className="val" data-live>{num(v, unit === "kg" ? 2 : unit === "raw" ? 1 : 0)}</span>
                 <span className="unit">{unit}</span>
               </span>
             </div>

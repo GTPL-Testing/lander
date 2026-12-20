@@ -1,13 +1,16 @@
-# Hotfire. Ported step-for-step from `jetson stuff/jetson/mtv/hotfire.py` (pfs_commands) with
+# Hotfire. Ported step-for-step from `stand/legacy-python/hotfire.py` (pfs_commands) with
 # angle_profile_start = 53.6 and profile "hold-20-8" (so the profile ends at T+61.6).
 #
 # T-0 is the DAQ sync line going high (gs-stand does that itself when the sequence starts,
-# legacy sent `sync high` right before starting the clocks). At the end gs-stand drops the
-# sync line and returns to Armed; the operator then Disarms (safing list) when ready.
+# legacy sent `sync high` right before starting the clocks). At the end gs-stand closes the MTV,
+# runs `on_complete`, drops the sync line and returns to Armed; the operator then Disarms
+# (safing list, vents open) when ready.
 #
-# Before running (hotfire.txt, manual part): open OISO, wait 21 s, blip OFILL as needed. The
-# MTV is pre-positioned to 20 % at T-0 by `preposition = true` below (legacy commanded the
-# start angle at script start and again at T-0).
+# Before running (hotfire.txt, manual part): open OISO, wait 21 s, blip OFILL as needed.
+#
+# MTV, as the current legacy Procedure / Angle_Profile does it: closed (0 %) until T+53.6,
+# 20 % for 8 s, closed the moment the profile ends at T+61.6. No pre-positioning: it stays
+# closed while the igniter fires at T+48.7.
 #
 # The duplicated steps (oiso close x2, nitrous end x2) are in the legacy list because the
 # Arduino dropped bytes right after reset; they are harmless and kept for fidelity.
@@ -15,10 +18,23 @@
 name = "hotfire"
 description = "Nitrous hotfire: OISO close, vent, pressurize, OMV, igniter, OFILL, 20 % MTV hold for 8 s"
 
+# End state on completion (after the MTV is closed). hotfire.py never closed anything at the
+# end, which left OMV and the pressurant path (PUISO, PUFILL) open into a closed MTV. These
+# close the feed and the pressurant and make sure the igniter is off. Vents are left alone;
+# Disarm opens them.
+on_complete = [
+  "output igniter off",
+  "valve igv close",
+  "valve ofill close",
+  "valve omv close",
+  "valve pufill close",
+  "valve puiso close",
+]
+
 [mtv_profile]
 start_t = 53.6
 profile = "hold-20-8"
-preposition = true
+preposition = false
 
 [[step]]
 t = 0.0
@@ -76,19 +92,19 @@ action = "valve igv close"
 t = 53.6
 action = "valve ofill open"
 
-# ---- MTV profile runs 53.6 .. 61.6 ----
+# ---- MTV profile runs 53.6 .. 61.6, then closes ----
 
 [[step]]
 t = 61.6
 action = "valve ofill close"
 
 # Legacy sent the string "mtv open" to BOTH Arduinos here. Neither sketch knows a device
-# called "mtv", so on the real stand this step did nothing and the MTV stayed at the
-# profile's 20 % until the operator's shutdown. hotfire.txt says "fully open MTV", which is
-# what this does. Comment it out to reproduce what the legacy hardware actually did.
-[[step]]
-t = 62.1
-action = "mtv 100"
+# called "mtv", so on the real stand this did nothing and the MTV stayed closed (the profile
+# had already returned it to 0). hotfire.txt says "fully open MTV, wait 2 s" as a purge; that
+# is this step, off until the team confirms it.
+# [[step]]
+# t = 62.1
+# action = "mtv 100"
 
 [[step]]
 t = 63.6
@@ -102,8 +118,5 @@ action = "loadcell nitrous end"
 t = 63.8
 action = "loadcell nitrous end"
 
-# hotfire.txt ends with "close OMV, wait 0.25 s" after the MTV opens. hotfire.py never sent
-# it, so it is NOT part of this port. Uncomment once the team confirms it belongs here.
-# [[step]]
-# t = 64.1
-# action = "valve omv close"
+# hotfire.txt ends with "close OMV, wait 0.25 s" after the purge. hotfire.py never sent it;
+# on_complete now closes OMV at T+63.8 instead.

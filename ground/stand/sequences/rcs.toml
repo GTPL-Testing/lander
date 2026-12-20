@@ -1,13 +1,21 @@
-# RCS thruster test. From `jetson stuff/jetson/mtv/rcs_procedure.py` (pfs_commands).
-# No MTV profile. rcs_procedure.py commanded the MTV to 90 (fully open) at startup with a
-# "TODO: set this to open" comment; that is a manual pre-step here (SetMtvPercent 100 while
-# Armed) if it is wanted at all: the RCS test does not flow through the engine.
+# RCS thruster test. From `stand/legacy-python/rcs_procedure.py` (pfs_commands).
+# No MTV profile. rcs_procedure.py commands the MTV fully open at T-0 even though the RCS test
+# does not flow through the engine; that is a manual pre-step here (SetMtvPercent while Armed)
+# if it is wanted at all. gs-stand closes the MTV when the sequence completes.
 #
 # Needs the rcs load cell set up: set `setup_on_connect = true` for "rcs" in stand/config.toml.
+# gs-stand refuses to start this sequence until `rcs loadcell ready` has been seen.
 # The duplicated steps are the legacy dropped-byte workaround, kept for fidelity.
 
 name = "rcs"
 description = "RCS pulse: pressurant iso + main valve open 3.5 s / 4 s, rcs load cell streaming"
+
+# End state on completion (after the MTV is closed): the pressurant valves this test opened are
+# closed (the steps already do it; this repeats it as the defined end state).
+on_complete = [
+  "valve puiso close",
+  "valve pumv close",
+]
 
 [[step]]
 t = 0.0

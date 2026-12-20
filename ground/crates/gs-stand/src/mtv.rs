@@ -11,7 +11,12 @@ use tracing::{info, warn};
 
 use crate::config::{MtvBackendKind, MtvConfig, PwmChannel};
 
-/// percent -> valve angle -> servo angle -> pulse width, exactly as the legacy classes do it.
+/// Valve stroke between the two calibrated endpoints. `valve_direction = -1` maps a valve
+/// angle `a` to `VALVE_STROKE_DEG - a`, as `mtv_module.MTV._positions` does with `90 - angle`.
+pub const VALVE_STROKE_DEG: f32 = 90.0;
+
+/// percent -> valve angle -> servo angle -> pulse width, exactly as the legacy classes do it
+/// (`procedure.percent_to_angle`, `mtv_module.MTV._positions`, `mtv_servo.Servo._get_pwm`).
 #[derive(Debug, Clone, Copy)]
 pub struct Geometry {
     pub close_angle_deg: f32,
@@ -22,6 +27,9 @@ pub struct Geometry {
     pub pulse_max_us: f32,
     pub full_open_deg: f32,
     pub servo2_offset_deg: f32,
+    pub servo1_direction: i8,
+    pub servo2_direction: i8,
+    pub valve_direction: i8,
 }
 
 impl From<&MtvConfig> for Geometry {
@@ -35,6 +43,9 @@ impl From<&MtvConfig> for Geometry {
             pulse_max_us: c.pulse_max_us,
             full_open_deg: c.full_open_deg,
             servo2_offset_deg: c.servo2_offset_deg,
+            servo1_direction: c.servo1_direction,
+            servo2_direction: c.servo2_direction,
+            valve_direction: c.valve_direction,
         }
     }
 }
@@ -45,17 +56,52 @@ impl Geometry {
         percent / 100.0 * self.full_open_deg
     }
 
-    /// `MTV.command`: servo = close_angle * gear + angle * gear (+ offset on servo 2).
+    /// Commanded PWM angle of one servo for a valve angle (0 = closed), `MTV._positions`:
+    /// travel = valve (or 90 - valve when `valve_direction = -1`), logical = (close + travel)
+    /// * gear (+ offset on servo 2), PWM = logical (or range - logical when mirrored).
     pub fn valve_to_servo_deg(&self, valve_deg: f32, servo2: bool) -> f32 {
-        let base = (self.close_angle_deg + valve_deg) * self.gear_ratio;
-        if servo2 {
-            base + self.servo2_offset_deg
+        let travel = if self.valve_direction < 0 {
+            VALVE_STROKE_DEG - valve_deg
         } else {
-            base
+            valve_deg
+        };
+        let mut logical = (self.close_angle_deg + travel) * self.gear_ratio;
+        if servo2 {
+            logical += self.servo2_offset_deg;
+        }
+        let direction = if servo2 {
+            self.servo2_direction
+        } else {
+            self.servo1_direction
+        };
+        if direction < 0 {
+            self.servo_range_deg - logical
+        } else {
+            logical
         }
     }
 
-    /// `Servo._get_pwm` without the duty-cycle conversion: clip to [0, range], linear map.
+    /// `MTV.__init__`'s check: both servos must reach both ends of the valve stroke without
+    /// leaving `[0, servo_range]`, so nothing is ever clipped.
+    pub fn check_full_stroke(&self) -> Result<()> {
+        for valve in [0.0, VALVE_STROKE_DEG] {
+            for servo2 in [false, true] {
+                let a = self.valve_to_servo_deg(valve, servo2);
+                if !(0.0..=self.servo_range_deg).contains(&a) {
+                    bail!(
+                        "MTV calibration does not fit the servo range: valve {valve}° puts servo {} at {a}° \
+                         (range 0..{})",
+                        if servo2 { 2 } else { 1 },
+                        self.servo_range_deg
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `Servo._get_pwm` without the duty-cycle conversion: linear map, clipped as a last guard
+    /// (the config check above means a valid valve angle never needs the clip).
     pub fn servo_deg_to_pulse_us(&self, servo_deg: f32) -> f32 {
         let a = servo_deg.clamp(0.0, self.servo_range_deg);
         self.pulse_min_us + (self.pulse_max_us - self.pulse_min_us) * (a / self.servo_range_deg)
@@ -65,7 +111,7 @@ impl Geometry {
         (1e9 / self.pwm_hz as f64).round() as u64
     }
 
-    /// Per-servo pulse widths for a valve angle (may be negative for homing).
+    /// Per-servo pulse widths for a valve angle.
     pub fn pulses_us(&self, valve_deg: f32) -> [f32; 2] {
         [
             self.servo_deg_to_pulse_us(self.valve_to_servo_deg(valve_deg, false)),
@@ -76,7 +122,7 @@ impl Geometry {
 
 pub trait MtvBackend: Send {
     fn name(&self) -> &'static str;
-    /// Drive the valve to this angle (degrees, 0 = closed; negative allowed for re-homing).
+    /// Drive the valve to this angle (degrees, 0 = closed, `full_open_deg` = open).
     fn set_valve_deg(&mut self, valve_deg: f32) -> Result<()>;
     /// Called every tick so a backend can notice a dead helper.
     fn health(&mut self) -> Result<()> {
@@ -98,28 +144,17 @@ impl Mtv {
         self.backend.name()
     }
 
+    /// Command an opening, 0 (closed) ..= 100 (open). Anything else is refused, never clipped.
     pub fn set_percent(&mut self, percent: f32) -> Result<()> {
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            bail!("MTV percent {percent} outside 0..=100");
+        }
         self.backend
             .set_valve_deg(self.geom.percent_to_valve_deg(percent))
     }
 
-    pub fn set_valve_deg(&mut self, deg: f32) -> Result<()> {
-        self.backend.set_valve_deg(deg)
-    }
-
     pub fn health(&mut self) -> Result<()> {
         self.backend.health()
-    }
-
-    /// Legacy startup: drive past the closed stop (-40) for a few seconds, then closed.
-    pub fn home(&mut self, home_valve_deg: f32, hold_s: f64) -> Result<()> {
-        info!(
-            "MTV homing via {}: {home_valve_deg}° for {hold_s} s, then 0 %",
-            self.backend.name()
-        );
-        self.set_valve_deg(home_valve_deg)?;
-        std::thread::sleep(std::time::Duration::from_secs_f64(hold_s));
-        self.set_percent(0.0)
     }
 }
 
@@ -219,7 +254,8 @@ impl MtvBackend for SysfsBackend {
 // ---------------------------------------------------------------------------
 
 /// Spawns `stand/mtv_helper.py`, which imports the legacy `MTV` class and reads
-/// `"<percent>\n"` lines. Percent may be negative (homing), like `MTV.command(-40)`.
+/// `"<percent>\n"` lines (0..=100). The helper exits on any bad command or `MTV.command`
+/// failure, which [`MtvBackend::health`] reports.
 pub struct PythonBackend {
     geom: Geometry,
     child: Child,
@@ -235,27 +271,13 @@ impl PythonBackend {
         pin1: u32,
         pin2: u32,
     ) -> Result<Self> {
+        let args = helper_args(&geom, legacy_dir, pin1, pin2);
         if !helper.exists() {
             bail!("MTV helper {} not found", helper.display());
         }
         let mut child = Command::new(python)
             .arg(helper)
-            .arg("--legacy-dir")
-            .arg(legacy_dir)
-            .arg("--pin1")
-            .arg(pin1.to_string())
-            .arg("--pin2")
-            .arg(pin2.to_string())
-            .arg("--close-angle")
-            .arg(geom.close_angle_deg.to_string())
-            .arg("--gear-ratio")
-            .arg(geom.gear_ratio.to_string())
-            .arg("--servo2-offset")
-            .arg(geom.servo2_offset_deg.to_string())
-            .arg("--servo-range")
-            .arg(geom.servo_range_deg.to_string())
-            .arg("--full-open")
-            .arg(geom.full_open_deg.to_string())
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -268,6 +290,26 @@ impl PythonBackend {
         b.health()?;
         Ok(b)
     }
+}
+
+/// The helper's command line: every calibration value, so it never falls back on defaults.
+pub fn helper_args(geom: &Geometry, legacy_dir: &Path, pin1: u32, pin2: u32) -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> = vec!["--legacy-dir".into(), legacy_dir.into()];
+    let mut put = |flag: &str, v: String| {
+        out.push(flag.into());
+        out.push(v.into());
+    };
+    put("--pin1", pin1.to_string());
+    put("--pin2", pin2.to_string());
+    put("--close-angle", geom.close_angle_deg.to_string());
+    put("--gear-ratio", geom.gear_ratio.to_string());
+    put("--servo2-offset", geom.servo2_offset_deg.to_string());
+    put("--servo-range", geom.servo_range_deg.to_string());
+    put("--servo1-direction", geom.servo1_direction.to_string());
+    put("--servo2-direction", geom.servo2_direction.to_string());
+    put("--valve-direction", geom.valve_direction.to_string());
+    put("--full-open", geom.full_open_deg.to_string());
+    out
 }
 
 impl MtvBackend for PythonBackend {
@@ -327,8 +369,8 @@ pub fn build(cfg: &MtvConfig, root: &Path) -> Result<Mtv> {
                 &cfg.python.python,
                 &helper,
                 &legacy,
-                cfg.python.pin1,
-                cfg.python.pin2,
+                cfg.pin1,
+                cfg.pin2,
             )?)
         }
     };
@@ -343,52 +385,115 @@ mod tests {
         Geometry::from(&MtvConfig::default())
     }
 
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
     #[test]
-    fn legacy_numbers_reproduce() {
+    fn nov5_calibration_reproduces_calibrate_mtv_table() {
+        // CALIBRATE_MTV.md, "lead reference 40, offset 5, both servo directions -1, reversed
+        // valve": valve 0 -> 135 / 130, valve 45 -> 225 / 220, valve 90 -> 315 / 310.
         let g = geom();
-        // percent_to_angle(20) = 18°
-        assert_eq!(g.percent_to_valve_deg(20.0), 18.0);
-        // MTV.command(18): (44 + 18) * 2 = 124° servo
-        assert_eq!(g.valve_to_servo_deg(18.0, false), 124.0);
-        // Servo._get_pwm(124) with range 355: 500 + 2000 * 124/355 = 1198.59 us
-        let us = g.servo_deg_to_pulse_us(124.0);
-        assert!((us - 1198.59).abs() < 0.01, "{us}");
-        // Duty % as legacy computes it: us / (10000/333) = 39.91 %
-        let duty_pct = us / (10000.0 / 333.0);
-        assert!((duty_pct - 39.91).abs() < 0.01, "{duty_pct}");
-        // Closed: 88° servo -> 995.77 us. Full open: 268° -> 2009.86 us.
-        assert!((g.pulses_us(0.0)[0] - 995.77).abs() < 0.01);
-        assert!((g.pulses_us(90.0)[0] - 2009.86).abs() < 0.01);
-        // Homing at -40: servo 8° -> 545.07 us; clipped at 0 below -44.
-        assert!((g.pulses_us(-40.0)[0] - 545.07).abs() < 0.01);
-        assert_eq!(g.pulses_us(-60.0)[0], 500.0);
-        // 333 Hz period.
+        for (valve, s1, s2) in [(0.0, 135.0, 130.0), (45.0, 225.0, 220.0), (90.0, 315.0, 310.0)] {
+            assert!(close(g.valve_to_servo_deg(valve, false), s1), "valve {valve} servo 1");
+            assert!(close(g.valve_to_servo_deg(valve, true), s2), "valve {valve} servo 2");
+        }
+        g.check_full_stroke().unwrap();
+        // Servo._get_pwm(135) with range 355: 500 + 2000 * 135/355 = 1260.56 us.
+        assert!(close(g.pulses_us(0.0)[0], 1260.56), "{}", g.pulses_us(0.0)[0]);
+        assert!(close(g.pulses_us(0.0)[1], 1232.39), "{}", g.pulses_us(0.0)[1]);
+        assert!(close(g.pulses_us(90.0)[0], 2274.65), "{}", g.pulses_us(90.0)[0]);
         assert_eq!(g.period_ns(), 3_003_003);
     }
 
     #[test]
-    fn servo2_offset_applies_to_second_only() {
-        let mut g = geom();
-        g.servo2_offset_deg = 5.0;
-        assert_eq!(g.valve_to_servo_deg(0.0, false), 88.0);
-        assert_eq!(g.valve_to_servo_deg(0.0, true), 93.0);
+    fn zero_percent_is_the_calibrated_closed_end() {
+        let g = geom();
+        assert_eq!(g.percent_to_valve_deg(0.0), 0.0);
+        assert_eq!(g.percent_to_valve_deg(100.0), 90.0);
+        assert_eq!(g.percent_to_valve_deg(20.0), 18.0);
+        // Closed is servo 1 at 135°, i.e. the "valve 0 = Closed" row in CALIBRATE_MTV.md.
+        assert!(close(g.valve_to_servo_deg(g.percent_to_valve_deg(0.0), false), 135.0));
     }
 
     #[test]
-    fn callback_backend_clamps_percent() {
+    fn unflipped_geometry_matches_the_old_numbers() {
+        // Directions all +1 with close 44 / offset 0 is the pre-Nov-5 mapping.
+        let mut g = geom();
+        g.close_angle_deg = 44.0;
+        g.servo2_offset_deg = 0.0;
+        g.servo1_direction = 1;
+        g.servo2_direction = 1;
+        g.valve_direction = 1;
+        assert_eq!(g.valve_to_servo_deg(18.0, false), 124.0);
+        assert!(close(g.servo_deg_to_pulse_us(124.0), 1198.59));
+        assert!(close(g.pulses_us(0.0)[0], 995.77));
+        assert!(close(g.pulses_us(90.0)[0], 2009.86));
+    }
+
+    #[test]
+    fn each_direction_flag_mirrors_only_its_servo() {
+        let mut g = geom();
+        g.servo1_direction = 1;
+        // Servo 1 unmirrored: logical (20 + 90) * 2 = 220 at valve 0. Servo 2 still mirrored.
+        assert!(close(g.valve_to_servo_deg(0.0, false), 220.0));
+        assert!(close(g.valve_to_servo_deg(0.0, true), 130.0));
+        g.valve_direction = 1;
+        assert!(close(g.valve_to_servo_deg(0.0, false), 40.0));
+    }
+
+    #[test]
+    fn full_stroke_check_rejects_calibrations_that_would_clip() {
+        let mut g = geom();
+        g.close_angle_deg = 100.0;
+        assert!(g.check_full_stroke().is_err());
+        let mut g = geom();
+        g.servo2_offset_deg = 200.0;
+        assert!(g.check_full_stroke().is_err());
+    }
+
+    fn recorder() -> (Mtv, std::sync::Arc<std::sync::Mutex<f32>>) {
         use std::sync::{Arc, Mutex};
         let target = Arc::new(Mutex::new(50.0f32));
         let t2 = target.clone();
-        let mut m = Mtv::new(
+        let m = Mtv::new(
             geom(),
             Box::new(CallbackBackend {
                 geom: geom(),
                 on_percent: Box::new(move |p| *t2.lock().unwrap() = p),
             }),
         );
+        (m, target)
+    }
+
+    #[test]
+    fn set_percent_refuses_out_of_range_instead_of_clipping() {
+        let (mut m, target) = recorder();
         m.set_percent(20.0).unwrap();
-        assert!((*target.lock().unwrap() - 20.0).abs() < 1e-4);
-        m.set_valve_deg(-40.0).unwrap();
-        assert_eq!(*target.lock().unwrap(), 0.0);
+        assert!(close(*target.lock().unwrap(), 20.0));
+        for bad in [-40.0, -0.1, 100.1, f32::NAN, f32::INFINITY] {
+            assert!(m.set_percent(bad).is_err(), "{bad}");
+        }
+        assert!(close(*target.lock().unwrap(), 20.0), "a refused command must not move it");
+    }
+
+    #[test]
+    fn helper_gets_every_calibration_value() {
+        let args: Vec<String> = helper_args(&geom(), Path::new("stand/legacy-python"), 15, 32)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        let get = |flag: &str| {
+            let i = args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag}"));
+            args[i + 1].clone()
+        };
+        assert_eq!(get("--pin1"), "15");
+        assert_eq!(get("--pin2"), "32");
+        assert_eq!(get("--close-angle"), "20");
+        assert_eq!(get("--servo2-offset"), "5");
+        assert_eq!(get("--servo1-direction"), "-1");
+        assert_eq!(get("--servo2-direction"), "-1");
+        assert_eq!(get("--valve-direction"), "-1");
+        assert_eq!(get("--full-open"), "90");
     }
 }

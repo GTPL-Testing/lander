@@ -8,15 +8,17 @@ npm run dev          # http://localhost:5173, proxies /ws to ws://127.0.0.1:8080
 npm run build        # type-checks, then writes web/dist, which gs-bridge serves
 ```
 
-Against the real bridge (from the repo root): `cargo run -p gs-bridge --bin gs-mock` (fake vehicle),
-optionally `cargo run -p gs-bridge --bin gs-mock -- --stand --port 8889` (fake test stand), then
+Against the real bridge (from `ground/`): `cargo run -p gs-bridge --bin gs-mock` (fake vehicle),
+optionally `cargo run -p gs-stand -- --fake-arduino --time-scale 8` (the real stand runner against
+fake Arduinos, real sequences, on UDP 8889), then
 `cargo run -p gs-bridge --bin gs-bridge -- [--stand 127.0.0.1:8889]` and open http://localhost:8080/
 (built UI) or run `npm run dev`.
 
 Without Rust: `npm run mock` starts a Node stand-in for bridge + vehicle on port 8080
 (`-- --auto` flies by itself, `--source Vehicle|Sim|Replay`, `--drop-acks`, `--port N`,
-`--stand` adds a fake gs-stand with the stand interlocks and three ~20 s sequences, `--record` starts
-with a recording open, `--verbose` logs commands).
+`--record` starts with a recording open, `--verbose` logs commands). It has no test stand: the
+stand view needs `gs-stand --fake-arduino` behind a real bridge, so there is one stand simulator
+and it runs the same sequences and interlocks as the stand.
 
 Checks (need `npx playwright install chromium` once):
 `node scripts/screenshots.mjs [url] [outDir]` saves 1280x800 screenshots of both views;

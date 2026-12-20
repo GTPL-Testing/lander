@@ -1,7 +1,7 @@
 import { Plot } from "../Plot";
 import { PlotStrip, type PlotDef } from "../PlotStrip";
 import { standCol, tele } from "../../store/telemetry";
-import { CHANNEL_LABEL, type StandChannel } from "../../protocol";
+import { CHANNEL_LABEL, RAW_UNIT, type StandChannel } from "../../protocol";
 
 const b = tele.standBuf;
 const cols = (...ch: StandChannel[]) => () => [b.view(0), ...ch.map((c) => b.view(standCol(c)))];
@@ -22,9 +22,10 @@ const series = (chs: StandChannel[]) => chs.map((c) => ({ label: CHANNEL_LABEL[c
 const PLOTS: PlotDef[] = [
   { id: "feed", label: "Feed pressures", render: () => <Plot syncKey="stand" title="Feed pressures" unit="bar" getData={cols(...FEED)} series={series(FEED)} /> },
   { id: "engine", label: "Engine pressures", render: () => <Plot syncKey="stand" title="Engine pressures" unit="bar" getData={cols(...ENGINE)} series={series(ENGINE)} /> },
-  // Load cells: the two force channels share an axis; mass gets its own plot so kg never sits on an N axis.
-  { id: "loadcells", label: "Load cells", render: () => <Plot syncKey="stand" title="Load cells" unit="N" getData={cols("Thrust", "RcsThrust")} series={series(["Thrust", "RcsThrust"])} /> },
-  { id: "mass", label: "N2O mass", render: () => <Plot syncKey="stand" title="N2O mass" unit="kg" getData={cols("NitrousMass")} series={series(["NitrousMass"])} /> },
+  // Load cells: uncalibrated (raw HX711 units, see CHANNEL_UNIT). The two force cells share an axis;
+  // the N2O tank cell gets its own plot so it does not share a scale with them once calibrated.
+  { id: "loadcells", label: "Load cells", render: () => <Plot syncKey="stand" title="Load cells (uncalibrated)" unit={RAW_UNIT} getData={cols("Thrust", "RcsThrust")} series={series(["Thrust", "RcsThrust"])} /> },
+  { id: "mass", label: "N2O mass", render: () => <Plot syncKey="stand" title="N2O load cell (uncalibrated)" unit={RAW_UNIT} getData={cols("NitrousMass")} series={series(["NitrousMass"])} /> },
   { id: "temps", label: "Temperatures", render: () => <Plot syncKey="stand" title="Temperatures" unit="°C" getData={cols("T1", "T2")} series={series(["T1", "T2"])} /> },
 ];
 

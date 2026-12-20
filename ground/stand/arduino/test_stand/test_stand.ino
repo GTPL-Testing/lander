@@ -1,6 +1,27 @@
 #include <Arduino.h>
 #include "HX711.h"
 
+// ---------------------------------------------------------------------------------------------
+// Build role. One source, two boards:
+//   USE_LOADCELL 0  relay (actuation) board: valves, igniter, DAQ sync
+//   USE_LOADCELL 1  HX711 load-cell board
+// Arduino IDE: edit the default below before uploading to each board.
+// arduino-cli:  --build-property "build.extra_flags=-DUSE_LOADCELL=1"   (and -DSTAND_DEBUG=1)
+// STAND_DEBUG 1 echoes "command received", "Opening OMV", ... on every command. Off by default:
+// gs-stand ignores those lines but they cost serial time during a sequence.
+// ---------------------------------------------------------------------------------------------
+#ifndef USE_LOADCELL
+#define USE_LOADCELL 0
+#endif
+#ifndef STAND_DEBUG
+#define STAND_DEBUG 0
+#endif
+
+// Relay board pins. Polarity (what the pin level means for the valve):
+//   OVENT, PUVENT:  HIGH == closed, LOW == open (normally-open vents)
+//   PUISO:          HIGH == closed, LOW == open, since 2026-11-05 (commit a5268da)
+//   everything else HIGH == open,  LOW == closed
+// So with the pin LOW (Arduino unpowered or in reset) OVENT, PUVENT and PUISO are OPEN.
 const int OMV = 2;
 const int OVENT = 3;
 const int PUISO = 9;
@@ -12,7 +33,10 @@ const int OISO_OPEN = 4;
 const int OISO_CLOSE = 5;
 const int PUMV = 12;  
 const int PUVENT = 6;
-const int KABOOM = 13;
+// Igniter. Was pin 13, which the bootloader blinks on every reset (opening the serial port
+// resets the board), so the igniter relay could pulse during a reconnect. A1 is unused.
+// !! The stand wiring must move from D13 to A1 before this sketch is flashed.
+const int KABOOM = A1;
 const int SYNC = A0;
 
 // Loadcell Arduino
@@ -23,13 +47,10 @@ const int NITROUS_LDCL_SCK = 5;
 const int RCS_LDCL_DOUT = 6;
 const int RCS_LDCL_SCK = 7;
  
-// In Arduino IDE, upload with false to the relay board and true to the
-// HX711 board. The Jetson opens one serial port for each role.
-const bool USE_LOADCELL = true;
 bool engine_loadcell_send = false;
 bool nitrous_loadcell_send = false;
 bool rcs_loadcell_send = false;
-const bool debug = true;
+const bool debug = STAND_DEBUG;
 
 HX711 engine_loadcell;
 HX711 nitrous_loadcell;
@@ -73,8 +94,11 @@ struct Procedure {
 Procedure proc;
 
 void setup() {
-  // put your setup code here, to run once:  
-  if (USE_LOADCELL == false) {
+  if (!USE_LOADCELL) {
+    // Latch the boot levels before the pins become outputs, so no output glitches to the
+    // wrong level between pinMode() and the first digitalWrite() (PUISO would open).
+    proc.procedure = COLDFLOW;
+    setup_starting_states(proc);
     pinMode(OMV, OUTPUT);
     pinMode(OVENT, OUTPUT);
     pinMode(PUISO, OUTPUT);
@@ -88,10 +112,6 @@ void setup() {
     pinMode(PUVENT, OUTPUT);
     pinMode(KABOOM, OUTPUT);
     pinMode(SYNC, OUTPUT);
-    
-    proc.procedure = COLDFLOW;
-    setup_starting_states(proc);
-    
   } else {
     pinMode(ENGINE_LDCL_DOUT, OUTPUT);
     pinMode(ENGINE_LDCL_SCK, OUTPUT);
@@ -146,9 +166,18 @@ void setup_starting_states(Procedure &proc) {
   }
 }
 
+// Commands are "<device> <action>\n". gs-stand terminates every command with '\n'; an
+// unterminated command (older scripts) still ends after Serial.setTimeout(10) ms of silence.
+// One command per call: anything queued behind it is read on the next loop, not discarded.
 void parse_command(Command &command) {
+  command.device = NONE;
+  command.action = "none";
   if (Serial.available() != 0) {
-    String input = Serial.readString();
+    String input = Serial.readStringUntil('\n');
+    input.trim();
+    if (input.length() == 0) {
+      return;
+    }
     int space_index = input.indexOf(' ');
 
     if (debug) {
@@ -157,7 +186,7 @@ void parse_command(Command &command) {
     
     String temp_device = input.substring(0, space_index);
 
-    if (USE_LOADCELL == false) {
+    if (!USE_LOADCELL) {
       // if else for string to enum
       if (temp_device.equals("omv")) {
         command.device = OMV_DEVICE;
@@ -203,14 +232,8 @@ void parse_command(Command &command) {
     }
 
     
-    command.action = input.substring(space_index + 1);
-
-    while (Serial.available() > 0) {
-      Serial.read();
-    }
-  } else {
-    command.device = NONE;
-    command.action = "none";
+    command.action = space_index < 0 ? String("") : input.substring(space_index + 1);
+    command.action.trim();
   }
 }
 
@@ -247,8 +270,7 @@ void loop() {
   Command command;
   parse_command(command);
 
-  // For only ovent and puvent have HIGH == closed and LOW == open
-  // Every other valve is HIGH == open and LOW == closed
+  // Polarity: see the pin list at the top (OVENT, PUVENT, PUISO are LOW == open).
   switch (command.device) {
     case NONE:
       break;
@@ -265,27 +287,29 @@ void loop() {
 
     case RESET:
       if (command.action.equals("all")) {
+        // The full safe state, the same as gs-stand's safing list: igniter and DAQ sync off,
+        // feed and pressurant valves closed, OISO driven closed, all three vents OPEN.
         if (debug) {
-          Serial.println("Resetting all to low");
+          Serial.println("Resetting all to the safe state");
         }
+        digitalWrite(KABOOM, LOW);
         digitalWrite(OMV, LOW);
-        digitalWrite(PUISO, HIGH);
+        digitalWrite(PUISO, HIGH);   // closed (inverted since 2026-11-05)
         digitalWrite(IGV, LOW);
         digitalWrite(OFILL, LOW);
-        digitalWrite(LFVENT, LOW);
         digitalWrite(PUFILL, LOW);
         digitalWrite(OISO_CLOSE, HIGH);
         digitalWrite(OISO_OPEN, LOW);
         digitalWrite(PUMV, LOW);
-        digitalWrite(KABOOM, LOW);
         digitalWrite(SYNC, LOW);
-        // Set these below to high if you want them to close too
-        digitalWrite(OVENT, LOW);
-        digitalWrite(PUVENT, LOW);
+        digitalWrite(OVENT, LOW);    // open
+        digitalWrite(PUVENT, LOW);   // open
+        digitalWrite(LFVENT, HIGH);  // open
       } else if (command.action.equals("default")) {
         setup_starting_states(proc);
       }
-      
+      break;
+
     case OMV_DEVICE:
       if (command.action.equals("open")) {
         if (debug) {
@@ -404,11 +428,12 @@ void loop() {
         }
         digitalWrite(PUISO, HIGH);
       } else if (command.action.equals("status")) {
+        // Raw pin level, like every "<NAME> is N" reply. For PUISO 1 means CLOSED.
         int puiso_state = digitalRead(PUISO);
         String puiso_message = "PUISO is " + String(puiso_state);
         Serial.println(puiso_message);
       } else if (command.action.equals("state")) {
-        report_valve_state("puiso", PUISO, HIGH);
+        report_valve_state("puiso", PUISO, LOW);  // LOW == open since 2026-11-05
       }
       break;
 

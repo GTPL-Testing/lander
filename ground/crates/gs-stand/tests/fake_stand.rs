@@ -28,6 +28,10 @@ struct Harness {
 
 impl Harness {
     fn start(time_scale: f64) -> Self {
+        Self::start_with(time_scale, |_| {})
+    }
+
+    fn start_with(time_scale: f64, tweak: impl FnOnce(&mut Config)) -> Self {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut config = Config::default();
         // Fast handshakes so the test is quick; the real defaults are conservative.
@@ -36,6 +40,7 @@ impl Harness {
         config.serial.reconnect_interval_s = 0.1;
         config.serial.probe_interval_s = 0.2;
         config.ground_link.timeout_s = 1.0;
+        tweak(&mut config);
 
         let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
@@ -223,7 +228,7 @@ fn igniter_check_runs_with_correct_timing() {
         (1.2, "T+1.2 igniter on"),
         (1.7, "T+1.7 MTV profile start (2.8 s)"),
         (4.5, "T+4.5 IGV close"),
-        (4.5, "T+4.5 MTV profile end, holding 100.0 %"),
+        (4.5, "T+4.5 MTV profile end, closing"),
         (4.6, "T+4.6 igniter off"),
         (5.5, "T+5.5 OMV close"),
         (5.6, "T+5.6 PUISO open"),
@@ -231,6 +236,8 @@ fn igniter_check_runs_with_correct_timing() {
         (7.7, "T+7.7 PUISO close"),
         (8.7, "T+8.7 PUMV close"),
         (8.8, "T+8.8 PUMV close"),
+        (8.8, "end: igniter off"),
+        (8.8, "end: PUMV close"),
     ];
     let events = h.events();
     let mut last_idx = 0;
@@ -249,12 +256,12 @@ fn igniter_check_runs_with_correct_timing() {
         );
     }
 
-    // Hardware end state: burn over, purge closed, igniter off, MTV held at profile end.
+    // Hardware end state: burn over, purge closed, igniter off, MTV closed.
     let w = h.world();
     assert!(!w.omv_open && !w.igv_open && !w.puiso_open && !w.pumv_open);
     assert!(!w.kaboom, "igniter must be off after igniter_check");
     assert!(!w.sync, "DAQ sync dropped at sequence end");
-    assert!((w.mtv_percent - 100.0).abs() < 0.01, "{}", w.mtv_percent);
+    assert_eq!(w.mtv_percent, 0.0, "MTV closed at the end");
     assert_eq!(w.merged_commands, 0, "commands were sent too close together");
     let act: Vec<&str> = w
         .commands
@@ -268,7 +275,10 @@ fn igniter_check_runs_with_correct_timing() {
         vec![
             "sync high", "omv open", "omv open", "igv open", "kaboom start", "igv close",
             "kaboom end", "omv close", "puiso open", "pumv open", "puiso close", "pumv close",
-            "pumv close", "sync low",
+            "pumv close",
+            // on_complete
+            "kaboom end", "igv close", "omv close", "puiso close", "pumv close",
+            "sync low",
         ],
         "{act:?}"
     );
@@ -282,7 +292,7 @@ fn igniter_check_runs_with_correct_timing() {
     assert_eq!(tele.source, gs_protocol::Source::Stand);
     let omv = tele.valves.iter().find(|v| v.id == ValveId::Omv).unwrap();
     assert_eq!(omv.state, ValveState::Closed);
-    assert_eq!(tele.mtv_percent, Some(100.0));
+    assert_eq!(tele.mtv_percent, Some(0.0));
 }
 
 #[test]
@@ -351,7 +361,12 @@ fn abort_mid_sequence_safes_the_stand() {
 
 #[test]
 fn interlocks_and_manual_control_over_the_wire() {
-    let mut h = Harness::start(1.0);
+    // rcs.toml streams the rcs load cell, so it has to be set up on connect.
+    let mut h = Harness::start_with(1.0, |c| {
+        for cell in &mut c.loadcells.cell {
+            cell.setup_on_connect = true;
+        }
+    });
     h.wait_links_up();
     // Safe: manual outputs rejected, Disarm accepted (safing), DAQ sync accepted.
     assert!(matches!(

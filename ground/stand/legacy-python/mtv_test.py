@@ -9,7 +9,7 @@ from procedure_io import shutdown
 def main():
     mtv = None
     try:
-        mtv = MTV(15, 33)
+        mtv = MTV.from_stand_config()
         for angle in (0, 90, 0):
             mtv.command(angle)
             time.sleep(5)

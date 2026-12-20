@@ -19,7 +19,7 @@ def main():
 
     mtv_profile = PFS_Profile(list(zip(commands, mtv_profile_times)))
 
-    procedure = Procedure(angle_profile, mtv_profile, 15, 33, debug=True)
+    procedure = Procedure(angle_profile, mtv_profile, debug=True)
     procedure.run()
 
 if __name__ == "__main__":
