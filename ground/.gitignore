@@ -1,0 +1,8 @@
+target/
+node_modules/
+web/dist/
+logs/
+*.mcap
+.DS_Store
+web/screenshots/
+__pycache__/
