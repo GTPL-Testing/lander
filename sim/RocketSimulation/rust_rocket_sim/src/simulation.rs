@@ -143,11 +143,11 @@ impl Simulation {
                 self.fsm.launch(0.0);
             }
             "hover" => {
-                self.rocket.preset_hover_throttle(self.dt);
+                self.start_in_air();
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Hover, 0.0);
             }
             "descent" => {
-                self.rocket.preset_hover_throttle(self.dt);
+                self.start_in_air();
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Descent, 0.0);
             }
             "standby" => {
@@ -159,6 +159,19 @@ impl Simulation {
             }
         }
 
+    }
+
+    /// A start in the air: the throttle valve is already at the hover angle.
+    ///
+    /// The flight computer's navigator still starts at the origin. `Navigator::inject_state` is
+    /// a no-op through `dyn Navigator` (flight/lander's EKF navigator does not forward its own
+    /// `inject_state` to the trait), so neither this nor mpc_tuning can seed it from here.
+    fn start_in_air(&mut self) {
+        self.rocket.preset_hover_throttle(self.dt);
+        let state = self.fsm.get_state_mut();
+        state.vehicle_state.position = self.rocket.position;
+        state.vehicle_state.velocity = self.rocket.velocity;
+        state.vehicle_state.attitude = self.rocket.attitude;
     }
 
     /// What the flight computer sees this tick (also used for ground-station telemetry)
