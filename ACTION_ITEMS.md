@@ -60,5 +60,5 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 |---|---|---|
 | P1 | Approve moving `GTPL-Testing/lander` into the real org. | All of the work so far is in the testing org only. |
 | P1 | Push the 90 hotfire `.tdms` files' LFS objects to the real `Testing` repo. | They are missing on the real org's server (404). A good copy exists in `GTPL-Testing/Testing` and in the local archive. |
-| P1 | Archive the old repos that were folded into this one. | So nobody keeps committing to them. |
+| P1 | Remove the old repos that were folded into this one or into `aiaa-research` (already done in the testing org; backups in `_archive/gtpl-testing-consolidation-2026-12-20`). | The org goes from 22 repos to 6. |
 | P2 | Point the training site's GitHub Pages and its exercise links at the new repo. | They still point at the old `training` and `control` repos. |
