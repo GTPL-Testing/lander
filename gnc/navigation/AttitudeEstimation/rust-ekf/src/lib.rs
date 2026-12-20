@@ -2,6 +2,7 @@
 extern crate openblas_src as _;
 
 pub mod bare_es_ekf;
+pub mod constants;
 pub mod es_ekf;
 pub mod models;
 

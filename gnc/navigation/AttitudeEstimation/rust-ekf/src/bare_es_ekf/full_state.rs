@@ -25,7 +25,8 @@ pub fn g_inertial() -> V3 {
 /// The Earth's magnetic field in the navigation frame (ENU), tesla: 2 uT west of north, 22 uT north,
 /// 44.3 uT down. Replace with the World Magnetic Model value for the test site.
 pub fn mag_field_enu() -> V3 {
-    V3::new(-2.0e-6, 22.0e-6, -44.3e-6)
+    let [x, y, z] = crate::constants::MAG_FIELD_WORLD;
+    V3::new(x, y, z)
 }
 
 /// Unit vector of the magnetic field: magnetometer updates and alignment only use its direction.
@@ -42,21 +43,8 @@ pub struct ImuSpec {
     pub sigma_gw: f64, // gyro bias random walk intensity (rad/s per sqrt(s))
 }
 
-/// VectorNav VN-200 datasheet values.
-pub mod vn200 {
-    use super::PI;
-    /// Accelerometer noise density, m/s^2/sqrt(Hz): 0.14 mg/sqrt(Hz).
-    pub const ACCEL_NOISE_DENSITY: f64 = 0.14e-3 * 9.80665;
-    /// Gyro noise density, rad/s/sqrt(Hz): 0.0035 deg/s/sqrt(Hz).
-    pub const GYRO_NOISE_DENSITY: f64 = 0.0035 * PI / 180.0;
-    /// Accelerometer in-run bias stability, m/s^2: 0.04 mg.
-    pub const ACCEL_BIAS_INSTABILITY: f64 = 0.04e-3 * 9.80665;
-    /// Gyro in-run bias stability, rad/s: 10 deg/h (datasheet worst case).
-    pub const GYRO_BIAS_INSTABILITY: f64 = 10.0 / 3600.0 * PI / 180.0;
-    /// Bias random-walk intensities = instability / sqrt(tau), with an assumed tau of 100 s.
-    pub const ACCEL_BIAS_RANDOM_WALK: f64 = ACCEL_BIAS_INSTABILITY / 10.0;
-    pub const GYRO_BIAS_RANDOM_WALK: f64 = GYRO_BIAS_INSTABILITY / 10.0;
-}
+/// VectorNav VN-200 datasheet values (single definition in [`crate::constants::vn200`]).
+pub use crate::constants::vn200;
 
 /// Per-sample standard deviation of white noise with density `density` (units/sqrt(Hz)) sampled at `rate_hz`.
 pub fn per_sample_sigma(density: f64, rate_hz: f64) -> f64 {

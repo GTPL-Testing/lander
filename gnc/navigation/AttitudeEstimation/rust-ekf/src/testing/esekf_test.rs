@@ -83,7 +83,7 @@ fn run() -> io::Result<()> {
     // Magnetometer reference: the world magnetic field used by the simulator
     // (device_sim.rs), in teslas. The CSV mag columns are body-frame
     // measurements of this vector.
-    let mag_world = nalgebra::Vector3::new(-2.0e-6, 22.0e-6, -44.3e-6);
+    let mag_world = RocketState::mag_world();
     // Sim mag noise density is 14 nT/sqrt(Hz) and the simulated sensor samples
     // internally at 300 Hz, so the per-sample sigma is 14e-9 * sqrt(300)
     // ~= 2.4e-7 T (confirmed against the CSV: residual vs truth attitude has
