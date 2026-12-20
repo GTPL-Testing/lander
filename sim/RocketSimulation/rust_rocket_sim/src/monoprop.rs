@@ -5,7 +5,7 @@
 use crate::monoprop_controller::VehicleParams;
 use nalgebra::{Matrix3, UnitQuaternion, Vector3};
 
-const G: f64 = 9.81;
+const G: f64 = vehicle::G0;
 
 /// Measured: mass, max thrust, cage radius and height, gimbal pivot depth (TVC drawing). Everything else is
 /// marked `shortcut:` and estimated from photos.

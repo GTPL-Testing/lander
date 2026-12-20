@@ -34,7 +34,7 @@ impl Mpc {
     pub fn new(vehicle: Vehicle) -> Self {
         let mut warm = [0.0; N * 3];
         for k in 0..N {
-            warm[3 * k + 2] = vehicle.mass_kg * 9.81 / vehicle.max_thrust_n;
+            warm[3 * k + 2] = vehicle.mass_kg * vehicle::G0 / vehicle.max_thrust_n;
         }
         Self {
             vehicle,
@@ -270,7 +270,7 @@ fn derivative(v: &Vehicle, x: &State, u: &[f64; 3]) -> State {
         -0.5 * (qx * wx + qy * wy + qz * wz),
         rotated[0] / v.mass_kg,
         rotated[1] / v.mass_kg,
-        rotated[2] / v.mass_kg - 9.81,
+        rotated[2] / v.mass_kg - vehicle::G0,
         (-v.thrust_pivot_z_m * f[1] - (iz - iy) * wy * wz) / ix,
         (v.thrust_pivot_z_m * f[0] - (ix - iz) * wz * wx) / iy,
         -(iy - ix) * wx * wy / iz,

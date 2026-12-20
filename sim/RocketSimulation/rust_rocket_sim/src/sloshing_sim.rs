@@ -25,7 +25,7 @@ impl TankConfig {
         let radius_m = fluid.parameters.tank_radius();
         let length_m = fluid.parameters.tank_length();
         let density_liquid = fluid.n2o_density();
-        let gravity = 9.81;
+        let gravity = vehicle::G0;
 
         Self::new(radius_m, length_m, density_liquid, gravity)
     }

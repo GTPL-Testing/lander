@@ -18,15 +18,15 @@ pub fn run() {
     });
     test("biases are subtracted before use (the worked example)", || {
         let x0 = Nominal { p: V3::zeros(), v: V3::zeros(), q: Quat::identity(), ab: V3::new(0.1, 0.0, 0.0), wb: V3::new(0.0, 0.0, 0.2) };
-        let x = propagate_nominal(&x0, &V3::new(0.1, 0.0, 9.81), &V3::new(0.0, 0.0, 0.2), 0.01);
+        let x = propagate_nominal(&x0, &V3::new(0.1, 0.0, GRAVITY), &V3::new(0.0, 0.0, 0.2), 0.01);
         assert!(x.v.amax() < 1e-12, "velocity {}: did you subtract the accelerometer bias?", x.v.transpose());
         assert!(x.q.angle() < 1e-12, "attitude turned: did you subtract the gyro bias?");
     });
     test("free fall: velocity grows by g dt", || {
         let x0 = Nominal { p: V3::zeros(), v: V3::zeros(), q: Quat::identity(), ab: V3::zeros(), wb: V3::zeros() };
         let x = propagate_nominal(&x0, &V3::zeros(), &V3::zeros(), 0.1);
-        assert!((x.v - V3::new(0.0, 0.0, -0.981)).amax() < 1e-12, "v {}", x.v.transpose());
-        assert!((x.p - V3::new(0.0, 0.0, -0.04905)).amax() < 1e-12, "p {} (position uses the old velocity plus a dt^2 / 2)", x.p.transpose());
+        assert!((x.v - V3::new(0.0, 0.0, -GRAVITY * 0.1)).amax() < 1e-12, "v {}", x.v.transpose());
+        assert!((x.p - V3::new(0.0, 0.0, -GRAVITY * 0.1 * 0.1 / 2.0)).amax() < 1e-12, "p {} (position uses the old velocity plus a dt^2 / 2)", x.p.transpose());
     });
     test("perfect IMU, known biases: follows the true flight for 5 s", || {
         let (ba, bg) = (V3::new(0.08, -0.05, 0.12), V3::new(0.01, -0.02, 0.015));

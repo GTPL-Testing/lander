@@ -181,8 +181,8 @@ impl IMU {
         // 1. ACCELEROMETER
         // Accelerometers measure "Proper Acceleration" (Acceleration - Gravity).
         // If the rocket is sitting on the pad, accel is 0, but the sensor feels 1g UP.
-        // We assume Gravity is -9.81 in Z.
-        let gravity = Vector3::new(0.0, 0.0, -9.81);
+        // Gravity is -G0 in Z, the same value the plant uses.
+        let gravity = Vector3::new(0.0, 0.0, -vehicle::G0);
         let proper_accel = accel - gravity;
         
         // Rotate into Body Frame: q_inverse * vector
@@ -855,7 +855,7 @@ mod imu_frame_tests {
         let mut imu = quiet_imu();
         let attitude = UnitQuaternion::from_euler_angles(0.3, -0.4, 1.2);
         let reading = imu.update(Vector3::zeros(), Vector3::zeros(), attitude, 1.0);
-        let expected_accel = attitude.inverse_transform_vector(&Vector3::new(0.0, 0.0, 9.81));
+        let expected_accel = attitude.inverse_transform_vector(&Vector3::new(0.0, 0.0, vehicle::G0));
         assert!((reading.accel - expected_accel).norm() < 1e-12);
         let expected_mag = attitude.inverse_transform_vector(&imu.earth_mag);
         assert!((reading.mag - expected_mag).norm() < 1e-18);

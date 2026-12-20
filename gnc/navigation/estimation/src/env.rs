@@ -11,8 +11,10 @@
 //! IMU noise measured with an Allan deviation log of the vehicle's own IMU (see the `noise` module).
 use crate::*;
 
-/// Magnitude of gravity (m/s^2), as in the template and simulation. Atlanta's local value is about 9.796.
-pub const GRAVITY: f64 = 9.81;
+/// Magnitude of gravity (m/s^2): standard gravity, the same value as `vehicle::G0` that the simulator,
+/// MPC and guidance use (this crate is `no_std` and cannot depend on `vehicle`; a test in `flight/lander`
+/// checks the two agree). Atlanta's local value is about 9.796.
+pub const GRAVITY: f64 = 9.80665;
 
 /// Gravity in the navigation frame (z up).
 pub fn g_inertial() -> V3 {

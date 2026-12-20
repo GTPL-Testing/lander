@@ -97,9 +97,9 @@ fn accelerometer_reads_one_g_and_gyro_zero_while_resting_on_the_pad() {
     }
     let reading = &rocket.imu.last_reading;
     // 1 g up in the world, seen in the body (the initial spin left a small tilt)
-    let one_g_body = rocket.attitude.inverse_transform_vector(&Vector3::new(0.0, 0.0, 9.81));
+    let one_g_body = rocket.attitude.inverse_transform_vector(&Vector3::new(0.0, 0.0, vehicle::G0));
     assert!((reading.accel - one_g_body).norm() < 1e-9, "accel {:?}", reading.accel);
-    assert!((reading.accel.norm() - 9.81).abs() < 1e-9);
+    assert!((reading.accel.norm() - vehicle::G0).abs() < 1e-9);
     assert!(reading.gyro.norm() < 1e-12, "gyro {:?}", reading.gyro);
     assert!(rocket.velocity.norm() < 1e-12);
 }

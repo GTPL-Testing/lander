@@ -63,7 +63,7 @@ impl Plan {
         let trajectory = &self.trajectory;
         let step = trajectory.time_of_flight_s / (trajectory.positions.len() - 1) as f64;
         let mut refs = [[0.0; 13]; N + 1];
-        let mut forces = [vehicle.mass_kg * 9.81; N];
+        let mut forces = [vehicle.mass_kg * vehicle::G0; N];
         for k in 0..=N {
             let t = (t0 + k as f64 * DT).min(trajectory.time_of_flight_s);
             let index = (t / step).min((trajectory.positions.len() - 1) as f64);

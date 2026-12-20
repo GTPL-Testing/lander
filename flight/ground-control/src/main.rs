@@ -141,7 +141,7 @@ fn main() -> Result<()> {
                 .as_ref()
                 .filter(|p| p.active_at(job.sample.nav.timestamp_us))
                 .map(|p| p.references(job.sample.nav.timestamp_us, &model))
-                .unwrap_or_else(|| (setpoint(job.target), [model.mass_kg * 9.81; N]));
+                .unwrap_or_else(|| (setpoint(job.target), [model.mass_kg * vehicle::G0; N]));
             let result = solver.solve(
                 &job.sample.state(),
                 &refs,

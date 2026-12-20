@@ -349,7 +349,7 @@ impl Rocket {
 
         // Same run tank as the fluid model and mass properties
         let slosh_model = SloshModel::new(
-            TankConfig::new(nitrous_tank_radius, nitrous_tank_length, thermo_fluid_solver.n2o_density(), 9.81),
+            TankConfig::new(nitrous_tank_radius, nitrous_tank_length, thermo_fluid_solver.n2o_density(), vehicle::G0),
             SloshParams::default(),
             nitrous_level / nitrous_tank_length,
             SloshState::default(),
@@ -478,7 +478,7 @@ impl Rocket {
         // let slosh_force = Vector3::zeros();
 
         // Translational Dynamics
-        let gravity = Vector3::new(0.0, 0.0, -9.81);
+        let gravity = Vector3::new(0.0, 0.0, -vehicle::G0);
         self.thrust_vector = self.attitude.transform_vector(&tvc_effect.thrust);
         let slosh_force_world = self.attitude.transform_vector(&slosh_force);
 
@@ -700,7 +700,7 @@ impl Rocket {
     /// For a start in the air: put the throttle valve where hovering needs it and the gimbal
     /// at center, both at rest, so the first ticks are not spent opening the valve.
     pub fn preset_hover_throttle(&mut self, dt: f64) {
-        let hover_thrust = self.get_mass() * 9.81;
+        let hover_thrust = self.get_mass() * vehicle::G0;
         self.tvc.mtv.preset(hover_thrust, &mut self.thermo_fluid_solver, dt);
         self.tvc.angles = Vector2::zeros();
         self.tvc.rates = Vector2::zeros();
@@ -1057,7 +1057,7 @@ mod mass_property_tests {
             rocket.nitrogen_mass
         );
         let thrust_body = rocket.debug_info.thrusts[0];
-        let expected_force = thrust_body - Vector3::z() * (9.81 * wet_mass);
+        let expected_force = thrust_body - Vector3::z() * (vehicle::G0 * wet_mass);
         assert!((rocket.accel * wet_mass - expected_force).norm() < 1e-10);
         // Thrust about the CoM plus the reaction to starting the engine swinging from rest
         let (angles, rates) = (rocket.tvc.angles, rocket.tvc.rates);

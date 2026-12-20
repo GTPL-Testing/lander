@@ -20,8 +20,8 @@ use clarabel::algebra::*;
 use clarabel::solver::*;
 use std::time::Instant;
 
-const GRAVITY: [f64; 3] = [0.0, 0.0, -9.81];
-const G0: f64 = 9.81;
+const G0: f64 = vehicle::G0;
+const GRAVITY: [f64; 3] = [0.0, 0.0, -G0];
 const GROUND_Z_EPSILON: f64 = 1.0e-9;
 /// Floor on reference masses, as a fraction of the initial mass, so `ln` never sees zero or a
 /// negative number.
@@ -871,7 +871,7 @@ mod tests {
             max_velocity: 15.0,
             dry_mass: 50.0,
             fuel_mass: 30.0,
-            alpha: 1.0 / (9.81 * 180.0),
+            alpha: 1.0 / (vehicle::G0 * 180.0),
             lower_thrust_bound: 400.0,
             upper_thrust_bound: 1000.0,
             tvc_range_rad: 15_f64.to_radians(),

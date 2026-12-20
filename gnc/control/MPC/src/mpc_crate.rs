@@ -32,7 +32,7 @@ use optimization_engine::{panoc::*, *};
 use std::time::Instant;
 
 /// Gravity used by the prediction model and by the hover input reference, m/s^2.
-pub const GRAVITY: f64 = 9.81;
+pub const GRAVITY: f64 = vehicle::G0;
 
 const NX: usize = 13;
 const NXA: usize = 14; // NX + mass

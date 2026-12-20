@@ -103,8 +103,8 @@ impl Vehicle {
             self.min_thrust_n.is_finite()
                 && self.max_thrust_n.is_finite()
                 && self.min_thrust_n >= 0.0
-                && self.min_thrust_n < self.mass_kg * 9.81
-                && self.max_thrust_n > self.mass_kg * 9.81,
+                && self.min_thrust_n < self.mass_kg * vehicle::G0
+                && self.max_thrust_n > self.mass_kg * vehicle::G0,
             "thrust bounds must bracket hover thrust"
         );
         ensure!(

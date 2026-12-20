@@ -101,9 +101,9 @@ pub const POSITION_TIMEOUT_S: f64 = 15.0;
 /// On the pad: arming needs a position fix and pressure readings at least this recent [s].
 pub const PREFLIGHT_SENSOR_MAX_AGE_S: f64 = 1.0;
 
-/// Reference acceleration for specific impulse in seconds, not local vehicle gravity.
-/// Rounded to 9.81 to preserve the original guidance and mass-depletion model.
-pub const STANDARD_GRAVITY_M_S2: f64 = 9.81;
+/// Standard gravity: the reference for specific impulse and the hover thrust. Same value everywhere
+/// (`vehicle::G0`).
+pub const STANDARD_GRAVITY_M_S2: f64 = vehicle::G0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PropulsionParameters {
@@ -268,5 +268,16 @@ impl Default for ControlLoopState {
             jog_setpoint: None,
             valve_overrides: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod gravity_tests {
+    /// The estimator is `no_std` and keeps its own copy of g; it must match the one the rest of the
+    /// stack (simulator, MPC, guidance, mass model) takes from the vehicle crate.
+    #[test]
+    fn one_value_of_gravity() {
+        assert_eq!(Estimation::GRAVITY, vehicle::G0);
+        assert_eq!(super::STANDARD_GRAVITY_M_S2, vehicle::G0);
     }
 }
