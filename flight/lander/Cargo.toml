@@ -16,7 +16,7 @@ nalgebra = { workspace = true, features = ["serde-serialize"] }
 ndarray.workspace = true
 ndarray-linalg.workspace = true
 optimization_engine.workspace = true
-# Canonical ES-EKF (crates/estimation).
+# Canonical ES-EKF (gnc/navigation/estimation).
 Estimation.workspace = true
 # Single source of vehicle parameters (vehicle/*.toml).
 vehicle.workspace = true

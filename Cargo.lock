@@ -9966,15 +9966,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust-ekf"
-version = "0.1.0"
-dependencies = [
- "nalgebra",
- "ndarray 0.15.6",
- "openblas-src",
-]
-
-[[package]]
 name = "rust_lossless"
 version = "0.1.0"
 dependencies = [

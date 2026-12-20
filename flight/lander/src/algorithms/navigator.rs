@@ -1,4 +1,4 @@
-//! Lander navigation on the canonical ES-EKF, `crates/estimation` (Hamilton quaternions, body-frame
+//! Lander navigation on the canonical ES-EKF, `gnc/navigation/estimation` (Hamilton quaternions, body-frame
 //! attitude error, Joseph-form update, reset Jacobian, GPS antenna lever arm, ENU navigation frame).
 //!
 //! Only measurements that actually arrived are fused:

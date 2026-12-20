@@ -13,9 +13,9 @@ Related code elsewhere in the repo:
 
 | Path | What it is |
 |------|------------|
-| `crates/estimation` | `Estimation`: the canonical ES-EKF (15-state error, 16-state nominal). `Lander` navigates with it and the Teensy firmware uses it (no_std) |
+| `gnc/navigation/estimation` | `Estimation`: the canonical ES-EKF (15-state error, 16-state nominal). `Lander` navigates with it and the Teensy firmware uses it (no_std) |
 | `crates/imu` | IMU driver traits, the VN-300 driver and its emulator |
-| `crates/vehicle` | Vehicle parameters (masses, inertia, thrust range, Isp, gimbal limit, lever arm). `Lander` takes its defaults from `vehicle::full_scale()` |
+| `vehicle` | Vehicle parameters (masses, inertia, thrust range, Isp, gimbal limit, lever arm). `Lander` takes its defaults from `vehicle::full_scale()` |
 | `firmware/` | Teensy 4.1 firmware, `flight-core` (no_std flight core), shared packet definitions (`firmware/common`) |
 | `gnc/` | Guidance (`rust_lossless`), control (`MPC`) and navigation research crates |
 | `sim/` | Rocket simulation, which drives `Lander` in the loop |
@@ -23,7 +23,7 @@ Related code elsewhere in the repo:
 
 The old `ControlLoop/` and `Monoprop/` directories that used to live here moved to `legacy/`
 (`ControlLoopMPC/`, design notes only, was removed earlier); `Monoprop/Estimation` became
-`crates/estimation` and `Monoprop/GroundControl` became `flight/ground-control`.
+`gnc/navigation/estimation` and `Monoprop/GroundControl` became `flight/ground-control`.
 
 ## Build and test
 

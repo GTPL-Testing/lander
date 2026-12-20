@@ -1,4 +1,8 @@
-# rust-ekf
+# rust-ekf (retired)
+
+> Retired. The Lander navigator now uses the `Estimation` crate in `gnc/navigation/estimation`,
+> and this crate is no longer a workspace member, so the `cargo` commands below no longer run as
+> written. Kept for reference only.
 
 Rust error-state Kalman filters (ES-EKF) for GT Propulsive Landers navigation.
 
@@ -105,7 +109,7 @@ noise and random biases (checked for accuracy and NEES consistency), a 30 m posi
 dropout, and NaN / degenerate input. About a minute in a debug build.
 
 **Relation to the `Estimation` crate.** `bare_es_ekf` duplicates the team's canonical no_std
-estimator, the `Estimation` crate (being brought into `crates/estimation`): same 15-state error state
+estimator, the `Estimation` crate (being brought into `gnc/navigation/estimation`): same 15-state error state
 and ENU frame, same VN-200 noise model and magnetic reference, same Joseph update, reset Jacobian,
 Cholesky solve, chi-square gates and TRIAD alignment. `Estimation`'s README records that a later
 monoprop-flight-software commit replaced Estimation with a copy of this module. Differences:
