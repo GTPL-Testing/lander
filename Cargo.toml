@@ -33,7 +33,6 @@ repository = "https://github.com/GTPL-Testing/lander"
 imu = { path = "crates/imu" }
 Estimation = { path = "crates/estimation" }
 vehicle = { path = "vehicle" }
-rust-ekf = { path = "gnc/navigation/AttitudeEstimation/rust-ekf" }
 MPC = { path = "gnc/control/MPC" }
 rust_lossless = { path = "gnc/guidance/LosslessConvexification/rust_lossless" }
 Lander = { path = "flight/lander" }
