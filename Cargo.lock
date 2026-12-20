@@ -5316,6 +5316,7 @@ dependencies = [
  "clarabel",
  "rust_lossless",
  "tracing",
+ "vehicle",
 ]
 
 [[package]]

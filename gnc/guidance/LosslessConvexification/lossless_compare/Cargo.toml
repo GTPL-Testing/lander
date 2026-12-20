@@ -7,3 +7,4 @@ edition = "2021"
 clarabel.workspace = true
 rust_lossless.workspace = true
 tracing.workspace = true
+vehicle.workspace = true

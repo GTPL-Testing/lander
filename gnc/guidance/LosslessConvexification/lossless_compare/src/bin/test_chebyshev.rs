@@ -1,17 +1,19 @@
 use lossless_compare::chebyshev_lossless::ChebyshevLosslessSolver;
 
 fn main() {
+    // Full-scale vehicle numbers come from `vehicle/full-scale.toml`.
+    let vehicle = vehicle::VehicleParams::full_scale();
     let mut solver = ChebyshevLosslessSolver {
         landing_point: [0.0, 0.0, 0.0],
         initial_position: [0.0, 0.0, 50.0],
         initial_velocity: [0.0, 0.0, 0.0],
         max_velocity: 500.0,
-        dry_mass: 50.0,
-        fuel_mass: 30.0,
-        alpha: 1.0 / (9.81 * 180.0),
-        lower_thrust_bound: 1000.0 * 0.4,
-        upper_thrust_bound: 1000.0,
-        tvc_range_rad: 15_f64.to_radians(),
+        dry_mass: vehicle.mass.dry_kg,
+        fuel_mass: vehicle.mass.propellant_kg(),
+        alpha: vehicle.propulsion.alpha().unwrap_or(0.0),
+        lower_thrust_bound: vehicle.propulsion.min_thrust_n,
+        upper_thrust_bound: vehicle.propulsion.max_thrust_n,
+        tvc_range_rad: vehicle.tvc.max_gimbal_rad(),
         coarse_nodes: 8,
         fine_nodes: 16,
         use_glide_slope: false,

@@ -24,6 +24,9 @@ struct SimpleMetricsContext {
 }
 
 fn main() {
+    // Study parameters. The vehicle numbers here (50 kg dry, 30 kg propellant, 400..1000 N,
+    // Isp 180 s) are pinned on purpose: they must match the scenario the truth trajectories in
+    // fixtures/ were generated with. Use vehicle::VehicleParams for new studies.
     let initial_position = [10.0, 20.0, 50.0];
     let max_velocity = 5.0;
     let mut zoh_solver = LosslessSolver {
