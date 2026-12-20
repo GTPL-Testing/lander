@@ -110,39 +110,54 @@ sequence_on_loss = "log"       # "log": Critical event, sequence continues (a ho
 [mtv]
 # "auto" = python on Linux (Jetson), none elsewhere. "sysfs" drives /sys/class/pwm directly.
 backend = "auto"
-# mtv_module.py MTV(close_angle=44, gear_ratio=2, servo_range=355), mtv_servo.py
-# Servo(hz=333, low=500, high=2500), procedure.py percent_to_angle(angle_limit=90):
-#   valve_deg  = percent / 100 * 90
-#   servo_deg  = (44 + valve_deg) * 2        (+ servo2_offset on the second servo)
-#   pulse_us   = 500 + 2000 * clip(servo_deg, 0, 355) / 355
-# So 0 % = 88° servo = 996 us, 100 % = 268° servo = 2010 us, at 333 Hz (3003 us period).
-close_angle_deg = 44.0
+# THE MTV calibration. gs-stand (every backend), stand/mtv_helper.py and the legacy
+# MTV.from_stand_config() all read this table; nothing reads stand/legacy-python/
+# mtv_calibration.txt at runtime. After re-running calibrate_mtv.py, copy its values here
+# (DEFAULT_CLOSE_ANGLE -> close_angle_deg, DEFAULT_SERVO2_OFFSET -> servo2_offset_deg, the
+# three DEFAULT_*_DIRECTION values, and the BOARD pins). A unit test checks the two agree.
+#
+# Values: calibrate_mtv.py run of 2026-11-05 (commit a5268da, "0 is open and 90 is closed",
+# then flipped with valve_direction -1 so 0 % is closed again). Mapping, as mtv_module.py:
+#   valve_deg  = percent / 100 * full_open_deg
+#   travel     = valve_deg            (valve_direction  1)
+#              = 90 - valve_deg       (valve_direction -1)
+#   logical_n  = (close_angle_deg + travel) * gear_ratio   (+ servo2_offset_deg on servo 2)
+#   servo_n    = logical_n            (servo<n>_direction  1)
+#              = servo_range_deg - logical_n               (servo<n>_direction -1)
+#   pulse_us   = pulse_min_us + (pulse_max_us - pulse_min_us) * servo_n / servo_range_deg
+# With these numbers 0 % (closed) = servo 1 at 135 deg, servo 2 at 130 deg; 100 % (open) =
+# 315 / 310 deg. Bench check closed and open by eye before the next test.
+close_angle_deg = 20.0
 gear_ratio = 2.0
+servo2_offset_deg = 5.0
+servo1_direction = -1
+servo2_direction = -1
+valve_direction = -1
+pin1 = 15                      # Jetson BOARD pin, servo 1 (lead)
+pin2 = 32                      # Jetson BOARD pin, servo 2. Moved from 33 on 2026-11-05.
+# Servo electrical range, mtv_servo.py Servo(hz=333, low=500, high=2500, range=355).
 servo_range_deg = 355.0
 pwm_hz = 333.0
 pulse_min_us = 500.0
 pulse_max_us = 2500.0
-full_open_deg = 90.0
-servo2_offset_deg = 0.0        # every legacy script passes servo2_offset=0
-# Startup re-home, as procedure.py: command(-40) [past the closed stop], wait 3 s, then closed.
-home_valve_deg = -40.0
-home_hold_s = 3.0
+full_open_deg = 90.0           # procedure.py percent_to_angle(angle_limit=90)
+# No startup homing. The legacy -40 deg "drive past the closed stop" re-home was removed from
+# procedure.py on 2026-10-09; gs-stand commands 0 % (closed) once at startup and never drives
+# past the calibrated stroke.
 
 [mtv.sysfs]
-# /sys/class/pwm/pwmchip<chip>/pwm<channel>. Orin Nano BOARD pin 15 and 33 map to different
-# PWM controllers depending on carrier board and pinmux; the values below are a guess for a
-# stock Orin Nano devkit (pin 15 -> 3280000.pwm, pin 33 -> 32a0000.pwm). Verify with:
+# /sys/class/pwm/pwmchip<chip>/pwm<channel>. The chip numbers depend on carrier board and
+# pinmux and are NOT verified on the stand. Jetson.GPIO's JETSON_ORIN_NANO table maps BOARD
+# pin 15 -> 3280000.pwm and pin 32 -> 32c0000.pwm (pin 33, the old servo 2, was 32a0000.pwm).
+# Find the chip numbers with:
 #   for c in /sys/class/pwm/pwmchip*; do echo "$c -> $(readlink -f $c/device)"; done
-# and Jetson.GPIO's gpio_pin_data.py (JETSON_ORIN_NANO table, "pwm chip dir" column).
-servo1 = { chip = 3, channel = 0 }   # BOARD pin 15
-servo2 = { chip = 1, channel = 0 }   # BOARD pin 33
+servo1 = { chip = 3, channel = 0 }   # BOARD pin 15 (guess, verify)
+servo2 = { chip = 4, channel = 0 }   # BOARD pin 32 (guess, verify)
 
 [mtv.python]
 python = "python3"
 helper = "stand/mtv_helper.py"               # repo-relative
-legacy_dir = "stand/legacy-python"     # where mtv_module.py / mtv_servo.py live
-pin1 = 15                                    # Procedure(pin1=15, pin2=33), BOARD numbering
-pin2 = 33
+legacy_dir = "stand/legacy-python"           # where mtv_module.py / mtv_servo.py live
 
 [logging]
 dir = "logs"                   # logs/stand-<utc>.csv per run, append-only, never overwritten

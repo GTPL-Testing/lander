@@ -60,7 +60,7 @@ sudo groupadd -f gpio && sudo usermod -aG gpio,dialout $USER   # PWM pins and /d
 Bench-check the servo path without gs-stand:
 
 ```sh
-echo -e "0\n20\n0\nquit" | python3 stand/mtv_helper.py --legacy-dir stand/legacy-python
+printf '0\n20\n0\nquit\n' | python3 stand/mtv_helper.py --legacy-dir stand/legacy-python --config stand/config.toml
 ```
 
 ### Stable serial names
@@ -96,13 +96,21 @@ uses them correctly and logs a warning.
   pin muxed to PWM (`sudo /opt/nvidia/jetson-io/jetson-io.py`) and the chip/channel per servo
   in `[mtv.sysfs]`. To find them: `for c in /sys/class/pwm/pwmchip*; do echo "$c ->
   $(readlink -f $c/device)"; done` and compare with the `pwm chip dir` column for
-  `JETSON_ORIN_NANO` in Jetson.GPIO's `gpio_pin_data.py` (BOARD pin 15 and 33). Write access:
+  `JETSON_ORIN_NANO` in Jetson.GPIO's `gpio_pin_data.py` (BOARD pin 15 and 32). The chip numbers
+  in `config.toml` are unverified guesses. Write access:
   `sudo chmod -R a+rw /sys/class/pwm/pwmchip*/` or a udev rule.
 - `none`: logs the servo pulse widths.
 
-Geometry (all in `[mtv]`, from the legacy classes): valve° = % / 100 × 90; servo° = (44 +
-valve°) × 2; pulse = 500 + 2000 × servo°/355 µs at 333 Hz. Startup re-homes to −40° for 3 s then
-0 %, like `procedure.py`.
+Calibration: `[mtv]` in `stand/config.toml` is the only source. Every backend uses it, the
+`python` backend passes it to `mtv_helper.py`, and the legacy `MTV.from_stand_config()` reads it.
+`stand/legacy-python/mtv_calibration.txt` is only what `calibrate_mtv.py` writes; copy a new
+calibration into `[mtv]` (a unit test fails while the two disagree). The mapping, from
+`mtv_module.py`, including the servo and valve direction flips, is written out in the config
+comments. 0 % is the calibrated closed end.
+
+There is no startup homing: gs-stand commands 0 % once when it starts (the legacy `-40°` re-home
+was removed from `procedure.py` on 2026-10-09). The helper exits on any out-of-range or failed
+command; gs-stand then raises a Critical event and refuses to Arm until the backend is healthy.
 
 ## Behaviour
 

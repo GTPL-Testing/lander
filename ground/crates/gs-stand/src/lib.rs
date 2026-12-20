@@ -71,7 +71,8 @@ pub struct App {
     next_status: Instant,
     ground_lost: bool,
     ground_seen: bool,
-    mtv_failed: bool,
+    /// Why the MTV backend is unusable, if it is. Arm is refused while this is set.
+    mtv_error: Option<String>,
     actuation_was_ok: bool,
 }
 
@@ -125,7 +126,17 @@ impl App {
         };
         let mut mtv = mtv;
         info!("MTV backend: {}", mtv.backend_name());
-        mtv.home(cfg.mtv.home_valve_deg, if opts.fake.is_some() { 0.0 } else { cfg.mtv.home_hold_s })?;
+        // No homing: one command to the calibrated closed end. The python backend's MTV
+        // constructor already starts both servos there; this makes the other backends match.
+        // A failure is kept (Arm is refused) and reported, never swallowed.
+        let mut mtv_error = None;
+        match mtv.set_percent(0.0).and_then(|()| mtv.health()) {
+            Ok(()) => info!("MTV commanded closed (0 %) at startup"),
+            Err(e) => {
+                error!("MTV startup command failed: {e:#}");
+                mtv_error = Some(format!("{e:#}"));
+            }
+        }
 
         let boards = BoardManager::new(factory, cfg.serial.clone(), cfg.loadcells.cell.clone());
         let stand = Stand::new(Rules {
@@ -170,7 +181,7 @@ impl App {
             next_status: now,
             ground_lost: false,
             ground_seen: false,
-            mtv_failed: false,
+            mtv_error,
             actuation_was_ok: false,
         })
     }
@@ -219,6 +230,9 @@ impl App {
                         self.link.ground_addr().map(|a| a.to_string()).unwrap_or_default()
                     ),
                 );
+                if let Some(e) = self.mtv_error.clone() {
+                    self.event(Severity::Critical, format!("MTV backend failed: {e}"));
+                }
             }
             if matches!(cmd.kind, CommandKind::Heartbeat) {
                 continue;
@@ -274,9 +288,9 @@ impl App {
 
         // 5. MTV backend health.
         if let Err(e) = self.mtv.health() {
-            if !self.mtv_failed {
-                self.mtv_failed = true;
-                self.event(Severity::Critical, format!("MTV backend failed: {e}"));
+            if self.mtv_error.is_none() {
+                self.mtv_error = Some(format!("{e:#}"));
+                self.event(Severity::Critical, format!("MTV backend failed: {e:#}"));
             }
         }
 
@@ -362,15 +376,20 @@ impl App {
                 }
                 Effect::Mtv(p) => match self.mtv.set_percent(p) {
                     Ok(()) => {
-                        self.mtv_failed = false;
+                        // A write into a dead helper's pipe can still succeed; only health
+                        // clears a failure.
+                        if self.mtv_error.is_some() && self.mtv.health().is_ok() {
+                            self.mtv_error = None;
+                            self.event(Severity::Info, "MTV backend recovered".into());
+                        }
                         self.log_row("mtv", &format!("{p:.2}"));
                     }
                     Err(err) => {
-                        error!("MTV set {p} %: {err}");
-                        if !self.mtv_failed {
-                            self.mtv_failed = true;
-                            self.event(Severity::Critical, format!("MTV command failed: {err}"));
+                        error!("MTV set {p} %: {err:#}");
+                        if self.mtv_error.is_none() {
+                            self.mtv_error = Some(format!("{err:#}"));
                         }
+                        self.event(Severity::Critical, format!("MTV command {p:.1} % failed: {err:#}"));
                     }
                 },
                 Effect::Event(sev, text) => self.event(sev, text),

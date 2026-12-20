@@ -6,8 +6,10 @@ import math
 import time
 from mtv_servo import Servo
 from procedure_io import cleanup
-from mtv_calibration import DEFAULT_CALIBRATION, load_calibration
+from mtv_calibration import DEFAULT_CALIBRATION, load_calibration, load_stand_config
 
+# Code defaults for calibrate_mtv.py --defaults and bare MTV(pin1, pin2). They are NOT the stand's
+# calibration: that is [mtv] in stand/config.toml, used through MTV.from_stand_config().
 DEFAULT_CLOSE_ANGLE = 44.0
 DEFAULT_SERVO2_OFFSET = 0.0
 DEFAULT_SERVO1_DIRECTION = 1
@@ -20,6 +22,13 @@ DEFAULT_SERVO_RANGE = 355
 class MTV:
     # Pins 15, 32, and 33 are pwm enabled
     # Pins 6, 34, and 39 are ground
+    @classmethod
+    def from_stand_config(cls, path=None, **overrides):
+        """The stand's MTV calibration from [mtv] in stand/config.toml (pins included)."""
+        settings = load_stand_config(path)
+        settings.update(overrides)
+        return cls(**settings)
+
     @classmethod
     def from_calibration(cls, path=DEFAULT_CALIBRATION, **overrides):
         settings = load_calibration(path)

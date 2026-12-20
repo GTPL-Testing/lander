@@ -6,16 +6,22 @@ import serial
 import csv
 import math
 import time
+from mtv_calibration import load_stand_config
 from mtv_module import MTV, Angle_Profile, PFS_Profile
 from click_checks import manual_control
 from procedure_io import read_line, send_command, shutdown, terminal_input, wait_for_message, wait_for_start
 
 class Procedure:
     # 0 degrees is closed; 90 degrees is open.
-    def __init__(self, angle_profile, pfs_profile, pin1=15, pin2=33, servo2_offset=None, daq_sync_pin=12, debug=False,
+    def __init__(self, angle_profile, pfs_profile, pin1=None, pin2=None, servo2_offset=None, daq_sync_pin=12, debug=False,
                  start_pin=None, setup_timeout=30, actuation_port="/dev/ttyACM0", loadcell_port="/dev/ttyACM1"):
-        if start_pin in (pin1, pin2):
-            raise ValueError("Start pin conflicts with a servo pin")
+        # MTV calibration and pins come from [mtv] in stand/config.toml; arguments override it.
+        overrides = {key: value for key, value in (("pin1", pin1), ("pin2", pin2), ("servo2_offset", servo2_offset))
+                     if value is not None}
+        if start_pin is not None:
+            pins = {**load_stand_config(), **overrides}
+            if start_pin in (pins["pin1"], pins["pin2"]):
+                raise ValueError("Start pin conflicts with a servo pin")
         self.ACTUATION_SERIAL_PORT = actuation_port
         self.LOADCELL_SERIAL_PORT = loadcell_port
         self.BAUD_RATE = 115200
@@ -27,7 +33,7 @@ class Procedure:
         self.debug = debug
         self.angle_profile = angle_profile
         try:
-            self.mtv = MTV(pin1, pin2, servo2_offset=servo2_offset)
+            self.mtv = MTV.from_stand_config(**overrides)
             self.actuation_ser = serial.Serial(self.ACTUATION_SERIAL_PORT, self.BAUD_RATE, timeout=0.05, write_timeout=1)
             self.actuation_ser.setDTR(False)
             time.sleep(0.1)

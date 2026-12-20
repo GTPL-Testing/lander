@@ -45,6 +45,28 @@ DEFAULT_GEAR_RATIO = 2
 DEFAULT_SERVO_RANGE = 355
 """
 
+STAND_CONFIG = """[udp]
+port = 8889
+
+[mtv]
+backend = "auto"
+close_angle_deg = 20.0
+gear_ratio = 2.0
+servo2_offset_deg = 5.0
+servo1_direction = -1
+servo2_direction = -1
+valve_direction = -1
+pin1 = 15                      # comment
+pin2 = 32
+servo_range_deg = 355.0
+
+[mtv.sysfs]
+servo1 = { chip = 3, channel = 0 }
+
+[mtv.python]
+python = "python3"
+"""
+
 
 class Clock:
     def __init__(self):
@@ -564,14 +586,23 @@ class HardwareTests(unittest.TestCase):
         gpio.setup.assert_not_called()
         gpio.PWM.assert_not_called()
 
-    def test_shared_calibration_defaults_reach_both_procedure_runners(self):
-        with patch.object(mtv_module, "DEFAULT_CLOSE_ANGLE", 50), patch.object(mtv_module, "DEFAULT_SERVO2_OFFSET", 3):
-            for module in (procedure, rcs_procedure):
-                with self.subTest(module=module.__name__):
-                    runner, ports, _ = self.make_runner(module)
-                    self.pwms[-2].start.assert_called_once_with(runner.mtv.servo1._get_pwm(100))
-                    self.pwms[-1].start.assert_called_once_with(runner.mtv.servo2._get_pwm(103))
-                    runner.shutdown()
+    def write_stand_config(self, body):
+        path = self.output_path.with_name("config.toml")
+        path.write_text(body, encoding="utf-8")
+        self.stack.enter_context(patch.object(mtv_calibration, "STAND_CONFIG", path))
+        return path
+
+    def test_stand_config_reaches_both_procedure_runners(self):
+        self.write_stand_config(STAND_CONFIG.replace("close_angle_deg = 20.0", "close_angle_deg = 50.0")
+                                .replace("servo2_offset_deg = 5.0", "servo2_offset_deg = 3.0")
+                                .replace("valve_direction = -1", "valve_direction = 1"))
+        for module in (procedure, rcs_procedure):
+            with self.subTest(module=module.__name__):
+                runner, ports, _ = self.make_runner(module)
+                self.pwms[-2].start.assert_called_once_with(runner.mtv.servo1._get_pwm(255))
+                self.pwms[-1].start.assert_called_once_with(runner.mtv.servo2._get_pwm(252))
+                self.assertEqual([call.args[0] for call in gpio.setup.call_args_list[-2:]], [15, 32])
+                runner.shutdown()
 
     def test_calibration_adjusts_follower_alone_then_moves_pair_with_offset(self):
         lead, follower = Mock(), Mock()
@@ -697,17 +728,49 @@ class HardwareTests(unittest.TestCase):
                 mtv_module.MTV(15, 33, **kwargs)
         gpio.setup.assert_not_called()
 
-    def test_direction_defaults_reach_both_runners(self):
-        with patch.multiple(mtv_module, DEFAULT_CLOSE_ANGLE=50, DEFAULT_SERVO2_OFFSET=3,
-                            DEFAULT_SERVO1_DIRECTION=-1, DEFAULT_SERVO2_DIRECTION=-1):
-            for module in (procedure, rcs_procedure):
-                with self.subTest(module=module.__name__):
-                    runner, _, _ = self.make_runner(module)
-                    with patch.object(runner.mtv.servo1, "command") as lead, patch.object(runner.mtv.servo2, "command") as follower:
-                        runner.mtv.command(90)
-                        lead.assert_called_once_with(75)
-                        follower.assert_called_once_with(72)
-                    runner.shutdown()
+    def test_stand_config_directions_reach_both_runners(self):
+        self.write_stand_config(STAND_CONFIG.replace("close_angle_deg = 20.0", "close_angle_deg = 50.0")
+                                .replace("servo2_offset_deg = 5.0", "servo2_offset_deg = 3.0")
+                                .replace("valve_direction = -1", "valve_direction = 1"))
+        for module in (procedure, rcs_procedure):
+            with self.subTest(module=module.__name__):
+                runner, _, _ = self.make_runner(module)
+                with patch.object(runner.mtv.servo1, "command") as lead, patch.object(runner.mtv.servo2, "command") as follower:
+                    runner.mtv.command(90)
+                    lead.assert_called_once_with(75)
+                    follower.assert_called_once_with(72)
+                runner.shutdown()
+
+    def test_shipped_stand_config_matches_the_saved_calibration(self):
+        saved = mtv_calibration.load_calibration(mtv_calibration.DEFAULT_CALIBRATION)
+        saved.pop("valve")
+        self.assertEqual(mtv_calibration.load_stand_config(), saved)
+
+    def test_shipped_stand_config_closes_at_zero(self):
+        mtv = mtv_module.MTV.from_stand_config()
+        with patch.object(mtv.servo1, "command") as lead, patch.object(mtv.servo2, "command") as follower:
+            mtv.command(0)
+            mtv.command(90)
+        self.assertEqual([call.args[0] for call in lead.call_args_list], [135, 315])
+        self.assertEqual([call.args[0] for call in follower.call_args_list], [130, 310])
+
+    def test_stand_config_reader_works_without_tomllib(self):
+        real_import = __import__
+
+        def no_tomllib(name, *args, **kwargs):
+            if name == "tomllib":
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
+
+        expected = mtv_calibration.load_stand_config()
+        with patch("builtins.__import__", side_effect=no_tomllib):
+            self.assertEqual(mtv_calibration.load_stand_config(), expected)
+
+    def test_stand_config_rejects_missing_or_invalid_settings(self):
+        for body in (STAND_CONFIG.replace("pin2 = 32", ""), STAND_CONFIG.replace("valve_direction = -1", "valve_direction = 0"),
+                     STAND_CONFIG.replace("pin2 = 32", "pin2 = 15"), "[udp]\nport = 1\n"):
+            with self.subTest(body=body[:40]), self.assertRaises(ValueError):
+                mtv_calibration.load_stand_config(self.write_stand_config(body))
 
     def test_flipping_directions_at_zero_mirrors_each_servo_immediately(self):
         lead, follower = Mock(), Mock()

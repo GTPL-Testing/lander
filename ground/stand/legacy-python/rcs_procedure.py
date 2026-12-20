@@ -5,16 +5,22 @@ import Jetson.GPIO as GPIO
 import serial
 import csv
 import time
+from mtv_calibration import load_stand_config
 from mtv_module import MTV, PFS_Profile
 from click_checks import manual_control
 from procedure_io import read_line, send_command, shutdown, terminal_input, wait_for_message, wait_for_start
 
 class RCS_Procedure:
     # 0 degrees is closed; 90 degrees is open.
-    def __init__(self, pfs_profile, pin1=15, pin2=33, servo2_offset=None, debug=False,
+    def __init__(self, pfs_profile, pin1=None, pin2=None, servo2_offset=None, debug=False,
                  start_pin=None, setup_timeout=30, actuation_port="/dev/ttyACM0", loadcell_port="/dev/ttyACM1"):
-        if start_pin in (pin1, pin2):
-            raise ValueError("Start pin conflicts with a servo pin")
+        # MTV calibration and pins come from [mtv] in stand/config.toml; arguments override it.
+        overrides = {key: value for key, value in (("pin1", pin1), ("pin2", pin2), ("servo2_offset", servo2_offset))
+                     if value is not None}
+        if start_pin is not None:
+            pins = {**load_stand_config(), **overrides}
+            if start_pin in (pins["pin1"], pins["pin2"]):
+                raise ValueError("Start pin conflicts with a servo pin")
         self.ACTUATION_SERIAL_PORT = actuation_port
         self.LOADCELL_SERIAL_PORT = loadcell_port
         self.BAUD_RATE = 115200
@@ -25,7 +31,7 @@ class RCS_Procedure:
         self.pfs_profile = pfs_profile
         self.debug = debug
         try:
-            self.mtv = MTV(pin1, pin2, servo2_offset=servo2_offset)
+            self.mtv = MTV.from_stand_config(**overrides)
             self.actuation_ser = serial.Serial(self.ACTUATION_SERIAL_PORT, self.BAUD_RATE, timeout=0.05, write_timeout=1)
             self.actuation_ser.setDTR(False)
             time.sleep(0.1)
@@ -118,7 +124,7 @@ def main():
 
     pfs_profile = PFS_Profile(pfs_commands)
 
-    procedure = RCS_Procedure(pfs_profile, 15, 33, debug=True)
+    procedure = RCS_Procedure(pfs_profile, debug=True)
     procedure.run()
 
 if __name__ == "__main__":

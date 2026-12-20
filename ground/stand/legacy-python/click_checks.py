@@ -50,7 +50,7 @@ def main():
     BAUD_RATE = 115200
     actuation_ser = loadcell_ser = mtv = None
     try:
-        mtv = MTV(15, 33)
+        mtv = MTV.from_stand_config()
         actuation_ser = serial.Serial(ACTUATION_SERIAL_PORT, BAUD_RATE, timeout=0.05, write_timeout=1)
         actuation_ser.setDTR(False)
         time.sleep(0.1)
