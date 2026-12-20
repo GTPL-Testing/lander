@@ -68,3 +68,8 @@ serialport = { version = "4", default-features = false }
 # The Estimation test program flies simulated missions; unoptimized it takes over a minute.
 [profile.dev.package.Estimation]
 opt-level = 3
+
+# firmware/ pins Estimation from the old monoprop-flight-software repository. Host builds that pull in
+# firmware crates (flight/ground-control -> firmware/common) use the in-tree canonical crate instead.
+[patch."https://github.com/Propulsive-Landers-GT/monoprop-flight-software.git"]
+Estimation = { path = "crates/estimation" }

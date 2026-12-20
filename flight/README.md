@@ -25,3 +25,10 @@ Monoprop vehicle integration.
 
 Libraries this integrates: [`navigation`](../navigation), [`control`](../control), [`guidance`](../guidance), [`simulations`](../simulations).
 Hardware it runs on: [`monoprop-firmware`](../monoprop-firmware), [`monoprop-electronics`](../monoprop-electronics).
+
+## Prototype ground station
+
+See [ground-control/README.md](ground-control/README.md) for the
+ESP32/Teensy connection, startup commands, provisional vehicle configuration,
+Lossless/MPC integration and tests. Ground imports the exact shared packet
+definitions from firmware/common.

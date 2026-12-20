@@ -3,18 +3,8 @@
 version = 4
 
 [[package]]
-name = "Common"
-version = "0.1.0"
-dependencies = [
- "embedded-hal 0.2.7",
- "embedded-io 0.7.1",
- "serde",
- "teensy4-bsp",
-]
-
-[[package]]
 name = "Estimation"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "nalgebra",
 ]
@@ -23,15 +13,16 @@ dependencies = [
 name = "GroundControl"
 version = "0.1.0"
 dependencies = [
- "Common",
  "anyhow",
  "crossbeam-channel",
- "ndarray 0.15.6",
- "ndarray-linalg",
- "openblas-src",
+ "monoprop-common",
+ "monoprop-teensy41-firmware",
  "optimization_engine",
  "postcard",
+ "rust_lossless",
  "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -827,6 +818,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-polyfill"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cf2bce30dfe09ef0bfaef228b9d414faaf7e563035494d7fe092dba54b300f4"
+dependencies = [
+ "critical-section",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1051,6 +1051,12 @@ name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
+name = "bbqueue"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3baa8859d1a4c7411039a75c0599a4640ef1c9a8fc811e4325b00e6cfe0a55"
 
 [[package]]
 name = "bigdecimal"
@@ -1881,6 +1887,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "cortex-m-rt"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1f0f27b7ecbb9fad6702c8764d11d0b7245437de1575e34e39b2af95382f096"
+dependencies = [
+ "cortex-m-rt-macros",
+]
+
+[[package]]
+name = "cortex-m-rt-macros"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05cf9e0f899304705b85fda7b178fc383f2529ec2479693248b600e530d2327a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3204,12 +3230,6 @@ name = "embedded-io"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
-
-[[package]]
-name = "embedded-io"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9eb1aa714776b75c7e67e1da744b81a129b3ff919c8712b5e1b32252c1f07cc7"
 
 [[package]]
 name = "encode_unicode"
@@ -4768,6 +4788,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5108d53a46ea11a07bfa9adaff812a80a7514e3902cf301605ab82e0ae0cc2f6"
 
 [[package]]
+name = "imxrt-log"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f9711a9eaeb920ab0f7df6b1692251394ddea5e4af88cc4762d51259321749e"
+dependencies = [
+ "bbqueue",
+ "critical-section",
+ "imxrt-usbd",
+ "log",
+ "usb-device",
+ "usbd-serial",
+]
+
+[[package]]
 name = "imxrt-ral"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4775,6 +4809,16 @@ checksum = "42c08149339534f16efaf645a7218a822dcfa4d102a788c1d09fd23d8f7420a9"
 dependencies = [
  "cortex-m",
  "ral-registers",
+]
+
+[[package]]
+name = "imxrt-rt"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e29fb42a35a4b252c73be26c49b4746ed44e76b87490bc1d5300ede7f57e4dfe"
+dependencies = [
+ "cfg-if",
+ "cortex-m-rt",
 ]
 
 [[package]]
@@ -5680,6 +5724,42 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "monoprop-common"
+version = "0.1.0"
+dependencies = [
+ "monoprop-flight-core",
+ "serde",
+]
+
+[[package]]
+name = "monoprop-flight-core"
+version = "0.1.0"
+dependencies = [
+ "Estimation",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "monoprop-teensy41-firmware"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "embedded-hal 0.2.7",
+ "imxrt-log",
+ "log",
+ "monoprop-common",
+ "monoprop-flight-core",
+ "panic-halt",
+ "postcard",
+ "rtic",
+ "rtic-monotonics",
+ "teensy4-bsp",
+ "teensy4-panic",
 ]
 
 [[package]]
@@ -6735,6 +6815,12 @@ name = "owo-colors"
 version = "4.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87951d615e539b79093477ecd12fd25e8870d41a7f842dfb76bbda747f971117"
+
+[[package]]
+name = "panic-halt"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a513e167849a384b7f9b746e517604398518590a9142f4846a32e3c2a4de7b11"
 
 [[package]]
 name = "parking"
@@ -9813,6 +9899,72 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
+name = "rtic"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "373a07d594255d32df5bf7d140c51cf215082aacf29665d7b6a0e318c321853d"
+dependencies = [
+ "cortex-m",
+ "critical-section",
+ "portable-atomic",
+ "rtic-core",
+ "rtic-macros",
+]
+
+[[package]]
+name = "rtic-common"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0d902a2dd9170ab8b810ac510de57f55b14eeb14c5323898d4c874f4c7ed4e4"
+dependencies = [
+ "critical-section",
+ "portable-atomic",
+]
+
+[[package]]
+name = "rtic-core"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9369355b04d06a3780ec0f51ea2d225624db777acbc60abd8ca4832da5c1a42"
+
+[[package]]
+name = "rtic-macros"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60ff622649d3c9ffb692a9aa13d1d54fb88923ea43dcf12c09af3371b054f92b"
+dependencies = [
+ "indexmap",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "rtic-monotonics"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "058c2397dbd5bb4c5650a0e368c3920953e458805ff5097a0511b8147b3619d7"
+dependencies = [
+ "atomic-polyfill",
+ "cfg-if",
+ "cortex-m",
+ "embedded-hal 1.0.0",
+ "fugit",
+ "rtic-time",
+]
+
+[[package]]
+name = "rtic-time"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75b232e7aebc045cfea81cdd164bc2727a10aca9a4568d406d0a5661cdfd0f19"
+dependencies = [
+ "critical-section",
+ "futures-util",
+ "rtic-common",
+]
+
+[[package]]
 name = "rust-ekf"
 version = "0.1.0"
 dependencies = [
@@ -10710,6 +10862,7 @@ dependencies = [
  "cortex-m",
  "imxrt-hal",
  "imxrt-ral",
+ "imxrt-rt",
  "teensy4-fcb",
  "teensy4-pins",
 ]
@@ -10721,6 +10874,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8007b6d680b853afd7aa5a4b2be509efac0b5063698a87f274206955afbf1d0f"
 dependencies = [
  "imxrt-boot-gen",
+]
+
+[[package]]
+name = "teensy4-panic"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c733a579f17557d093df6714a57d61841e9cbaa222384ca7ee1fbb334888c20"
+dependencies = [
+ "log",
 ]
 
 [[package]]
@@ -11540,6 +11702,17 @@ name = "usb-device"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f6cc3adc849b5292b4075fc0d5fdcf2f24866e88e336dd27a8943090a520508"
+
+[[package]]
+name = "usbd-serial"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db75519b86287f12dcf0d171c7cf4ecc839149fe9f3b720ac4cfce52959e1dfe"
+dependencies = [
+ "embedded-hal 0.2.7",
+ "nb 0.1.3",
+ "usb-device",
+]
 
 [[package]]
 name = "usvg"

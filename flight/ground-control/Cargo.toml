@@ -3,16 +3,24 @@ name = "GroundControl"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "ground_control"
+
+[[bin]]
+name = "GroundControl"
+path = "src/main.rs"
+
 [dependencies]
 serde = { workspace = true, features = ["std"] }
 postcard = { workspace = true, features = ["use-std"] }
 anyhow.workspace = true
 crossbeam-channel = "0.5"
 optimization_engine.workspace = true
-ndarray.workspace = true
-ndarray-linalg.workspace = true
-openblas-src.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rust_lossless.workspace = true
+# Exact wire types used by the prototype flight computer (firmware/common, no_std, host-buildable).
+monoprop-common = { path = "../../firmware/common" }
 
-# Shared telemetry structs for the legacy Monoprop wire format. Still lives in the archived
-# legacy/ tree; it pulls in teensy4-bsp, which happens to build on the host.
-Common = { path = "../../legacy/Monoprop/Common" }
+[dev-dependencies]
+monoprop-teensy41-firmware = { path = "../../firmware/teensy41-firmware" }
