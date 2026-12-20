@@ -9788,6 +9788,7 @@ dependencies = [
  "rerun",
  "rust_lossless",
  "serde",
+ "vehicle",
 ]
 
 [[package]]

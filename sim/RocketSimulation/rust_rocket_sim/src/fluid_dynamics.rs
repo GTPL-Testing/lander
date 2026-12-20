@@ -545,7 +545,7 @@ impl ThermoFluidSolver {
             }
         };
 
-        // 3. Mass tracking — oxidizer consumed (never more than the tank holds, see step 1)
+        // 3. Mass tracking: oxidizer consumed (never more than the tank holds, see step 1)
         let new_n2o_mass = (n2o_mass - fr_sol.mdot_ox * dt).max(0.0);
         
         // 4. Nitrogen mass balance
