@@ -24,7 +24,21 @@ pio device monitor --baud 115200
 
 Connect the ESP32 using a USB data cable. If PlatformIO does not detect the correct serial port, specify `upload_port` and `monitor_port` in `platformio.ini`.
 
-All communication settings are defined near the top of `src/main.cpp`. Changes require rebuilding and uploading the firmware.
+Before the first build, copy `include/bridge_secrets.example.h` to
+`include/bridge_secrets.h` (gitignored) and set the Wi-Fi SSID, password and
+the ground station IP there. The build stops with an error if the file is
+missing. The ground IP can also be given as a build flag
+(`-DBRIDGE_GROUND_IP=192,168,1,100`).
+
+Only UDP packets whose source address is that ground IP are forwarded to the
+Teensy; everything else is dropped and counted as `rejectedSender` in the
+diagnostics. Telemetry is sent only to that address. The old option to learn
+the ground address from whoever sends a packet has been removed.
+
+The PlatformIO platform is pinned (`espressif32@6.13.0`, Arduino-ESP32 2.0.17)
+so a rebuild does not silently pick up a different core. The remaining
+communication settings are near the top of `src/main.cpp`. Changes require
+rebuilding and uploading the firmware.
 
 ### Windows Monitors (Including WSL Builds)
 
@@ -113,7 +127,7 @@ does not execute sensor fusion or a controller on the computer.
 
 An open UDP port alone does not establish Wi-Fi. Until real Wi-Fi credentials,
 ESP32 network settings, and the Windows Wi-Fi adapter's telemetry destination
-address are configured in `src/main.cpp` and flashed, the receiver will wait.
+address are configured in `include/bridge_secrets.h` and flashed, the receiver will wait.
 Even after connection, this bridge sends telemetry only when the Teensy supplies
 UART frames; it does not transmit Wi-Fi heartbeats. A local receiver test is not
 an end-to-end radio or flight-controller test.
@@ -234,7 +248,9 @@ These settings match the existing Monoprop implementation where possible. Values
 | Maximum UDP payload | 1024 bytes |
 | UART packaging | Postcard COBS frames, terminated by `0x00` |
 
-Set the actual Wi-Fi SSID and password in `src/main.cpp` before testing.
+Set the actual Wi-Fi SSID, password and ground station IP in
+`include/bridge_secrets.h` before testing (see above). The ground station IP in
+that file is the only sender allowed to reach the Teensy.
 
 The ESP32 uses a static IP because the current `Monoprop/GroundControl` software sends commands to `192.168.1.50`. Verify that the router supports this network configuration and that the address is available.
 
