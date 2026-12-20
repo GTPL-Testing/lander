@@ -119,6 +119,24 @@ impl ThermoFluidParameters {
     }
 }
 
+impl ThermoFluidParameters {
+    /// Inner radius of the N2O run tank [m]. The one tank size every model uses.
+    pub fn tank_radius(&self) -> f64 {
+        self.tank_d / 2.0
+    }
+
+    /// Inner length of the N2O run tank, from its volume and diameter [m].
+    pub fn tank_length(&self) -> f64 {
+        self.runtank_vol / (PI * self.tank_radius().powi(2))
+    }
+
+    /// Fuel grain mass for a given port diameter [kg]. Zero once the port reaches the grain OD.
+    pub fn fuel_grain_mass(&self, port_d: f64) -> f64 {
+        let port_d = port_d.min(self.fuel_od);
+        self.rho_f * (PI / 4.0) * (self.fuel_od.powi(2) - port_d.powi(2)) * self.fuel_length
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ThermoFluidSolver {
     pub parameters: ThermoFluidParameters,
@@ -148,6 +166,41 @@ impl ThermoFluidSolver {
     pub fn default() -> Self {
         let params = ThermoFluidParameters::default();
         Self::new(params)
+    }
+
+    /// Liquid N2O density at the tank temperature [kg/m^3].
+    pub fn n2o_density(&self) -> f64 {
+        Self::interp1(&self.parameters.nitrous_iso.t_iso, &self.parameters.nitrous_iso.rho_iso, self.parameters.temp)
+    }
+
+    /// N2 density at the regulator set point and tank temperature [kg/m^3].
+    pub fn n2_density(&self) -> f64 {
+        Self::interp1(&self.parameters.nitrogen_iso.t_iso, &self.parameters.nitrogen_iso.rho_iso, self.parameters.temp)
+    }
+
+    /// Height of `n2o_mass` of liquid in the run tank [m].
+    pub fn n2o_level(&self, n2o_mass: f64) -> f64 {
+        let area = PI * self.parameters.tank_radius().powi(2);
+        (n2o_mass.max(0.0) / self.n2o_density() / area).min(self.parameters.tank_length())
+    }
+
+    /// Fuel grain mass at the current port diameter [kg].
+    pub fn fuel_grain_mass(&self) -> f64 {
+        self.parameters.fuel_grain_mass(self.parameters.port_d)
+    }
+
+    /// No flow this tick: the grain and port stay as they are.
+    fn no_flow(&self) -> FlowrateSolution {
+        FlowrateSolution {
+            thrust_realized: 0.0,
+            new_port_d: self.parameters.port_d,
+            fuel_mass: self.fuel_grain_mass(),
+            mdot_ox: 0.0,
+            pc_bar: 0.0,
+            of_ratio_realized: 0.0,
+            isp_realized: 0.0,
+            cstar_realized: 0.0,
+        }
     }
 
     pub fn flowrate_solver(
@@ -460,35 +513,21 @@ impl ThermoFluidSolver {
         // Interpolate N2 Density
         let rho_n2 = Self::interp1(&self.parameters.nitrogen_iso.t_iso, &self.parameters.nitrogen_iso.rho_iso, self.parameters.temp);
         
-        // 1. Calculate the required mass flow rate and resulting change in fuel grain
-        //    o_iso must be open for oxidizer to flow to the engine
-        let fr_sol = if o_iso_open {
+        // 1. Calculate the required mass flow rate and resulting change in fuel grain.
+        //    Nothing flows with o_iso closed, no thrust commanded, the grain burned through,
+        //    or less N2O in the tank than one tick at this flow rate (the residual stays).
+        let grain_left = self.parameters.port_d < self.parameters.fuel_od;
+        let fr_sol = if o_iso_open && thrust_commanded > 0.0 && grain_left && n2o_mass > 0.0 {
             match self.flowrate_solver(thrust_commanded, dt) {
-                Some(sol) => sol,
-                None => FlowrateSolution {
-                        thrust_realized: 0.0,
-                        new_port_d: self.parameters.port_d,
-                        fuel_mass: 0.0,
-                        mdot_ox: 0.0,
-                        pc_bar: 0.0,
-                        of_ratio_realized: 0.0,
-                        isp_realized: 0.0,
-                        cstar_realized: 0.0,
-                },
+                Some(sol) if sol.mdot_ox * dt <= n2o_mass => sol,
+                _ => self.no_flow(),
             }
         } else {
-            // o_iso is closed — no oxidizer flows, no thrust
-            FlowrateSolution {
-                thrust_realized: 0.0,
-                new_port_d: self.parameters.port_d,
-                fuel_mass: 0.0,
-                mdot_ox: 0.0,
-                pc_bar: 0.0,
-                of_ratio_realized: 0.0,
-                isp_realized: 0.0,
-                cstar_realized: 0.0,
-            }
+            self.no_flow()
         };
+        // The grain regresses: the next tick starts from the port this one burned out to
+        self.parameters.port_d = fr_sol.new_port_d.min(self.parameters.fuel_od);
+        let fr_sol = FlowrateSolution { fuel_mass: self.fuel_grain_mass(), ..fr_sol };
         
         // 2. Safely calculate the MTV angle with a Wide-Open-Throttle failsafe
         let ang_sol = if o_iso_open && fr_sol.mdot_ox > 0.0 {
@@ -506,36 +545,25 @@ impl ThermoFluidSolver {
             }
         };
 
-        // 3. Mass tracking — oxidizer consumed
-        let new_n2o_mass = n2o_mass - fr_sol.mdot_ox * dt;
+        // 3. Mass tracking — oxidizer consumed (never more than the tank holds, see step 1)
+        let new_n2o_mass = (n2o_mass - fr_sol.mdot_ox * dt).max(0.0);
         
         // 4. Nitrogen mass balance
         //    r_mv controls whether nitrogen flows from the storage tanks into the run tank
-        //    to maintain ~65 bar pressure as nitrous is consumed.
-        //
-        //    The ullage volume grows as N2O is consumed. Nitrogen must fill that volume
-        //    to hold the set-point pressure:
-        //      delta_m_n2 = (P_set * delta_V_ullage) / (R_specific_n2 * T)
-        //
-        //    R_specific for N2 = 296.8 J/(kg·K)
+        //    to maintain ~65 bar pressure as nitrous is consumed. With it open, the run tank
+        //    ullage holds N2 at the set-point density, so the N2 that fills the growing
+        //    ullage is exactly the increase in run-tank N2 and comes out of storage once.
         //    TODO: Update with actual regulator behavior / flow rate limits
         let r_specific_n2 = 296.8; // J/(kg·K)
         let p_set = self.parameters.p1_mpa * 1e6; // Convert MPa to Pa (65 bar = 6.5 MPa)
 
         let new_n2_mass_runtank;
-        let mut new_n2_mass_storagetanks;
+        let new_n2_mass_storagetanks;
 
         if r_mv_open {
-            // Nitrogen flows in to maintain constant pressure as nitrous depletes
-            let v_ullage_old = self.parameters.runtank_vol - n2o_mass / rho_n2o;
-            let v_ullage_new = self.parameters.runtank_vol - new_n2o_mass / rho_n2o;
-            let delta_v_ullage = (v_ullage_new - v_ullage_old).max(0.0);
-
-            // Mass of N2 needed to fill the new ullage at set pressure
-            let delta_m_n2 = (p_set * delta_v_ullage) / (r_specific_n2 * self.parameters.temp);
-
-            new_n2_mass_runtank = (self.parameters.runtank_vol - new_n2o_mass / rho_n2o) * rho_n2;
-            new_n2_mass_storagetanks = (n2_mass_total - new_n2_mass_runtank - delta_m_n2).max(0.0);
+            // Storage cannot give more than it has
+            new_n2_mass_runtank = ((self.parameters.runtank_vol - new_n2o_mass / rho_n2o) * rho_n2).min(n2_mass_total);
+            new_n2_mass_storagetanks = n2_mass_total - new_n2_mass_runtank;
         } else {
             // r_mv closed — masses are conserved; pressure drops naturally as ullage expands.
             // The ideal gas law at the PT tap point (below) captures the pressure change.
@@ -554,8 +582,7 @@ impl ThermoFluidSolver {
         }
 
         // 6. Calculate Nitrous fluid level
-        let tank_cross_sectional_area = std::f64::consts::PI * (self.parameters.tank_d / 2.0).powi(2);
-        let new_n2o_level = (new_n2o_mass / rho_n2o) / tank_cross_sectional_area;
+        let new_n2o_level = self.n2o_level(new_n2o_mass);
 
         // ── Pressure transducer tap-point calculations ──────────────────────
         //

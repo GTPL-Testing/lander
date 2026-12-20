@@ -279,16 +279,24 @@ impl Rocket {
         let angular_velocity = Vector3::new(0.0, 0.0, 0.0);
         let angular_acceleration = Vector3::new(0.0, 0.0, 0.0);
 
+        // The propellant state starts where the fluid model says it is: the run tank geometry,
+        // liquid level, ullage N2 and fuel grain all come from ThermoFluidParameters.
+        let thermo_fluid_solver = ThermoFluidSolver::default();
+        let total_nitrogen_mass = 5.0;
+        let starting_nitrous_mass = 16.0;
+
         let frame_mass = 15.66;
         let nitrogen_tank_empty_mass = 15.6;
-        let starting_nitrogen_mass = 5.0;
         let nitrogen_tank_offset = Vector3::new(-0.02, -0.01, 0.76);
         let nitrous_tank_empty_mass = 15.86;
-        let starting_pressurizing_nitrogen_mass = 0.0;
-        let starting_nitrous_mass = 16.0;
+        // The run tank ullage is at the regulator set point before launch; the rest is in storage
+        let ullage_volume = thermo_fluid_solver.parameters.runtank_vol
+            - starting_nitrous_mass / thermo_fluid_solver.n2o_density();
+        let starting_pressurizing_nitrogen_mass = ullage_volume * thermo_fluid_solver.n2_density();
+        let starting_nitrogen_mass = total_nitrogen_mass - starting_pressurizing_nitrogen_mass;
         let nitrous_tank_offset = Vector3::new(-0.02, -0.01, 0.592);
         let tvc_module_empty_mass = 8.76;
-        let starting_fuel_grain_mass = 3.0;
+        let starting_fuel_grain_mass = thermo_fluid_solver.fuel_grain_mass();
         let frame_com_to_gimbal = Vector3::new(-0.02, -0.01, -0.24);
         let gimbal_to_tvc_com = Vector3::new(0.0, 0.0, -0.25);
         
@@ -301,9 +309,9 @@ impl Rocket {
         let wet_nitrogen_moi = Matrix3::new(1.0075, 0.0, 0.0,
                                             0.0, 1.0075, 0.0,
                                             0.0, 0.0, 1.055);
-        let nitrous_tank_radius = 0.15;
-        let nitrous_tank_length = 0.75;
-        let nitrous_level = 0.85 * 0.75;
+        let nitrous_tank_radius = thermo_fluid_solver.parameters.tank_radius();
+        let nitrous_tank_length = thermo_fluid_solver.parameters.tank_length();
+        let nitrous_level = thermo_fluid_solver.n2o_level(starting_nitrous_mass);
         let dry_nitrous_moi = Matrix3::new(1.31, 0.0, 0.0,
                                             0.0, 1.31, 0.0,
                                             0.0, 0.0, 0.21);
@@ -340,7 +348,6 @@ impl Rocket {
         let o_vnt = Valve::new(false);     // Closed: only opens to relieve excess pressure
 
         let slosh_model = SloshModel::default();
-        let thermo_fluid_solver = ThermoFluidSolver::default();
 
         let com_to_ground = Vector3::new(0.0, 0.0, -1.5);
 
@@ -866,13 +873,59 @@ mod mass_property_tests {
     use super::*;
 
     #[test]
-    fn default_vehicle_has_expected_mass_and_inertia() {
+    fn default_vehicle_has_expected_mass() {
         let rocket = Rocket::default();
-        assert!((rocket.get_mass() - 79.88).abs() < 1e-10);
+        let fuel = ThermoFluidSolver::default().fuel_grain_mass();
+        assert!((fuel - 3.0216).abs() < 1e-3, "fuel grain {fuel}");
+        // 5 kg N2 (storage plus run-tank ullage), 16 kg N2O, the fuel grain
+        assert!((rocket.get_mass() - (55.88 + 5.0 + 16.0 + fuel)).abs() < 1e-10);
         assert!((rocket.get_dry_mass() - 55.88).abs() < 1e-10);
-        let properties = rocket.mass_properties;
-        assert!((properties.center_of_mass_m.z - 0.3487070605908864).abs() < 1e-10);
-        assert!((properties.inertia_kg_m2[(0, 0)] - 25.600441).abs() < 1e-6);
+        assert!((rocket.nitrogen_mass + rocket.pressurizing_nitrogen_mass - 5.0).abs() < 1e-12);
+        assert!(rocket.pressurizing_nitrogen_mass > 0.0);
+    }
+
+    /// Hand-rolled parallel-axis sum over every part, independent of mass_properties.rs:
+    /// I = sum(I_i + m_i (|d_i|^2 E - d_i d_i^T)) with d_i = r_i - CoM.
+    #[test]
+    fn inertia_is_the_parallel_axis_sum_of_every_part_about_the_combined_com() {
+        let rocket = Rocket::default();
+        let solver = ThermoFluidSolver::default();
+        let cylinder = |m: f64, r: f64, h: f64| {
+            Matrix3::from_diagonal(&Vector3::new(m * (3.0 * r * r + h * h) / 12.0, m * (3.0 * r * r + h * h) / 12.0, 0.5 * m * r * r))
+        };
+        let diag = |x: f64, y: f64, z: f64| Matrix3::from_diagonal(&Vector3::new(x, y, z));
+        let n2_offset = Vector3::new(-0.02, -0.01, 0.76);
+        let n2o_offset = Vector3::new(-0.02, -0.01, 0.592);
+        let engine = Vector3::new(-0.02, -0.01, -0.24) + Vector3::new(0.0, 0.0, -0.25);
+        let (radius, height) = (solver.parameters.tank_radius(), solver.parameters.tank_length());
+        let liquid_h = rocket.nitrous_level;
+        let gas_h = height - liquid_h;
+        let storage_fraction = 1.0; // nothing used yet
+        let parts: Vec<(f64, Vector3<f64>, Matrix3<f64>)> = vec![
+            (15.66, Vector3::zeros(), Matrix3::new(6.65, 0.35, -0.02, 0.35, 6.65, -0.02, -0.02, -0.02, 2.3)),
+            (15.6, n2_offset, diag(0.9275, 0.9275, 1.055)),
+            (15.86, n2o_offset, diag(1.31, 1.31, 0.21)),
+            (8.76, engine, diag(0.64, 0.64, 0.06)),
+            (rocket.nitrogen_mass, n2_offset, diag(0.08, 0.08, 0.0) * storage_fraction),
+            (rocket.nitrous_mass, n2o_offset - Vector3::z() * gas_h / 2.0, cylinder(rocket.nitrous_mass, radius, liquid_h)),
+            (rocket.pressurizing_nitrogen_mass, n2o_offset + Vector3::z() * liquid_h / 2.0, cylinder(rocket.pressurizing_nitrogen_mass, radius, gas_h)),
+            (rocket.fuel_grain_mass, engine, diag(0.2, 0.2, 0.01)),
+        ];
+        let mass: f64 = parts.iter().map(|p| p.0).sum();
+        let com = parts.iter().map(|p| p.1 * p.0).sum::<Vector3<f64>>() / mass;
+        let mut inertia = Matrix3::zeros();
+        for (m, r, local) in &parts {
+            let d = r - com;
+            inertia += local + *m * (d.norm_squared() * Matrix3::identity() - d * d.transpose());
+        }
+        let properties = rocket.mass_properties();
+        assert!((properties.mass_kg - mass).abs() < 1e-10);
+        assert!((properties.center_of_mass_m - com).norm() < 1e-12);
+        assert!((properties.inertia_kg_m2 - inertia).amax() < 1e-9, "{} vs {}", properties.inertia_kg_m2, inertia);
+        // The old sum shifted by (offset + CoM) and left out the frame shift and the liquid:
+        // with the CoM 0.3 m up the stack, Ixx about the CoM is well under the frame-origin value.
+        let about_origin: Matrix3<f64> = parts.iter().map(|(m, r, local)| local + *m * (r.norm_squared() * Matrix3::identity() - r * r.transpose())).sum();
+        assert!(inertia[(0, 0)] < about_origin[(0, 0)] - 1.0);
     }
 
     #[test]
@@ -919,7 +972,8 @@ mod mass_property_tests {
         );
         assert_eq!(gimballed.thrust_vector, zero);
         assert_eq!(gimballed.get_mass(), upright.get_mass());
-        let expected_shift = 8.76 / gimballed.get_mass()
+        // The engine hardware and the fuel grain inside it both swing with the gimbal
+        let expected_shift = (8.76 + gimballed.fuel_grain_mass) / gimballed.get_mass()
             * (TVC::gimbal_rotation(Vector3::new(0.2, 0.0, 0.0)) * gimballed.gimbal_to_tvc_com
                 - upright.gimbal_to_tvc_com);
         let actual_shift =
@@ -979,7 +1033,7 @@ mod mass_property_tests {
     fn invalid_mass_properties_leave_rigid_body_and_telemetry_at_last_tick() {
         let mut rocket = Rocket::default();
         rocket.position.z = 10.0;
-        rocket.nitrous_mass = 0.0;
+        rocket.nitrous_tank_length = -1.0; // no valid fill height exists
         let position = rocket.position;
         let zero = Vector3::zeros();
         assert!(
@@ -991,5 +1045,62 @@ mod mass_property_tests {
         assert_eq!(rocket.velocity, zero);
         assert_eq!(rocket.system_time, 0.0);
         assert!(rocket.debug_info.times.is_empty());
+    }
+
+    #[test]
+    fn nitrous_never_goes_negative_and_thrust_stops_when_it_runs_out() {
+        let mut rocket = Rocket::default();
+        rocket.position.z = 500.0;
+        rocket.nitrous_mass = 0.02; // a few ticks of flow
+        let zero = Vector3::zeros();
+        let mut saw_thrust = false;
+        for _ in 0..100 {
+            rocket.step(Vector4::new(0.0, 0.0, 800.0, 0.0), zero, zero, 0.01).unwrap();
+            assert!(rocket.nitrous_mass >= 0.0);
+            assert!(rocket.nitrous_level >= 0.0);
+            saw_thrust |= rocket.debug_info.thrusts.last().unwrap().norm() > 0.0;
+        }
+        assert!(saw_thrust, "the engine should fire while N2O remains");
+        assert!(rocket.nitrous_mass < 0.01);
+        // Out of oxidizer: no thrust and no oxidizer flow, while still commanding 800 N
+        assert_eq!(*rocket.debug_info.thrusts.last().unwrap(), zero);
+        assert_eq!(*rocket.debug_info.nitrous_m_dots.last().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn propellant_mass_is_conserved_through_a_burn_and_shutdown() {
+        let mut rocket = Rocket::default();
+        rocket.position.z = 1000.0;
+        let zero = Vector3::zeros();
+        let dt = 0.01;
+        let n2_total = rocket.nitrogen_mass + rocket.pressurizing_nitrogen_mass;
+        let start_nitrous = rocket.nitrous_mass;
+        let mut oxidizer_flowed = 0.0;
+        let mut last_fuel = rocket.fuel_grain_mass;
+        let mut last_mass = rocket.get_mass();
+        for tick in 0..300 {
+            let thrust = if tick < 200 { 700.0 } else { 0.0 };
+            rocket.step(Vector4::new(0.0, 0.0, thrust, 0.0), zero, zero, dt).unwrap();
+            oxidizer_flowed += rocket.nitrous_m_dot * dt;
+            // N2 only moves between storage and the run tank (RCS and vent stay closed)
+            assert!((rocket.nitrogen_mass + rocket.pressurizing_nitrogen_mass - n2_total).abs() < 1e-9);
+            // The grain only ever loses mass, and keeps it when the flow stops
+            assert!(rocket.fuel_grain_mass <= last_fuel + 1e-12);
+            if tick >= 200 {
+                assert_eq!(rocket.fuel_grain_mass, last_fuel);
+            }
+            // Total mass never jumps up and is the sum of its parts
+            let mass = rocket.get_mass();
+            assert!(mass <= last_mass + 1e-12);
+            let parts = rocket.get_dry_mass() + rocket.nitrogen_mass + rocket.pressurizing_nitrogen_mass
+                + rocket.nitrous_mass + rocket.fuel_grain_mass;
+            assert!((mass - parts).abs() < 1e-10);
+            last_fuel = rocket.fuel_grain_mass;
+            last_mass = mass;
+        }
+        assert!((start_nitrous - rocket.nitrous_mass - oxidizer_flowed).abs() < 1e-9);
+        // The port regressed, so the grain burned
+        assert!(rocket.thermo_fluid_solver.parameters.port_d > ThermoFluidParameters::default().port_d);
+        assert!(rocket.fuel_grain_mass < Rocket::default().fuel_grain_mass - 0.01);
     }
 }
