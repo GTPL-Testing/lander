@@ -207,11 +207,11 @@ impl FlightStateMachine {
             last_pressure_time: now,
             last_valid_imu_time: now,
             trajectory_generation_time: now,
-            last_thrust: mass * 9.81,
+            last_thrust: mass * STANDARD_GRAVITY_M_S2,
             ..ControlLoopState::default()
         };
         self.autopilot.set_flight_phase(FlightPhase::Standby);
-        self.autopilot.reset_control([0.0, 0.0, mass * 9.81], mass, now);
+        self.autopilot.reset_control([0.0, 0.0, mass * STANDARD_GRAVITY_M_S2], mass, now);
         self.sync_mass_properties();
         let (_, _, roll) = self.state.vehicle_state.attitude.euler_angles();
         let roll_rate = self.state.vehicle_state.angular_velocity.z;

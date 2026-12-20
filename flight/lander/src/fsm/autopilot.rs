@@ -1,5 +1,5 @@
 use ndarray::Array1;
-use crate::state::{SensorData, ControlLoopState, FlightPhase};
+use crate::state::{SensorData, ControlLoopState, FlightPhase, STANDARD_GRAVITY_M_S2};
 use crate::algorithms::{Navigator, GuidancePlanner, GuidanceOutcome, Controller};
 use crate::algorithms::navigator;
 use crate::algorithms::guidance::Lossless;
@@ -23,7 +23,7 @@ impl Autopilot {
         // Configure default parameters
         lossless.max_velocity = vehicle_parameters.descent_max_velocity_m_s;
         
-        let previous_control = vec![Array1::from(vec![0.0, 0.0, vehicle_parameters.initial_mass_kg() * 9.81]); mpc.n_steps];
+        let previous_control = vec![Array1::from(vec![0.0, 0.0, vehicle_parameters.initial_mass_kg() * STANDARD_GRAVITY_M_S2]); mpc.n_steps];
         
         Self {
             navigator: Box::new(navigator::Navigator::new()),
@@ -40,7 +40,7 @@ impl Autopilot {
         controller: Box<dyn Controller>,
     ) -> Self {
         let vehicle_parameters = VehicleParameters::default();
-        let previous_control = vec![Array1::from(vec![0.0, 0.0, vehicle_parameters.initial_mass_kg() * 9.81]); controller.get_horizon_steps()];
+        let previous_control = vec![Array1::from(vec![0.0, 0.0, vehicle_parameters.initial_mass_kg() * STANDARD_GRAVITY_M_S2]); controller.get_horizon_steps()];
         Self {
             navigator,
             guidance,
@@ -192,7 +192,7 @@ impl Autopilot {
                     0.0, 0.0, 0.0,
                     0.0, 0.0, 0.0
                 ]));
-                urefs.push(Array1::from(vec![0.0, 0.0, state.mass * 9.81]));
+                urefs.push(Array1::from(vec![0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2]));
             }
             urefs.truncate(horizon_steps);
             (xrefs, urefs)
@@ -277,11 +277,11 @@ impl Autopilot {
                 if let Some(&last_pos) = trajectory.positions.last() {
                     interp_p = last_pos;
                     interp_v = [0.0, 0.0, 0.0];
-                    interp_u = [0.0, 0.0, state.mass * 9.81];
+                    interp_u = [0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2];
                 } else {
                     interp_p = [0.0, 0.0, 0.0];
                     interp_v = [0.0, 0.0, 0.0];
-                    interp_u = [0.0, 0.0, state.mass * 9.81];
+                    interp_u = [0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2];
                 }
             } else {
                 let traj_dt = if trajectory.positions.len() > 1 {
@@ -321,7 +321,7 @@ impl Autopilot {
                     interp_u = [0.0, 0.0, thrust_n];
                     interp_q = self.thrust_attitude(u);
                 } else {
-                    interp_u = [0.0, 0.0, state.mass * 9.81];
+                    interp_u = [0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2];
                 }
             }
 

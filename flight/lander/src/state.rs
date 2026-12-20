@@ -255,7 +255,7 @@ impl Default for ControlLoopState {
             trajectory_generation_time: 0.0,
             last_gimbal_theta: 0.0,
             last_gimbal_phi: 0.0,
-            last_thrust: mass * 9.81,
+            last_thrust: mass * STANDARD_GRAVITY_M_S2,
             last_rcs_command: 0.0,
             mass,
             termination_reason: None,
