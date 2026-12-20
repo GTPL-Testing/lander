@@ -5,6 +5,7 @@ use crate::algorithms::*;
 use crate::algorithms::lossless::*;
 use crate::sloshing_sim::*;
 use crate::fluid_dynamics::*;
+use crate::mass_properties::MassPropertiesError;
 use nalgebra::{Matrix3, Vector3, Vector4, UnitQuaternion};
 use ndarray::{Array1, Array2};
 use rerun::*;
@@ -145,13 +146,23 @@ impl Simulation {
     }
 
     pub fn step(&mut self) -> bool {
+        match self.try_step() {
+            Ok(running) => running,
+            Err(error) => {
+                eprintln!("Simulation stopped: invalid mass properties: {error}");
+                false
+            }
+        }
+    }
+
+    pub(crate) fn try_step(&mut self) -> Result<bool, MassPropertiesError> {
         if self.fsm.get_state().flight_terminated {
             println!("Simulation stopped: FSM terminated. Reason: {:?}", self.fsm.get_state().termination_reason);
-            return false;
+            return Ok(false);
         }
         if self.fsm.get_state().flight_phase == Lander::state::FlightPhase::Landed {
             println!("Simulation stopped: Lander successfully landed!");
-            return false;
+            return Ok(false);
         }
 
         let mass = self.rocket.get_mass();
@@ -188,8 +199,8 @@ impl Simulation {
         let outside_forces = Vector3::new(0.0, 0.0, 0.0);
         let outside_torques = Vector3::new(0.0, 0.0, 0.0);
 
-        if !self.rocket.step(control_input, outside_forces, outside_torques, self.dt) && self.current_time > self.min_time {
-            return false;
+        if !self.rocket.step(control_input, outside_forces, outside_torques, self.dt)? && self.current_time > self.min_time {
+            return Ok(false);
         }
         
         if self.debug {
@@ -254,7 +265,7 @@ impl Simulation {
         }
 
         self.current_time += self.dt;
-        true
+        Ok(true)
     }
 
     pub fn finish_sim(&mut self) -> (bool, Array1<f64>) {
