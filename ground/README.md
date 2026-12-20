@@ -119,6 +119,35 @@ cargo run --release --bin gs-bridge -- --replay logs/<utc>-<name>/
   vents.** That is in the Arduino sketch, not in this software; it is flagged as a Warning event on
   every connect. The sketch also has no watchdog, so if USB drops mid-burn outputs hold their last
   state. Both need firmware changes.
+
+### What the stand software does and does not do
+
+- **No automatic redlines.** gs-stand never reads a pressure or temperature: the PTs and
+  thermocouples go to the separate LabVIEW DAQ, which the operator watches. Nothing here closes a
+  valve because a pressure is high. Abort is a person pressing Stand abort (or LabVIEW's own
+  hardware, if it has any). The load cells are the only sensors gs-stand reads, and they are not
+  calibrated yet (shown as "raw").
+- **A running sequence keeps going if the ground link drops** (`sequence_on_loss = "log"` in
+  `stand/config.toml`): a WiFi blip must not kill a hotfire half way. The operator gets a Critical
+  event (seen once the link is back). This is a team decision; `"abort"` is the other option. When Armed
+  (no sequence), link loss runs the safing list (`armed_on_loss = "safe"`).
+- **If the actuation Arduino drops during a sequence**, the sequence aborts and gs-stand closes the
+  MTV, but it cannot reach the relays: they hold their last state until the board resets (and a
+  reset puts every relay in its boot state: vents closed, feeds closed, PUISO closed).
+- **Every sequence ends in a defined state.** On completion gs-stand closes the MTV and runs the
+  sequence's `on_complete` list (required in every sequence file), then drops DAQ sync. The MTV is
+  commanded to 0 % at startup and stays closed outside a sequence's profile.
+- **The MTV calibration has one source**, `[mtv]` in `stand/config.toml`. gs-stand checks it on
+  startup and refuses an MTV command outside 0-100 % instead of clipping it.
+- **gs-stand is the canonical stand runner**; the Python procedures in `stand/legacy-python/` are
+  kept as reference. This is the recommended direction, not yet a confirmed team decision, and it
+  is reversible (nothing in the Python was deleted except dead C++ and stray logs).
+- **Hardware changes need a bench check** before they are trusted at a test: anything touching the
+  sketch, `stand/config.toml` pins, MTV calibration or a sequence file. Check each valve by eye
+  (open, close, `reset all`, power-off state), the MTV closed and full-open angles, the igniter
+  with the igniter disconnected, and a dry run of the sequence with `gs-stand --fake-arduino`
+  first. Reflash both Arduinos from `stand/arduino/` together with any gs-stand update (see
+  `stand/arduino/README.md`).
 - **Flight abort cuts thrust.** In flight the vehicle falls. "Land now" is the controlled option. The UI
   keeps them apart and both need a press-and-hold.
 - The vehicle is the authority on every interlock; the UI only mirrors them.
