@@ -25,8 +25,6 @@ pub struct FlightStateMachine {
     use_vehicle_masses: bool,
     /// MCAP recording, if one was started with `start_recording`
     recorder: Option<McapLogger>,
-    /// How many `diagnostics_queue` entries have already gone to the recording
-    diagnostics_logged: usize,
 }
 
 impl FlightStateMachine {
@@ -41,7 +39,6 @@ impl FlightStateMachine {
             vehicle: Vehicle::default(),
             use_vehicle_masses: false,
             recorder: None,
-            diagnostics_logged: 0,
         }
     }
     
@@ -65,7 +62,6 @@ impl FlightStateMachine {
             vehicle: Vehicle::default(),
             use_vehicle_masses: false,
             recorder: None,
-            diagnostics_logged: 0,
         }
     }
 
@@ -443,7 +439,8 @@ impl FlightStateMachine {
     /// Start recording telemetry to an MCAP file. Every `step()` is logged until `stop_recording`.
     pub fn start_recording(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.recorder = Some(McapLogger::new(path)?);
-        self.diagnostics_logged = 0;
+        // Start the recording with what is still queued from before it existed.
+        let _ = self.state.diagnostics_queue.take_unrecorded();
         Ok(())
     }
 
@@ -455,10 +452,9 @@ impl FlightStateMachine {
         Ok(())
     }
 
-    /// Hand out the queued diagnostics and clear the queue. Use this instead of draining
-    /// `diagnostics_queue` directly, so the recording's count stays in step.
+    /// Hand out the queued diagnostics and clear the queue. Draining `diagnostics_queue`
+    /// directly is equivalent; the recording keeps its own copy either way.
     pub fn take_diagnostics(&mut self) -> Vec<String> {
-        self.diagnostics_logged = 0;
         self.state.diagnostics_queue.drain(..).collect()
     }
 
@@ -541,13 +537,12 @@ impl FlightStateMachine {
 
         let output = self.step_inner(sensor_data);
 
+        // Everything pushed since the last step, whether or not a consumer drained it already.
+        let new_diagnostics = self.state.diagnostics_queue.take_unrecorded();
         if let Some(recorder) = self.recorder.as_mut() {
-            // Only diagnostics queued since the last log; the queue is emptied by `take_diagnostics`
-            let new_diagnostics = self.state.diagnostics_queue.get(self.diagnostics_logged..).unwrap_or(&[]);
-            for msg in new_diagnostics {
+            for msg in &new_diagnostics {
                 let _ = recorder.log_diagnostics(timestamp_ns, msg);
             }
-            self.diagnostics_logged = self.state.diagnostics_queue.len();
 
             if let Some(out) = output {
                 let _ = recorder.log_control_output(timestamp_ns, out[0], out[1], out[2]);

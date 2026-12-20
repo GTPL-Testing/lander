@@ -1,6 +1,7 @@
 use ndarray::Array1;
 use nalgebra::{Vector3, UnitQuaternion};
 use std::collections::BTreeMap;
+use std::ops::{Deref, RangeBounds};
 
 /// IMU data in SI units and the Z-up body frame, from any IMU driver (see the `imu` crate).
 pub use imu::ImuSample;
@@ -143,6 +144,41 @@ impl Default for VehicleState {
     }
 }
 
+/// FSM diagnostic messages.
+///
+/// Consumers (the flight loop, the ground link, the simulator) read and `drain(..)` the queue as
+/// before. The MCAP recorder keeps its own copy of every pushed message, so a caller draining the
+/// queue directly can no longer hide messages from the recording.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticsQueue {
+    pending: Vec<String>,
+    unrecorded: Vec<String>,
+}
+
+impl DiagnosticsQueue {
+    pub fn push(&mut self, msg: String) {
+        self.unrecorded.push(msg.clone());
+        self.pending.push(msg);
+    }
+
+    /// Remove messages for a consumer. Does not affect what the recorder still has to write.
+    pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> std::vec::Drain<'_, String> {
+        self.pending.drain(range)
+    }
+
+    /// Messages pushed since the last call, for the recorder only.
+    pub fn take_unrecorded(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unrecorded)
+    }
+}
+
+impl Deref for DiagnosticsQueue {
+    type Target = [String];
+    fn deref(&self) -> &[String] {
+        &self.pending
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ControlLoopState {
     pub sensor_fusion_state: Option<Array1<f64>>,
@@ -167,7 +203,7 @@ pub struct ControlLoopState {
     pub last_rcs_command: f64,
     pub mass: f64,
     pub termination_reason: Option<String>,
-    pub diagnostics_queue: Vec<String>,
+    pub diagnostics_queue: DiagnosticsQueue,
     pub control_mode: ControlMode,
     pub jog_setpoint: Option<JogSetpoint>,
     /// Operator valve commands from the ground station, keyed by P&ID tag ("OMV", "O-ISO", ...).
@@ -202,7 +238,7 @@ impl Default for ControlLoopState {
             last_rcs_command: 0.0,
             mass,
             termination_reason: None,
-            diagnostics_queue: Vec::new(),
+            diagnostics_queue: DiagnosticsQueue::default(),
             control_mode: ControlMode::Auto,
             jog_setpoint: None,
             valve_overrides: BTreeMap::new(),
