@@ -5,3 +5,5 @@ edition = "2021"
 
 [dependencies]
 clarabel.workspace = true
+tracing.workspace = true
+vehicle.workspace = true

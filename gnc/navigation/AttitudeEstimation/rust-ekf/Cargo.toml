@@ -4,10 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [[bin]]
-name = "attitude_test"
-path = "src/testing/attitude_test.rs"
-
-[[bin]]
 name = "esekf_test"
 path = "src/testing/esekf_test.rs"
 

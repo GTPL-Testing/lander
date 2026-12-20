@@ -1,3 +1,6 @@
+% STALE: this call does not match calculateLQRNums signature (it omits symA, symB and the
+% symbolic variables, and misspells inertia_num / cDrag_num). Kept as a list of example
+% numbers; not run in CI. See gnc/control/README.md.
 state = [0 0 0, 0 3 10, 0 1 0, 0 0 0]';
 input = [14.0000 0.1000 0.1000 0 0 0 0]';
 f_num = 1.23;

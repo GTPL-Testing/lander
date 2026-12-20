@@ -80,10 +80,12 @@ class LosslessConvexTaylorSolver:
             ]
             
             # Thrust magnitude constraints
-            z_0 = np.log(m0 + self.alpha * self.upper_thrust_bound * self.delta_t * k)
+            # Reference log mass at max thrust (mass decreases with time), clamped at the dry
+            # mass so it stays finite past burnout.
+            z_0 = np.log(max(m0 - self.alpha * self.upper_thrust_bound * self.delta_t * k, m_dry))
             constraints += [
                 cp.norm(u[:, k], 2) <= sigma[k],
-                self.lower_thrust_bound * np.exp(-z_0) * (1 - (w[k] - z_0) + ((w[k] - z_0**2)/2)) <= sigma[k],
+                self.lower_thrust_bound * np.exp(-z_0) * (1 - (w[k] - z_0) + cp.square(w[k] - z_0) / 2) <= sigma[k],
                 sigma[k] <= self.upper_thrust_bound * np.exp(-z_0) * (1 - (w[k] - z_0))
             ]
 
@@ -152,6 +154,7 @@ if __name__ == "__main__":
     
     min_fuel_used = float('inf')
     best_solution = None
+    best_N = None
     for N in range(N_min, N_max + 1):
         print(f"Trying with N = {N} time steps...")
         solver.N = N
@@ -162,6 +165,7 @@ if __name__ == "__main__":
             if total_fuel_used < min_fuel_used:
                 min_fuel_used = total_fuel_used
                 best_solution = (x, v, m, u, sigma)
+                best_N = N
             elif total_fuel_used > min_fuel_used:
                 break
         except RuntimeError as e:
@@ -243,17 +247,24 @@ if __name__ == "__main__":
 
     print("Calculating optimal trajectory with finer resolution...")
     
+    if best_N is None:
+        raise SystemExit("No coarse solution found; nothing to refine.")
+
+    # Refine at the time of flight of the best coarse solution, not the last N the loop tried.
     previous_solver_delta_t = solver.delta_t
     solver.delta_t = 0.05
-    solver.N = N * int(previous_solver_delta_t / solver.delta_t)
-        
+    solver.N = best_N * int(round(previous_solver_delta_t / solver.delta_t))
+
     try:
         x, v, m, u, sigma = solver.solve()
         total_fuel_used = m[0] - m[-1]
         min_fuel_used = total_fuel_used
         best_solution = (x, v, m, u, sigma)
     except RuntimeError as e:
-        print(f"Failed with N = {N}: {e}")
+        print(f"Fine solve failed with N = {solver.N}: {e}; keeping the coarse solution")
+        solver.delta_t = previous_solver_delta_t
+        solver.N = best_N
+        total_fuel_used = min_fuel_used
 
     print("Optimal trajectory (positions):\n", best_solution[0])
     print("Optimal velocities:\n", best_solution[1])
@@ -261,7 +272,7 @@ if __name__ == "__main__":
     print("Optimal specific thrusts:\n", best_solution[3])
     print("Optimal normalized thrust magnitudes:\n", best_solution[4])
     print("Total fuel used:", total_fuel_used)
-    print(N, "time steps computed.")
+    print(solver.N, "time steps computed.")
 
     if best_solution is not None:
         x, v, m, u, sigma = best_solution

@@ -1,0 +1,12 @@
+# Generated solver and comparison outputs. Regenerate with `cargo run` and the
+# scripts in lossless_compare/scripts; do not commit them.
+archive/
+rust_lossless/generated/
+rust_lossless/to_inspect/
+lossless_compare/output/
+lossless_compare/to_inspect/
+lossless_compare/figures/
+lossless_compare/direct_*/
+lossless_compare/offset_*/
+lossless_compare/clean_group_graph_data.csv
+lossless_compare/max_thrust_rate_change.csv

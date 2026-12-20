@@ -1,25 +1,16 @@
-// A crate for realistic dynamics of lander
-// Hansel Zhang
+//! Truth plant for the MPC demo: Euler integration plus Gaussian state noise, so the demo
+//! exercises model mismatch. Original author: Hansel Zhang.
 
+use MPC::mpc_crate::PlantModel;
 use ndarray::{Array1, Array2};
-use ndarray::s;
-use ndarray_linalg::{Inverse, Norm};
-use ndarray::ArrayView1;
+use ndarray_linalg::Inverse;
 use rand::Rng;
 
-pub fn real_dynamics(x: &Array1<f64>, u: &Array1<f64>, mass: Option<f64>) -> Array1<f64> {
-    // let mut x_next = Array1::<f64>::zeros(x.len());
-    // Constants
-    let m = mass.unwrap_or(80.0);
-    let g = 9.81;
-    let ixx = 50.0;
-    let iyy = 50.0;
-    let izz = 3.0;
-    let dt = 0.1;
-
-    // Inertia matrix and inverse
-    let i = Array2::from_diag(&Array1::from(vec![ixx, iyy, izz]));
-    let i_inv = i.clone().inv().unwrap();
+pub fn real_dynamics(x: &Array1<f64>, u: &Array1<f64>, plant: &PlantModel, dt: f64) -> Array1<f64> {
+    let m = plant.mass_kg;
+    let g = plant.gravity;
+    let i = plant.moi.clone();
+    let i_inv = i.inv().expect("inertia is invertible");
 
     // Unpack state
     let x_pos = x[0];
@@ -75,7 +66,7 @@ pub fn real_dynamics(x: &Array1<f64>, u: &Array1<f64>, mass: Option<f64>) -> Arr
     let z_ddot = acc[2];
 
     // TVC torque
-    let d = 1.0;
+    let d = plant.thrust_arm_m;
     let r_cp = Array1::from(vec![0.0, 0.0, -d]);
     let torque_b = Array1::from(vec![
         r_cp[1] * thrust_b[2] - r_cp[2] * thrust_b[1],
@@ -85,10 +76,11 @@ pub fn real_dynamics(x: &Array1<f64>, u: &Array1<f64>, mass: Option<f64>) -> Arr
 
     // Angular velocity
     let omega = Array1::from(vec![wx, wy, wz]);
+    let i_omega = plant.moi.dot(&omega);
     let omega_cross_i_omega = Array1::from(vec![
-        omega[1] * (iyy * omega[2]) - omega[2] * (izz * omega[1]),
-        omega[2] * (izz * omega[0]) - omega[0] * (ixx * omega[2]),
-        omega[0] * (ixx * omega[1]) - omega[1] * (iyy * omega[0]),
+        omega[1] * i_omega[2] - omega[2] * i_omega[1],
+        omega[2] * i_omega[0] - omega[0] * i_omega[2],
+        omega[0] * i_omega[1] - omega[1] * i_omega[0],
     ]);
     let omega_dot = i_inv.dot(&(torque_b - omega_cross_i_omega));
 
@@ -122,7 +114,7 @@ pub fn real_dynamics(x: &Array1<f64>, u: &Array1<f64>, mass: Option<f64>) -> Arr
     ]);
 
     // Add gaussian noise to simulate real dynamics, scaled per state dimension
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     // Define standard deviations for each state variable
     let noise_stds = [
         0.02, 0.02, 0.02,    // position (x, y, z)

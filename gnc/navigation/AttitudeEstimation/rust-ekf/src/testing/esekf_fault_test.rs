@@ -235,7 +235,7 @@ fn run_scenario(sc: Scenario, rows: &[Row]) -> ScenarioResult {
     let r_gps = Array2::<f64>::eye(3) * GPS_SIGMA * GPS_SIGMA;
     let r_uwb = Array2::<f64>::eye(3) * UWB_SIGMA * UWB_SIGMA;
     let r_mag = Array2::<f64>::eye(3) * (2.4e-7_f64).powi(2);
-    let mag_world = Vector3::new(-2.0e-6, 22.0e-6, -44.3e-6);
+    let mag_world = RocketState::mag_world();
     let r_baro = Array2::<f64>::eye(1) * BARO_SIGMA * BARO_SIGMA;
     let h_baro = RocketState::baro_jacobian();
     let gate = if sc.gated { Some(GATE_3DOF) } else { None };

@@ -1,6 +1,19 @@
 use crate::es_ekf::model::ESEKFModel;
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2};
+
+fn to_dmatrix(a: &Array2<f64>) -> DMatrix<f64> {
+    DMatrix::from_fn(a.nrows(), a.ncols(), |i, j| a[[i, j]])
+}
+
+fn from_dmatrix(m: &DMatrix<f64>) -> Array2<f64> {
+    Array2::from_shape_fn((m.nrows(), m.ncols()), |(i, j)| m[(i, j)])
+}
+
+/// (P + P^T) / 2: removes the asymmetry rounding leaves behind.
+fn symmetrized(p: &Array2<f64>) -> Array2<f64> {
+    (p + &p.t()) * 0.5
+}
 
 /// What happened to a measurement handed to the filter. A single filter is
 /// expected to ride through sensor faults on its own (dropouts, outliers,
@@ -15,7 +28,8 @@ pub enum UpdateOutcome {
     RejectedNonFinite,
     /// Innovation failed the chi-square gate and was ignored.
     RejectedGate { nis: f64 },
-    /// Innovation covariance S was singular; measurement ignored.
+    /// Innovation covariance S = H P H^T + R was not positive definite (its Cholesky
+    /// factorization failed); measurement ignored, state and covariance unchanged.
     RejectedSingular,
 }
 
@@ -42,7 +56,7 @@ impl<T: ESEKFModel> ErrorStateKalmanFilter<T> {
     }
 
     /// Fast loop: integrate IMU data forward. Returns false (and leaves the
-    /// state untouched) if the IMU sample or dt is non-finite — a NaN here
+    /// state untouched) if the IMU sample or dt is non-finite; a NaN here
     /// would otherwise poison the whole state vector in one step.
     pub fn predict(&mut self, imu_data: &[f64], dt: f64) -> bool {
         if !dt.is_finite() || dt <= 0.0 || imu_data.iter().any(|v| !v.is_finite()) {
@@ -59,7 +73,8 @@ impl<T: ESEKFModel> ErrorStateKalmanFilter<T> {
         // 3. Advance the error covariance linearly. `process_noise` must be
         // the DISCRETE Q for this dt (see RocketState::process_noise, which
         // scales the datasheet noise densities by the sample period).
-        self.error_covariance = f.dot(&self.error_covariance).dot(&f.t()) + &self.process_noise;
+        self.error_covariance =
+            symmetrized(&(f.dot(&self.error_covariance).dot(&f.t()) + &self.process_noise));
         true
     }
 
@@ -106,47 +121,48 @@ impl<T: ESEKFModel> ErrorStateKalmanFilter<T> {
         }
 
         let residual = measurement - prediction;
+        let p = &self.error_covariance;
 
-        // S = H * P * H^T + R
-        let s = h.dot(&self.error_covariance).dot(&h.t()) + r_matrix;
-
-        // Invert S using nalgebra fallback
-        let s_data: Vec<f64> = s.iter().copied().collect();
-        let s_matrix = DMatrix::from_row_slice(s.nrows(), s.ncols(), &s_data);
-        let s_inv = match s_matrix.try_inverse() {
-            Some(m) => Array2::from_shape_vec((s.nrows(), s.ncols()), m.iter().copied().collect())
-                .expect("inverse shape must match"),
-            None => {
-                // Prevent panic on singular matrix by adding small diagonal
-                self.error_covariance = &self.error_covariance + &(Array2::<f64>::eye(self.error_covariance.nrows()) * 1e-6);
-                return UpdateOutcome::RejectedSingular;
-            }
+        // S = H P H^T + R, factored by Cholesky. S is a covariance, so a failed factorization means
+        // it is not positive definite (singular R and H P H^T, or a corrupted P): skip the update
+        // and leave the state and P untouched rather than fuse through a bad inverse.
+        let pht = p.dot(&h.t());
+        let s = h.dot(&pht) + r_matrix;
+        let chol = match to_dmatrix(&s).cholesky() {
+            Some(c) => c,
+            None => return UpdateOutcome::RejectedSingular,
         };
 
-        let nis = residual.dot(&s_inv.dot(&residual));
+        // NIS = r^T S^-1 r, with S^-1 r from the Cholesky solve.
+        let residual_d = DVector::from_iterator(residual.len(), residual.iter().copied());
+        let nis = residual_d.dot(&chol.solve(&residual_d));
+        // `!(nis <= g)` also refuses a NaN NIS.
         if let Some(g) = gate {
-            if !nis.is_finite() || nis > g {
+            if !(nis <= g) {
                 return UpdateOutcome::RejectedGate { nis };
             }
         }
 
-        // K = P * H^T * S^-1
-        let k = self.error_covariance.dot(&h.t()).dot(&s_inv);
+        // K = P H^T S^-1 = (S^-1 H P)^T, since S and P are symmetric.
+        let k = from_dmatrix(&chol.solve(&to_dmatrix(&pht).transpose()).transpose());
 
-        // Calculate the Error State: delta_x = K * residual
+        // Error state delta_x = K r, injected into the nominal state.
         let error_state = k.dot(&residual);
+        let injected = self.model.inject_error(&self.nominal_state, &error_state);
 
-        // Inject the error state into the nominal state, resetting error state to 0 implicitly
-        self.nominal_state = self.model.inject_error(&self.nominal_state, &error_state);
+        // Joseph form P = (I - K H) P (I - K H)^T + K R K^T: stays symmetric positive semi-definite
+        // under rounding and for a suboptimal K, unlike (I - K H) P.
+        let ikh = Array2::<f64>::eye(p.nrows()) - k.dot(h);
+        let mut p_new = ikh.dot(p).dot(&ikh.t()) + k.dot(r_matrix).dot(&k.t());
 
-        // P = (I - K * H) * P
-        let identity = Array2::eye(self.error_covariance.nrows());
-        self.error_covariance = (identity - k.dot(h)).dot(&self.error_covariance);
+        // Error-state reset: the injected attitude correction rotates the error frame, so
+        // P <- G P G^T with G = I except the attitude block I - [dtheta/2]x.
+        if let Some(g) = self.model.reset_jacobian(&self.nominal_state, &error_state) {
+            p_new = g.dot(&p_new).dot(&g.t());
+        }
 
-        // TODO(covariance-reset): after injecting the attitude error, the error frame
-        // rotates. A rigorous ES-EKF applies P <- G P G^T with
-        // G = blockdiag(I, I, I - 0.5*skew(dtheta), I, I). Omitted here because the
-        // correction is small; add if attitude corrections become large.
+        self.nominal_state = injected;
+        self.error_covariance = symmetrized(&p_new);
 
         UpdateOutcome::Fused { nis }
     }
