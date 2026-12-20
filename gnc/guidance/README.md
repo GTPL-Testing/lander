@@ -14,7 +14,7 @@ to `planner_f` (see [Integrating planner F](#integrating-planner-f-into-lander))
 |------|--------|
 | [`LosslessConvexification/rust_lossless`](LosslessConvexification/rust_lossless) | **Interim flight guidance, in use.** 3DOF lossless-convexification powered-descent solver (Clarabel SOCP). `flight/lander` (`algorithms/guidance.rs`) and `sim/RocketSimulation/rust_rocket_sim` call `rust_lossless::LosslessSolver`. The canonical Rust guidance crate today. |
 | [`planner_f`](planner_f) | **Planner F in Rust** (`LandingGuidance`): one Clarabel SOCP per replan, closed-form reference, per-plan limit check. Reproduces the Python reference to solver tolerance. Not wired into flight or sim yet. |
-| [`python/gtpl_guidance`](python) | **Python reference implementations**, copied from `GTPL-Testing/lossless-navigation-paper`: planner F (`landing.py`, the oracle for `planner_f`), planner B, the 6DOF SCvx baseline, certificates and a 6DOF simulator. |
+| [`python/gtpl_guidance`](python) | **Python reference implementations**, copied from `aiaa-research/lossless-navigation` (formerly the `lossless-navigation-paper` repo): planner F (`landing.py`, the oracle for `planner_f`), planner B, the 6DOF SCvx baseline, certificates and a 6DOF simulator. |
 | [`LosslessConvexification/lossless_compare`](LosslessConvexification/lossless_compare) | Research. ZOH vs Chebyshev pseudospectral (CGL) comparison study, with its plotting scripts and truth fixtures. Not used by flight code. |
 | [`LosslessConvexification/python_imp`](LosslessConvexification/python_imp) | Original cvxpy prototype of the lossless solver. Kept for reference. |
 
