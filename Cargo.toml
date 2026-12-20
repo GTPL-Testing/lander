@@ -5,8 +5,8 @@
 resolver = "2"
 members = [
     "crates/imu",
+    "gnc/navigation/estimation",
     "vehicle",
-    "gnc/navigation/AttitudeEstimation/rust-ekf",
     "gnc/control/MPC",
     "gnc/guidance/LosslessConvexification/rust_lossless",
     "gnc/guidance/planner_f",
@@ -30,8 +30,8 @@ repository = "https://github.com/GTPL-Testing/lander"
 [workspace.dependencies]
 # In-tree crates
 imu = { path = "crates/imu" }
+Estimation = { path = "gnc/navigation/estimation" }
 vehicle = { path = "vehicle" }
-rust-ekf = { path = "gnc/navigation/AttitudeEstimation/rust-ekf" }
 MPC = { path = "gnc/control/MPC" }
 rust_lossless = { path = "gnc/guidance/LosslessConvexification/rust_lossless" }
 Lander = { path = "flight/lander" }
@@ -62,3 +62,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 serialport = { version = "4", default-features = false }
+
+# The Estimation test program flies simulated missions; unoptimized it takes over a minute.
+[profile.dev.package.Estimation]
+opt-level = 3
+

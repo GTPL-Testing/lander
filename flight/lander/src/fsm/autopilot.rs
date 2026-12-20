@@ -1,36 +1,36 @@
 use ndarray::Array1;
-use crate::state::{SensorData, ControlLoopState, FlightPhase};
-use crate::algorithms::{Navigator, GuidancePlanner, Controller};
+use crate::state::{SensorData, ControlLoopState, FlightPhase, STANDARD_GRAVITY_M_S2};
+use crate::algorithms::{Navigator, GuidancePlanner, GuidanceOutcome, Controller};
 use crate::algorithms::navigator;
 use crate::algorithms::guidance::Lossless;
 use crate::algorithms::control::MPC;
+use crate::vehicle::{MassProperties, VehicleParameters};
 
 pub struct Autopilot {
     navigator: Box<dyn Navigator>,
     guidance: Box<dyn GuidancePlanner>,
     controller: Box<dyn Controller>,
     previous_control: Vec<Array1<f64>>,
+    vehicle_parameters: VehicleParameters,
 }
 
 impl Autopilot {
     pub fn new() -> Self {
+        let vehicle_parameters = VehicleParameters::default();
         let mut lossless = Lossless::new();
-        let mut mpc = MPC::new();
+        let mpc = MPC::new();
         
         // Configure default parameters
-        lossless.dry_mass = 50.0;
-        lossless.upper_thrust_bound = 1000.0;
-        lossless.max_velocity = 15.0;
-        mpc.mass = 80.0;
-        mpc.max_thrust = 1000.0;
+        lossless.max_velocity = vehicle_parameters.descent_max_velocity_m_s;
         
-        let previous_control = vec![Array1::from(vec![0.0, 0.0, 80.0 * 9.81]); 10];
+        let previous_control = vec![Array1::from(vec![0.0, 0.0, vehicle_parameters.initial_mass_kg() * STANDARD_GRAVITY_M_S2]); mpc.n_steps];
         
         Self {
             navigator: Box::new(navigator::Navigator::new()),
             guidance: Box::new(lossless),
             controller: Box::new(mpc),
             previous_control,
+            vehicle_parameters,
         }
     }
 
@@ -39,17 +39,55 @@ impl Autopilot {
         guidance: Box<dyn GuidancePlanner>,
         controller: Box<dyn Controller>,
     ) -> Self {
-        let previous_control = vec![Array1::from(vec![0.0, 0.0, 80.0 * 9.81]); 10];
+        let vehicle_parameters = VehicleParameters::default();
+        let previous_control = vec![Array1::from(vec![0.0, 0.0, vehicle_parameters.initial_mass_kg() * STANDARD_GRAVITY_M_S2]); controller.get_horizon_steps()];
         Self {
             navigator,
             guidance,
             controller,
             previous_control,
+            vehicle_parameters,
+        }
+    }
+
+    /// Apply vehicle limits to the built-in algorithms. Custom implementations remain
+    /// caller-configured through `new_with_algorithms` and the mutable accessors.
+    pub fn configure_vehicle(&mut self, parameters: &VehicleParameters, guidance_alpha: f64) {
+        self.vehicle_parameters = parameters.clone();
+        if let Some(mpc) = self.mpc_mut() {
+            mpc.min_thrust = parameters.min_thrust_n();
+            mpc.max_thrust = parameters.max_thrust_n();
+            mpc.inertia_kg_m2 = parameters.mass_properties().inertia_kg_m2;
+            mpc.gimbal_limit_rad = parameters.tvc.max_angle_rad;
+            mpc.gimbal_lever_arm_m = parameters.tvc.lever_arm_m(1.0);
+        }
+        if let Some(lossless) = self.lossless_mut() {
+            lossless.dry_mass = parameters.dry_mass_kg();
+            lossless.lower_thrust_bound = parameters.min_thrust_n();
+            lossless.upper_thrust_bound = parameters.max_thrust_n();
+            lossless.tvc_range_rad = parameters.tvc.max_angle_rad;
+            lossless.alpha = guidance_alpha;
         }
     }
 
     pub fn set_flight_phase(&mut self, phase: FlightPhase) {
         self.controller.set_flight_phase(phase);
+    }
+
+    /// Synchronize the built-in controller with the same mass estimate as the FSM.
+    pub fn update_mass_properties(&mut self, properties: &MassProperties) {
+        let full_propellant = self.vehicle_parameters.initial_mass_kg() - self.vehicle_parameters.dry_mass_kg();
+        let fraction = if full_propellant > 0.0 {
+            (properties.mass_kg - properties.dry_mass_kg) / full_propellant
+        } else {
+            0.0
+        };
+        let lever_arm = self.vehicle_parameters.tvc.lever_arm_m(fraction);
+        if let Some(mpc) = self.mpc_mut() {
+            mpc.mass = properties.mass_kg;
+            mpc.inertia_kg_m2 = properties.inertia_kg_m2;
+            mpc.gimbal_lever_arm_m = lever_arm;
+        }
     }
 
     pub fn get_horizon_steps(&self) -> usize {
@@ -68,6 +106,31 @@ impl Autopilot {
         self.navigator.as_mut()
     }
 
+    pub fn guidance_mut(&mut self) -> &mut dyn GuidancePlanner {
+        self.guidance.as_mut()
+    }
+
+    pub fn controller_mut(&mut self) -> &mut dyn Controller {
+        self.controller.as_mut()
+    }
+
+    pub fn ekf_mut(&mut self) -> Option<&mut navigator::Navigator> {
+        (self.navigator.as_mut() as &mut dyn std::any::Any).downcast_mut()
+    }
+
+    pub fn lossless_mut(&mut self) -> Option<&mut Lossless> {
+        (self.guidance.as_mut() as &mut dyn std::any::Any).downcast_mut()
+    }
+
+    /// Seed the MPC warm start at the current horizon length and discard built-in solver history.
+    /// Custom controllers can reset their internal history through `controller_mut`.
+    pub fn reset_control(&mut self, control: [f64; 3], mass: f64, now: f64) {
+        self.previous_control = vec![Array1::from(control.to_vec()); self.controller.get_horizon_steps()];
+        if let Some(mpc) = self.mpc_mut() {
+            mpc.reset(mass, now);
+        }
+    }
+
     pub fn update_navigator(&mut self, state: &mut ControlLoopState, sensor_data: &SensorData, now: f64, dt: f64) -> bool {
         let in_prelaunch = state.flight_phase == FlightPhase::Standby || state.flight_phase == FlightPhase::Armed;
         if let Some(mut updated_state) = self.navigator.update(sensor_data, dt, in_prelaunch) {
@@ -76,11 +139,16 @@ impl Autopilot {
             state.sensor_fusion_state = self.navigator.get_state_vector();
             state.vehicle_state = updated_state;
         }
-        
-        if sensor_data.uwb_data.is_some() || sensor_data.gps_data.is_some() {
-            state.last_position_update = now;
+        let degraded = self.navigator.is_degraded();
+        if degraded != state.nav_degraded {
+            state.nav_degraded = degraded;
+            state.diagnostics_queue.push(if degraded {
+                format!("Navigation degraded: no new IMU sample (t = {:.3}s)", now)
+            } else {
+                "Navigation receiving IMU samples".to_string()
+            });
         }
-
+        
         state.last_sensor_update = now;
         true
     }
@@ -124,7 +192,7 @@ impl Autopilot {
                     0.0, 0.0, 0.0,
                     0.0, 0.0, 0.0
                 ]));
-                urefs.push(Array1::from(vec![0.0, 0.0, state.mass * 9.81]));
+                urefs.push(Array1::from(vec![0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2]));
             }
             urefs.truncate(horizon_steps);
             (xrefs, urefs)
@@ -173,6 +241,22 @@ impl Autopilot {
         ])
     }
 
+    /// Attitude that points body +z along the guidance thrust vector `u` (navigation frame), with no
+    /// twist about the thrust axis, tilted at most the vehicle's gimbal limit (the guidance pointing
+    /// constraint uses the same limit). Upright for a zero or downward vector.
+    fn thrust_attitude(&self, u: [f64; 3]) -> nalgebra::Quaternion<f64> {
+        let direction = nalgebra::Vector3::new(u[0], u[1], u[2]);
+        if !(direction.norm() > 1e-9) || !direction.iter().all(|v| v.is_finite()) || direction.z <= 0.0 {
+            return nalgebra::Quaternion::identity();
+        }
+        let max_tilt = self.vehicle_parameters.tvc.max_angle_rad;
+        let Some(rotation) = nalgebra::UnitQuaternion::rotation_between(&nalgebra::Vector3::z(), &direction) else {
+            return nalgebra::Quaternion::identity();
+        };
+        let (axis, angle) = rotation.axis_angle().map_or((nalgebra::Vector3::x_axis(), 0.0), |(a, t)| (a, t));
+        nalgebra::UnitQuaternion::from_axis_angle(&axis, angle.min(max_tilt)).into_inner()
+    }
+
     fn generate_mpc_reference(&self, state: &ControlLoopState, trajectory: &rust_lossless::TrajectoryResult, now: f64) -> (Vec<Array1<f64>>, Vec<Array1<f64>>) {
         let mut xref_traj = Vec::new();
         let mut uref_traj = Vec::new();
@@ -187,16 +271,17 @@ impl Autopilot {
             let mut interp_p = [0.0; 3];
             let mut interp_v = [0.0; 3];
             let interp_u;
+            let mut interp_q = nalgebra::Quaternion::identity();
             
             if t_target >= trajectory.time_of_flight_s || trajectory.positions.is_empty() {
                 if let Some(&last_pos) = trajectory.positions.last() {
                     interp_p = last_pos;
                     interp_v = [0.0, 0.0, 0.0];
-                    interp_u = [0.0, 0.0, state.mass * 9.81];
+                    interp_u = [0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2];
                 } else {
                     interp_p = [0.0, 0.0, 0.0];
                     interp_v = [0.0, 0.0, 0.0];
-                    interp_u = [0.0, 0.0, state.mass * 9.81];
+                    interp_u = [0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2];
                 }
             } else {
                 let traj_dt = if trajectory.positions.len() > 1 {
@@ -229,18 +314,22 @@ impl Autopilot {
                 
                 let thrust_idx = base_idx.min(trajectory.thrusts.len().saturating_sub(1));
                 if thrust_idx < trajectory.thrusts.len() {
+                    // Guidance thrust per unit mass, navigation frame.
                     let u = trajectory.thrusts[thrust_idx];
                     let m = if thrust_idx < trajectory.masses.len() { trajectory.masses[thrust_idx] } else { state.mass };
                     let thrust_n = (u[0].powi(2) + u[1].powi(2) + u[2].powi(2)).sqrt() * m;
                     interp_u = [0.0, 0.0, thrust_n];
+                    interp_q = self.thrust_attitude(u);
                 } else {
-                    interp_u = [0.0, 0.0, state.mass * 9.81];
+                    interp_u = [0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2];
                 }
             }
-            
+
+            // The guidance thrust direction is followed by tilting the vehicle (attitude reference),
+            // with the gimbal at trim; it used to be discarded (attitude reference always upright).
             let xref = Array1::from(vec![
                 interp_p[0], interp_p[1], interp_p[2],
-                0.0, 0.0, 0.0, 1.0,
+                interp_q.i, interp_q.j, interp_q.k, interp_q.w,
                 interp_v[0], interp_v[1], interp_v[2],
                 0.0, 0.0, 0.0
             ]);
@@ -257,53 +346,94 @@ impl Autopilot {
     }
 
     fn generate_ascent_trajectory(&mut self, state: &mut ControlLoopState, goal: [f64; 3], now: f64) {
-        let current_pos = state.vehicle_state.position;
-        let current_vel = state.vehicle_state.velocity;
-        let propellant_mass = state.mass - state.vehicle_state.dry_mass;
-        
-        self.guidance.configure(50.0, 300.0, state.vehicle_state.dry_mass);
-        
-        if let Some(trajectory) = self.guidance.solve(
-            [current_pos.x, current_pos.y, current_pos.z],
-            [current_vel.x, current_vel.y, current_vel.z],
-            goal,
-            propellant_mass
-        ) {
-            state.trajectory_state = Some(trajectory.clone());
-            state.trajectory_generation_time = now;
-            let msg = format!("Ascent trajectory regenerated: {:.2}s flight time", trajectory.time_of_flight_s);
-            println!("{}", msg);
-            state.diagnostics_queue.push(msg);
-        } else {
-            let msg = "Warning: Ascent trajectory regeneration failed! Falling back to last valid trajectory.".to_string();
-            println!("{}", msg);
-            state.diagnostics_queue.push(msg);
-        }
+        let max_velocity = self.vehicle_parameters.ascent_max_velocity_m_s;
+        self.generate_trajectory(state, goal, max_velocity, "Ascent", now);
     }
 
     fn generate_descent_trajectory(&mut self, state: &mut ControlLoopState, now: f64) {
+        let landing_point = [0.0, 0.0, 1.5];
+        let max_velocity = self.vehicle_parameters.descent_max_velocity_m_s;
+        self.generate_trajectory(state, landing_point, max_velocity, "Descent", now);
+    }
+
+    fn generate_trajectory(&mut self, state: &mut ControlLoopState, target: [f64; 3], max_velocity: f64, name: &str, now: f64) {
         let current_pos = state.vehicle_state.position;
         let current_vel = state.vehicle_state.velocity;
-        let landing_point = [0.0, 0.0, 1.5];
         let propellant_mass = state.mass - state.vehicle_state.dry_mass;
-        
-        self.guidance.configure(15.0, 300.0, state.vehicle_state.dry_mass);
-        
-        if let Some(trajectory) = self.guidance.solve(
+
+        self.guidance.configure(max_velocity, self.vehicle_parameters.min_thrust_n(), state.vehicle_state.dry_mass);
+
+        match self.guidance.plan(
             [current_pos.x, current_pos.y, current_pos.z],
             [current_vel.x, current_vel.y, current_vel.z],
-            landing_point,
-            propellant_mass
+            target,
+            propellant_mass,
+            now,
         ) {
-            state.trajectory_state = Some(trajectory.clone());
-            state.trajectory_generation_time = now;
-            let msg = format!("Descent trajectory regenerated: {:.2}s flight time", trajectory.time_of_flight_s);
-            println!("{}", msg);
-            state.diagnostics_queue.push(msg);
-        } else {
-            let msg = "Warning: Descent trajectory regeneration failed! Falling back to last valid trajectory.".to_string();
-            println!("{}", msg);
-            state.diagnostics_queue.push(msg);
+            GuidanceOutcome::Ready { trajectory, planned_at, target: planned_target } if planned_target == target => {
+                let msg = format!("{} trajectory regenerated: {:.2}s flight time", name, trajectory.time_of_flight_s);
+                state.trajectory_state = Some(trajectory);
+                // The reference starts where the plan started, which is earlier than now when the
+                // planner runs on its own thread.
+                state.trajectory_generation_time = planned_at;
+                println!("{}", msg);
+                state.diagnostics_queue.push(msg);
+            }
+            GuidanceOutcome::Ready { .. } => {
+                // Planned for the previous phase's target (an asynchronous solve that finished
+                // after a phase change): discard; the next guidance tick plans again.
+            }
+            GuidanceOutcome::Pending => {}
+            GuidanceOutcome::Failed => {
+                let msg = format!("Warning: {} trajectory regeneration failed! Falling back to last valid trajectory.", name);
+                println!("{}", msg);
+                state.diagnostics_queue.push(msg);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trajectory(thrust: [f64; 3]) -> rust_lossless::TrajectoryResult {
+        rust_lossless::TrajectoryResult {
+            positions: vec![[0.0, 0.0, 10.0], [1.0, 0.0, 10.0], [2.0, 0.0, 10.0]],
+            velocities: vec![[1.0, 0.0, 0.0]; 3],
+            masses: vec![70.0; 3],
+            thrusts: vec![thrust; 3],
+            sigmas: Vec::new(),
+            time_of_flight_s: 10.0,
+        }
+    }
+
+    #[test]
+    fn mpc_reference_follows_the_guidance_thrust_direction() {
+        let autopilot = Autopilot::new();
+        let state = ControlLoopState::default();
+        // 1 m/s^2 east on top of hover: the vehicle should lean toward +x (rotation about +y).
+        let u = [1.0, 0.0, 9.81];
+        let (xref, uref) = autopilot.generate_mpc_reference(&state, &trajectory(u), 0.0);
+        let q = nalgebra::UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(xref[0][6], xref[0][3], xref[0][4], xref[0][5]));
+        let body_z = q * nalgebra::Vector3::z();
+        let expected = nalgebra::Vector3::new(u[0], u[1], u[2]).normalize();
+        assert!((body_z - expected).norm() < 1e-9, "body z {body_z:?} vs thrust direction {expected:?}");
+        assert!(q.j > 0.0, "lean east is a positive rotation about +y");
+        let magnitude = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() * 70.0;
+        assert!((uref[0][2] - magnitude).abs() < 1e-9);
+        assert_eq!((uref[0][0], uref[0][1]), (0.0, 0.0), "gimbal reference stays at trim");
+    }
+
+    #[test]
+    fn thrust_attitude_is_limited_and_upright_when_undefined() {
+        let autopilot = Autopilot::new();
+        let max_tilt = autopilot.vehicle_parameters.tvc.max_angle_rad;
+        let q = nalgebra::UnitQuaternion::from_quaternion(autopilot.thrust_attitude([10.0, 0.0, 1.0]));
+        let tilt = (q * nalgebra::Vector3::z()).z.acos();
+        assert!((tilt - max_tilt).abs() < 1e-9, "tilt {tilt} vs limit {max_tilt}");
+        for u in [[0.0; 3], [0.0, 0.0, -1.0], [f64::NAN, 0.0, 1.0]] {
+            assert_eq!(autopilot.thrust_attitude(u), nalgebra::Quaternion::identity());
         }
     }
 }

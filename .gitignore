@@ -36,6 +36,7 @@ dist/
 logs/
 *.mcap
 flight_log*.csv
+ground-session.jsonl
 
 # Editors and OS
 .idea/

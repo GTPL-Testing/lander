@@ -1,6 +1,10 @@
+use Lander::actuators::{ActuatorCommand, ActuatorSink, LoggingActuatorSink};
+use Lander::algorithms::control::MPC;
+use Lander::algorithms::guidance::{AsyncGuidance, Lossless};
+use Lander::algorithms::navigator::Navigator;
 use Lander::fsm::FlightStateMachine;
+use Lander::timing::LoopTimer;
 use Lander::state::{self, SensorData};
-use Lander::mcap_logger::McapLogger;
 use Lander::telemetry::{self, GroundLink};
 use Lander::imu_serial::{self, Vn300Config};
 use Lander::state::IMU_TIMEOUT_S;
@@ -32,10 +36,6 @@ impl Clock {
         Self {
             start_time: std::time::Instant::now(),
         }
-    }
-
-    pub fn elapsed_ns(&self) -> u64 {
-        self.start_time.elapsed().as_nanos() as u64
     }
 
     pub fn elapsed_secs(&self) -> f64 {
@@ -101,19 +101,28 @@ fn main() {
     println!("Lander Flight State Machine Starting...");
     println!("Interactive console commands: 'arm', 'disarm', 'launch', 'abort'");
     
-    let mut fsm = FlightStateMachine::new();
+    // Guidance (LCvx) solves on its own thread so a slow solve never stalls the 500 Hz loop.
+    let mut fsm = FlightStateMachine::new_with_algorithms(
+        Box::new(Navigator::new()),
+        Box::new(AsyncGuidance::new(Lossless::new())),
+        Box::new(MPC::new()),
+    );
     fsm.initialize();
+
+    // TODO(hardware): no actuator drivers exist yet; commands are logged, not applied.
+    let mut actuators = LoggingActuatorSink::new();
     
     let stdin_rx = spawn_stdin_channel();
     
     let clock = Clock::new();
-
+    
+    // Every flight is recorded; the FSM logs each step() itself. Unique name per run.
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let log_filename = format!("flight_log_{}.mcap", timestamp);
-    let mut mcap_logger = McapLogger::new(&log_filename).expect("Failed to initialize MCAP logger");
+    fsm.start_recording(&log_filename).expect("Failed to initialize MCAP logger");
     println!("Logging telemetry to {}", log_filename);
 
     // The VN-300 on its serial port (settings: see Lander::imu_serial). Without it the FSM gets no IMU
@@ -130,7 +139,7 @@ fn main() {
                 e, IMU_TIMEOUT_S
             );
             println!("{}", msg);
-            let _ = mcap_logger.log_diagnostics(0, &msg);
+            fsm.record_diagnostic(0.0, &msg);
             None
         }
     };
@@ -154,18 +163,34 @@ fn main() {
         }
     };
 
+    // TODO(hardware): GPS/UWB position and the chamber and tank pressure transducers have no drivers
+    // here yet. Their readings stay None (never zeros): the navigator runs on the IMU alone and the
+    // preflight checks refuse to arm without a position fix and pressures.
+    println!("[Warning] No position (GPS/UWB) or pressure sources connected: arming stays blocked.");
+
     println!("FSM running...");
-    
+
+    let mut timer = LoopTimer::new(500.0, std::time::Instant::now());
+    let mut next_timing_report = 10.0;
+
     loop {
-        let timestamp_ns = clock.elapsed_ns();
+        timer.begin(std::time::Instant::now());
         let mission_time = clock.elapsed_secs();
 
         // Check for stdin commands
         if let Ok(cmd) = stdin_rx.try_recv() {
             match cmd.as_str() {
-                "arm" => fsm.arm(mission_time),
+                "arm" => {
+                    if let Err(e) = fsm.arm(mission_time) {
+                        println!("{}", e);
+                    }
+                }
                 "disarm" => fsm.disarm(mission_time),
-                "launch" => fsm.launch(mission_time),
+                "launch" => {
+                    if let Err(e) = fsm.launch(mission_time) {
+                        println!("{}", e);
+                    }
+                }
                 "abort" => fsm.abort(mission_time),
                 _ => println!("Unknown command: '{}' (valid: 'arm', 'disarm', 'launch', 'abort')", cmd),
             }
@@ -176,9 +201,7 @@ fn main() {
             link.handle_commands(&mut fsm, mission_time);
         }
 
-        // Initialize sensor readings
-        // TODO: Update sensor inits to either be more realistic or Nones until we start recieving to help gate bad starts
-        //       Cannot guarantee what the data will look like on start and we shouldn't assume we'll always know
+        // IMU: the newest sample, if one arrived since the last tick.
         // No new sample this tick (Ok(None)) and a read error both pass None. The FSM holds the last valid
         // sample and only terminates once none has arrived for IMU_TIMEOUT_S. The raw sample is logged
         // below as received, NaN/Inf included; the FSM keeps invalid samples away from the algorithms.
@@ -193,7 +216,7 @@ fn main() {
                     imu_error_reported = true;
                     let msg = format!("IMU read failed: {}", e);
                     println!("{}", msg);
-                    let _ = mcap_logger.log_diagnostics(timestamp_ns, &msg);
+                    fsm.record_diagnostic(mission_time, &msg);
                 }
                 None
             }
@@ -215,29 +238,27 @@ fn main() {
                     st.packets, st.superseded, st.crc_errors, st.unsupported, st.incomplete, st.bytes_skipped
                 );
                 println!("{}", msg);
-                let _ = mcap_logger.log_diagnostics(timestamp_ns, &msg);
+                fsm.record_diagnostic(mission_time, &msg);
             }
         }
+        // Only measurements that arrived this tick are passed on; nothing is made up.
         let sensor_data = SensorData {
             timestamp: mission_time,
             imu_data,
-            gps_data: Some([0.0, 0.0, 0.0]),
-            uwb_data: Some([0.0, 0.0, 0.0]),
-            chamber_pressure: Some(15.0),
-            tank_pressure: Some(300.0),
+            gps_data: None,
+            gps_acquired_at: None,
+            uwb_acquired_at: None,
+            uwb_data: None,
+            chamber_pressure: None,
+            tank_pressure: None,
         };
+
+        // Step the flight state machine (also writes this tick to the MCAP recording)
+        let control_output = fsm.step(&sensor_data);
+        actuators.apply(&ActuatorCommand::from_step(control_output), mission_time);
         
-        // Log sensor data
-        let _ = mcap_logger.log_sensor_data(timestamp_ns, &sensor_data);
-        
-        // Step the flight state machine
-        let control_output_opt = fsm.step(&sensor_data);
-        
-        // Drain FSM diagnostic messages once: they go to the MCAP log and to the ground station
-        let diagnostics: Vec<String> = fsm.get_state_mut().diagnostics_queue.drain(..).collect();
-        for msg in &diagnostics {
-            let _ = mcap_logger.log_diagnostics(timestamp_ns, msg);
-        }
+        // Drain FSM diagnostic messages once for the ground station (step() already recorded them)
+        let diagnostics: Vec<String> = fsm.take_diagnostics();
 
         let flight_over = fsm.get_state().flight_terminated || fsm.get_state().flight_phase == state::FlightPhase::Landed;
         if let Some(link) = ground_link.as_mut() {
@@ -252,43 +273,43 @@ fn main() {
         }
         
         if fsm.get_state().flight_terminated {
+            actuators.safe(mission_time);
             let reason = fsm.get_state().termination_reason.clone().unwrap_or_else(|| "Unknown".to_string());
             let msg = format!("Flight terminated - zeroing controls. Reason: {}", reason);
             println!("{}", msg);
-            let _ = mcap_logger.log_diagnostics(timestamp_ns, &msg);
-            
-            // Log final vehicle state and flight phase
-            let _ = mcap_logger.log_vehicle_state(timestamp_ns, &fsm.get_state().vehicle_state);
-            let _ = mcap_logger.log_flight_phase(timestamp_ns, fsm.get_state().flight_phase, mission_time);
+            fsm.record_diagnostic(mission_time, &msg);
             break;
         }
-        
-        if let Some(control_output) = control_output_opt {
-            // Log control output (gimbal_theta, gimbal_phi, thrust)
-            let _ = mcap_logger.log_control_output(
-                timestamp_ns,
-                control_output[0],
-                control_output[1],
-                control_output[2],
-            );
-        }
-        
-        // Log vehicle state and flight phase
-        let _ = mcap_logger.log_vehicle_state(timestamp_ns, &fsm.get_state().vehicle_state);
-        let _ = mcap_logger.log_flight_phase(timestamp_ns, fsm.get_state().flight_phase, mission_time);
         
         if fsm.get_state().flight_phase == state::FlightPhase::Landed {
+            actuators.safe(mission_time);
             println!("Landed successfully at {:.2}m altitude!", fsm.get_state().vehicle_state.position.z);
-            let _ = mcap_logger.log_diagnostics(timestamp_ns, "Landed successfully!");
+            fsm.record_diagnostic(mission_time, "Landed successfully!");
             break;
         }
         
-        // Sleep to maintain EKF / loop rate at 500 Hz 
-        // TODO: Does thread sleep use an actual atomic clock tho? I think we have a general timing issue where we aren't use the actual Jetson computer time, but time relative to however the program is perciveing it at the moment
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        // Loop timing: sleep to the next absolute 2 ms deadline (std::time::Instant is the
+        // monotonic OS clock) and report overruns every 10 s.
+        if mission_time >= next_timing_report {
+            next_timing_report += 10.0;
+            let stats = timer.take_stats();
+            if stats.overruns > 0 {
+                let msg = format!(
+                    "Loop timing: {} of {} ticks overran the {:.1} ms period ({} skipped), longest {:.2} ms",
+                    stats.overruns, stats.ticks, timer.period().as_secs_f64() * 1e3, stats.skipped, stats.max_work_s * 1e3
+                );
+                println!("{}", msg);
+                fsm.record_diagnostic(mission_time, &msg);
+            }
+        }
+        let sleep = timer.end(std::time::Instant::now());
+        if !sleep.is_zero() {
+            std::thread::sleep(sleep);
+        }
     }
-    
+
+    actuators.safe(clock.elapsed_secs());
     // Finish logging and flush
-    let _ = mcap_logger.finish();
+    let _ = fsm.stop_recording();
     println!("FSM execution ended");
 }

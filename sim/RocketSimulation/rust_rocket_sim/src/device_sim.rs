@@ -161,6 +161,11 @@ impl IMU {
         Self::new(imu_accel_noise_sigma, imu_accel_offset, imu_gyro_noise_sigma, imu_gyro_drift, imu_mag_noise_sigma, imu_mag_offset, imu_earth_magnetic_field, imu_update_rate)
     }
 
+    /// Time the current `last_reading` was taken [s].
+    pub fn sample_time(&self) -> f64 {
+        self.system_time
+    }
+
     pub fn update(&mut self, accel: Vector3<f64>, ang_vel: Vector3<f64>, attitude: UnitQuaternion<f64>, system_time: f64) -> IMUReading {
         let elapsed_time = system_time - self.system_time;
         if elapsed_time < 1.0 / self.update_rate {
@@ -259,6 +264,11 @@ impl GPS {
         let gps_update_rate = 5.0;
 
         Self::new(gps_position_noise_sigma, gps_position_offset, gps_update_rate)
+    }
+
+    /// Time the current `last_reading` was taken [s].
+    pub fn sample_time(&self) -> f64 {
+        self.system_time
     }
 
     pub fn update(&mut self, position: Vector3<f64>, system_time: f64) -> GPSReading {
