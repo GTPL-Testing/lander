@@ -3,12 +3,13 @@
 Archived attitude- and state-estimation prototypes, moved out of `gnc/navigation/` so the live
 navigation library only contains code that is built, tested and flown. Nothing here is built by
 the workspace (`legacy/` is excluded in the root `Cargo.toml`) and nothing in `flight/`, `sim/`
-or `ground/` uses it. The live estimator is the Rust ES-EKF in
-[`gnc/navigation/AttitudeEstimation/rust-ekf`](../../gnc/navigation/AttitudeEstimation/rust-ekf);
+or `ground/` uses it. The live estimator is the `Estimation` crate in
+[`gnc/navigation/estimation`](../../gnc/navigation/estimation);
 see [`gnc/navigation/README.md`](../../gnc/navigation/README.md).
 
 | Path | What it is |
 |------|------------|
+| `rust-ekf/` | The heap-based (`ndarray`) Rust ES-EKF the Lander navigator used before it moved to `Estimation`. Retired, not a workspace member. |
 | `AttitudeEstimation/` | C++ (Matrix/Vector/Quaternion/mathhelper, EKF boilerplate, Madgwick, Fourati), Python (complementary, Madgwick, Mahony, Euler EKFs and their `*_runner.py` drivers), Java/Python test-bench data generators, the input CSVs those scripts read, and their write-ups (`README.md`, `*.md`) |
 | `AttitudeEstimation/ekf/` | Sympy-based Python EKF prototype |
 | `SensorSimulation/` | Python scripts that generate synthetic at-rest IMU and lidar data, a stationary EKF test, and `imu_at_rest.csv` (synthetic, not a hardware capture) |

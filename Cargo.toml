@@ -5,9 +5,8 @@
 resolver = "2"
 members = [
     "crates/imu",
-    "crates/estimation",
+    "gnc/navigation/estimation",
     "vehicle",
-    "gnc/navigation/AttitudeEstimation/rust-ekf",
     "gnc/control/MPC",
     "gnc/guidance/LosslessConvexification/rust_lossless",
     "gnc/guidance/LosslessConvexification/lossless_compare",
@@ -30,7 +29,7 @@ repository = "https://github.com/GTPL-Testing/lander"
 [workspace.dependencies]
 # In-tree crates
 imu = { path = "crates/imu" }
-Estimation = { path = "crates/estimation" }
+Estimation = { path = "gnc/navigation/estimation" }
 vehicle = { path = "vehicle" }
 MPC = { path = "gnc/control/MPC" }
 rust_lossless = { path = "gnc/guidance/LosslessConvexification/rust_lossless" }
@@ -67,8 +66,3 @@ serialport = { version = "4", default-features = false }
 [profile.dev.package.Estimation]
 opt-level = 3
 
-# firmware/ pins Estimation from the monoprop-flight-software repository (tag estimation-7a956b6,
-# whose content is crates/estimation). Host builds that pull in firmware crates
-# (flight/ground-control -> firmware/common) use the in-tree canonical crate instead.
-[patch."https://github.com/GTPL-Testing/monoprop-flight-software.git"]
-Estimation = { path = "crates/estimation" }

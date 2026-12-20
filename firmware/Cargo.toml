@@ -31,5 +31,5 @@ serde = { version = "1.0", default-features = false, features = ["derive"] }
 postcard = { version = "1.1", default-features = false }
 cortex-m-rt = "0.7"
 teensy4-bsp = { version = "0.5", features = ["rt"] }
-# Navigator/configuration adapted from Monoprop/Drone at commit 7a956b6 (tag estimation-7a956b6).
-Estimation = { git = "https://github.com/GTPL-Testing/monoprop-flight-software.git", tag = "estimation-7a956b6" }
+# Shared no_std ES-EKF (gnc/navigation/estimation; originally Monoprop/Estimation at commit 7a956b6).
+Estimation = { path = "../gnc/navigation/estimation" }
