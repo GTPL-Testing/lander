@@ -1,20 +1,24 @@
 extern crate std;
 use super::super::{
     BMI323_ACC_CONF_REG, BMI323_ACCEL_X_REG, BMI323_CHIP_ID, BMI323_CHIP_ID_REG,
-    BMI323_GYRO_CONF_REG, BMI323_GYRO_X_REG, BMI323_SPI_READ_BIT, BMI323_STATUS_REG,
-    BMI323_TEMP_REG, VL53L1_BOOT_STATE_REG, VL53L1_EXPECTED_MODEL_ID, VL53L1_MODEL_ID_REG,
+    BMI323_GYRO_CONF_REG, BMI323_SPI_READ_BIT, BMI323_STATUS_REG, VL53L1_BOOT_STATE_REG, VL53L1_EXPECTED_MODEL_ID, VL53L1_MODEL_ID_REG,
 };
 use super::*;
 use std::collections::VecDeque;
 
 #[derive(Default)]
 struct ScriptedSpi {
-    reads: VecDeque<Result<(u8, u16), ()>>,
+    /// Expected start register and the words returned from it.
+    reads: VecDeque<Result<(u8, std::vec::Vec<u16>), ()>>,
 }
 
 impl ScriptedSpi {
     fn read(&mut self, register: u8, value: u16) {
-        self.reads.push_back(Ok((register, value)));
+        self.reads.push_back(Ok((register, std::vec![value])));
+    }
+
+    fn burst(&mut self, register: u8, values: &[u16]) {
+        self.reads.push_back(Ok((register, values.to_vec())));
     }
 
     fn status(&mut self, status: u16) {
@@ -24,17 +28,11 @@ impl ScriptedSpi {
 
     fn sample(&mut self, valid: bool) {
         self.status((1 << 7) | (1 << 6));
-        for (register, value) in [
-            (BMI323_ACCEL_X_REG, if valid { 0 } else { 0x8000 }),
-            (BMI323_ACCEL_X_REG + 1, 0),
-            (BMI323_ACCEL_X_REG + 2, 4096),
-            (BMI323_GYRO_X_REG, 0),
-            (BMI323_GYRO_X_REG + 1, 0),
-            (BMI323_GYRO_X_REG + 2, 0),
-            (BMI323_TEMP_REG, 0),
-        ] {
-            self.read(register, value);
-        }
+        // accel X, Y, Z, gyro X, Y, Z, temperature: one burst from 0x03.
+        self.burst(
+            BMI323_ACCEL_X_REG,
+            &[if valid { 0 } else { 0x8000 }, 0, 4096, 0, 0, 0, 0],
+        );
     }
 
     fn outage_sequence() -> Self {
@@ -61,9 +59,13 @@ impl Transfer<u8> for ScriptedSpi {
     type Error = ();
 
     fn transfer<'w>(&mut self, words: &'w mut [u8]) -> Result<&'w [u8], Self::Error> {
-        let (register, value) = self.reads.pop_front().expect("unexpected SPI read")?;
-        assert_eq!(words, &[register | BMI323_SPI_READ_BIT, 0, 0, 0]);
-        words[2..4].copy_from_slice(&value.to_le_bytes());
+        let (register, values) = self.reads.pop_front().expect("unexpected SPI read")?;
+        assert_eq!(words.len(), 2 + 2 * values.len(), "transfer length");
+        assert_eq!(words[0], register | BMI323_SPI_READ_BIT);
+        assert!(words[1..].iter().all(|&b| b == 0));
+        for (i, value) in values.iter().enumerate() {
+            words[2 + 2 * i..4 + 2 * i].copy_from_slice(&value.to_le_bytes());
+        }
         Ok(words)
     }
 }
@@ -112,6 +114,30 @@ fn assert_fresh_samples_only(sensors: &mut impl SensorSuite) {
         assert!(sensors.read(1_000_000 + tick * 10_000).imu_data.is_none());
     }
     assert!(sensors.read(1_070_000).imu_data.is_some());
+}
+
+#[test]
+fn bmi323_reads_all_axes_in_one_burst_with_unchanged_scaling() {
+    let mut spi = ScriptedSpi::default();
+    spi.read(BMI323_CHIP_ID_REG, BMI323_CHIP_ID as u16);
+    spi.read(BMI323_CHIP_ID_REG, BMI323_CHIP_ID as u16);
+    spi.status((1 << 7) | (1 << 6));
+    // +1 g on Z, 1000 LSB gyro X, -1000 gyro Z, 512 LSB temperature.
+    spi.burst(
+        BMI323_ACCEL_X_REG,
+        &[0, 0, 4096, 1000, 0, (-1000_i16) as u16, 512],
+    );
+    let mut imu = Bmi323::new(spi, Bmi323Config::default());
+    imu.init().unwrap();
+    let sample = imu.sample().unwrap();
+    assert!(sample.ready);
+    assert_eq!(sample.raw_accel, [0, 0, 4096]);
+    assert_eq!(sample.raw_gyro, [1000, 0, -1000]);
+    assert!((sample.imu.accel_mps2[2] - 9.80665).abs() < 1e-4);
+    let lsb = 2000.0 * core::f32::consts::PI / 180.0 / 32768.0;
+    assert!((sample.imu.gyro_rps[0] - 1000.0 * lsb).abs() < 1e-6);
+    assert!((sample.temperature_c - 24.0).abs() < 1e-6);
+    assert!(imu.release().reads.is_empty());
 }
 
 #[test]
