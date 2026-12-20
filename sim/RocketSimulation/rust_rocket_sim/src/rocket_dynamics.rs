@@ -1,4 +1,4 @@
-use nalgebra::{Matrix3, Vector3, Vector4, UnitQuaternion, Quaternion};
+use nalgebra::{Matrix3, Vector2, Vector3, Vector4, UnitQuaternion, Quaternion};
 
 use crate::device_sim::*;
 use crate::sloshing_sim::*;
@@ -381,8 +381,12 @@ impl Rocket {
         let start_state = self.truth_snapshot();
         let step_start_time_s = self.system_time;
         let start_bottom = self.position + self.attitude.transform_vector(&self.com_to_ground);
-        // Fluid dynamics update — pass valve states to control flow paths
-        let thrust_command = control_input[2]; // TODO: make this reflect the current mtv valve state rather than the actual thrust command?
+        // Actuators first: the gimbal slews toward its command, the throttle valve toward the
+        // angle the commanded thrust needs. The engine burns what the valve passes.
+        let engine_rel_ang_accel =
+            self.tvc.step_gimbal(Vector2::new(control_input.x, control_input.y), self.tvc_range, dt);
+        let mtv_effect = self.tvc.mtv.update(control_input[2], &mut self.thermo_fluid_solver, dt, self.system_time);
+        let thrust_command = mtv_effect.thrust_delivered;
         let n2o_mass = self.nitrous_mass;
         let n2_mass_runtank = self.pressurizing_nitrogen_mass;
         let n2_mass_total = self.nitrogen_mass + self.pressurizing_nitrogen_mass;
@@ -413,9 +417,9 @@ impl Rocket {
             fuel_kg: fluid_dynamics_output.new_fuel_mass,
             fill_height_m: fluid_dynamics_output.new_n2o_level,
         };
-        let tvc_command = Vector3::new(control_input.x, control_input.y, control_input.z);
-        let gimbal_rotation = TVC::gimbal_rotation(tvc_command);
+        let gimbal_rotation = self.tvc.actual_rotation();
         let properties = self.calculate_mass_properties(gimbal_rotation, &propellant)?;
+        let engine_pivot_inertia = self.engine_pivot_inertia(gimbal_rotation, propellant.fuel_kg)?;
         let inertia = properties.inertia_kg_m2.cholesky().ok_or(
             MassPropertiesError::InvalidAssembly("flight inertia must be positive definite"),
         )?;
@@ -442,7 +446,7 @@ impl Rocket {
         self.debug_info.com_offsets.push(com_offset);
         self.debug_info.mois.push(properties.inertia_kg_m2);
         self.debug_info.nitrous_m_dots.push(self.nitrous_m_dot);
-        self.debug_info.valve_angles.push(fluid_dynamics_output.valve_angle);
+        self.debug_info.valve_angles.push(mtv_effect.angle);
         self.debug_info.chamber_pressures.push(fluid_dynamics_output.pc_bar);
         self.debug_info.of_ratios.push(fluid_dynamics_output.of_ratio_realized);
         self.debug_info.isps.push(fluid_dynamics_output.isp_realized);
@@ -461,15 +465,11 @@ impl Rocket {
         self.debug_info.o_pt_readings.push(o_pt_reading);
         self.debug_info.oa_pt_readings.push(oa_pt_reading);
 
-        let tvc_effect = self.tvc.update(
-            tvc_command,
-            gimbal_rotation,
-            self.frame_com_to_gimbal - com_offset,
-            mass_fraction(self.fuel_grain_mass, self.starting_fuel_grain_mass),
-            &mut self.thermo_fluid_solver,
+        let tvc_effect = self.tvc.effect(
             fluid_dynamics_output.thrust_realized,
-            dt,
-            self.system_time,
+            self.frame_com_to_gimbal - com_offset,
+            engine_pivot_inertia,
+            engine_rel_ang_accel,
         );
         self.system_time += dt;
         let mass = properties.mass_kg;
@@ -697,6 +697,15 @@ impl Rocket {
     }
 
     /// Mass, CoM (from the frame origin, body axes) and inertia about the CoM used by the last tick.
+    /// For a start in the air: put the throttle valve where hovering needs it and the gimbal
+    /// at center, both at rest, so the first ticks are not spent opening the valve.
+    pub fn preset_hover_throttle(&mut self, dt: f64) {
+        let hover_thrust = self.get_mass() * 9.81;
+        self.tvc.mtv.preset(hover_thrust, &mut self.thermo_fluid_solver, dt);
+        self.tvc.angles = Vector2::zeros();
+        self.tvc.rates = Vector2::zeros();
+    }
+
     pub fn mass_properties(&self) -> MassProperties {
         self.mass_properties
     }
@@ -716,11 +725,9 @@ impl Rocket {
             return Err(MassPropertiesError::InvalidAssembly("invalid nitrous tank fill height"));
         }
         let gas_height = height - liquid_height;
-        let engine_center = self.frame_com_to_gimbal + gimbal_rotation * self.gimbal_to_tvc_com;
+        let [engine, fuel_grain] = self.engine_components(gimbal_rotation, propellant.fuel_kg)?;
         let nitrogen_inertia = self.nitrogen_inertia_at_start
             * mass_fraction(propellant.nitrogen_kg, self.starting_nitrogen_mass);
-        let fuel_inertia = self.fuel_inertia_at_start
-            * mass_fraction(propellant.fuel_kg, self.starting_fuel_grain_mass);
 
         let tank_contents = |name, mass_kg, height_m, center_z| {
             let shape = if mass_kg == 0.0 && height_m == 0.0 {
@@ -733,7 +740,7 @@ impl Rocket {
         };
 
         self.assembly.mass_properties_with(&[
-            self.dry_engine.clone().with_pose(engine_center, gimbal_rotation)?,
+            engine,
             Component::new(
                 "storage nitrogen",
                 propellant.nitrogen_kg,
@@ -743,13 +750,37 @@ impl Rocket {
             // The liquid fills upward from the bottom. The gas occupies the space above it.
             tank_contents("liquid nitrous", propellant.nitrous_kg, liquid_height, -gas_height / 2.0)?,
             tank_contents("ullage nitrogen", propellant.ullage_nitrogen_kg, gas_height, liquid_height / 2.0)?,
-            Component::new(
-                "fuel grain",
-                propellant.fuel_kg,
-                Shape::Custom { inertia_kg_m2: fuel_inertia },
-                engine_center,
-            )?.with_pose(engine_center, gimbal_rotation)?,
+            fuel_grain,
         ])
+    }
+
+    /// The parts that swing with the gimbal: the engine hardware and its fuel grain.
+    fn engine_components(
+        &self,
+        gimbal_rotation: UnitQuaternion<f64>,
+        fuel_kg: f64,
+    ) -> Result<[Component; 2], MassPropertiesError> {
+        let engine_center = self.frame_com_to_gimbal + gimbal_rotation * self.gimbal_to_tvc_com;
+        let fuel_inertia = self.fuel_inertia_at_start * mass_fraction(fuel_kg, self.starting_fuel_grain_mass);
+        Ok([
+            self.dry_engine.clone().with_pose(engine_center, gimbal_rotation)?,
+            Component::new("fuel grain", fuel_kg, Shape::Custom { inertia_kg_m2: fuel_inertia }, engine_center)?
+                .with_pose(engine_center, gimbal_rotation)?,
+        ])
+    }
+
+    /// Inertia of the swinging engine about the gimbal pivot, body frame [kg m^2].
+    pub fn engine_pivot_inertia(
+        &self,
+        gimbal_rotation: UnitQuaternion<f64>,
+        fuel_kg: f64,
+    ) -> Result<Matrix3<f64>, MassPropertiesError> {
+        let [engine, fuel_grain] = self.engine_components(gimbal_rotation, fuel_kg)?;
+        let origin = Component::new("engine reference", 0.0, Shape::PointMass, Vector3::zeros())?;
+        let about_com = Assembly::new(origin)?.mass_properties_with(&[engine, fuel_grain])?;
+        let d = about_com.center_of_mass_m - self.frame_com_to_gimbal;
+        Ok(about_com.inertia_kg_m2
+            + about_com.mass_kg * (d.norm_squared() * Matrix3::identity() - d * d.transpose()))
     }
 
     // State vector: [x, y, z, qx, qy, qz, qw, x_dot, y_dot, z_dot, wx, wy, wz]
@@ -978,9 +1009,12 @@ mod mass_property_tests {
         );
         assert_eq!(gimballed.thrust_vector, zero);
         assert_eq!(gimballed.get_mass(), upright.get_mass());
-        // The engine hardware and the fuel grain inside it both swing with the gimbal
+        // One tick of slewing toward 0.2 rad
+        let angle = gimballed.tvc.max_slew_rate * 0.01;
+        assert!((gimballed.tvc.angles.x - angle).abs() < 1e-12);
+        // The engine hardware and the fuel grain inside it both swing with the actual gimbal
         let expected_shift = (8.76 + gimballed.fuel_grain_mass) / gimballed.get_mass()
-            * (TVC::gimbal_rotation(Vector3::new(0.2, 0.0, 0.0)) * gimballed.gimbal_to_tvc_com
+            * (TVC::gimbal_rotation(Vector3::new(angle, 0.0, 0.0)) * gimballed.gimbal_to_tvc_com
                 - upright.gimbal_to_tvc_com);
         let actual_shift =
             gimballed.mass_properties.center_of_mass_m - upright.mass_properties.center_of_mass_m;
@@ -1025,8 +1059,15 @@ mod mass_property_tests {
         let thrust_body = rocket.debug_info.thrusts[0];
         let expected_force = thrust_body - Vector3::z() * (9.81 * wet_mass);
         assert!((rocket.accel * wet_mass - expected_force).norm() < 1e-10);
+        // Thrust about the CoM plus the reaction to starting the engine swinging from rest
+        let (angles, rates) = (rocket.tvc.angles, rocket.tvc.rates);
+        let engine_ang_accel = Vector3::new(-rates.y * angles.x.cos(), rates.x, rates.y * angles.x.sin()) / dt;
+        let pivot_inertia = rocket
+            .engine_pivot_inertia(rocket.tvc.actual_rotation(), rocket.fuel_grain_mass)
+            .unwrap();
         let expected_thrust_torque =
-            (rocket.frame_com_to_gimbal - properties.center_of_mass_m).cross(&thrust_body);
+            (rocket.frame_com_to_gimbal - properties.center_of_mass_m).cross(&thrust_body)
+                - pivot_inertia * engine_ang_accel;
         assert!((rocket.debug_info.thrust_torque - expected_thrust_torque).norm() < 1e-10);
         assert!(
             (properties.inertia_kg_m2 * (rocket.ang_vel / dt) - rocket.debug_info.total_torque)

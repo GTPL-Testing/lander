@@ -142,9 +142,11 @@ impl Simulation {
                 self.fsm.launch(0.0);
             }
             "hover" => {
+                self.rocket.preset_hover_throttle(self.dt);
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Hover, 0.0);
             }
             "descent" => {
+                self.rocket.preset_hover_throttle(self.dt);
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Descent, 0.0);
             }
             "standby" => {
