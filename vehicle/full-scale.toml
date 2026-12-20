@@ -1,0 +1,51 @@
+# Full-scale hybrid lander (N2O / fuel grain, TVC gimbal, N2 cold-gas RCS).
+#
+# Source of truth: the sim plant, sim/RocketSimulation/rust_rocket_sim/src/rocket_dynamics.rs
+# (`Rocket::default`), device_sim.rs and fluid_dynamics.rs. Derived numbers (CoM, inertia, lever arm)
+# were computed from that plant with the TVC at neutral.
+#
+# Units: SI (kg, m, N, s, rad unless a key says _deg). Body frame: z up along the thrust axis.
+#
+# Known disagreements with consumers (not rewired yet; fix when each one reads this file):
+#   wet mass:   Lander state/control/autopilot 80.0, guidance main.rs 50+30 = 80.0
+#   dry mass:   Lander state/navigator/autopilot 50.0; Lander guidance.rs and sim algorithms.rs 61.0;
+#               rust_lossless main.rs 50.0
+#   thrust:     Lander control.rs 300..1200 N, Lander autopilot.rs max 1000 N, Lander guidance.rs
+#               300..1000 N, sim guidance 400..900 N, rust_lossless main.rs 400..1000 N
+#   inertia:    Lander control.rs uses the frame-only 6.65 / 6.65 / 2.3; MPC demo plant 50 / 50 / 3
+#   lever arm:  MPC mpc_crate.rs hard-codes 0.286 m; the plant gives 0.54 (dry) to 0.59 (wet)
+#   Isp:        guidance and Lander use alpha = 1 / (g * 180 s)
+
+name = "full-scale"
+description = "Full-scale hybrid lander, about 80 kg wet"
+
+[mass]
+# Sum of the plant's frame, tank, TVC module, N2, N2O and fuel grain masses.
+wet_kg = 79.88
+# Wet minus 5.0 kg N2, 16.0 kg N2O and 3.0 kg fuel grain (`Rocket::get_dry_mass`).
+dry_kg = 55.88
+# Diagonal of the plant's inertia about the CoM (`Rocket::get_moi`), kg m^2.
+inertia_wet_kg_m2 = [63.58, 63.64, 3.74]
+inertia_dry_kg_m2 = [40.20, 40.24, 3.68]
+
+[propulsion]
+kind = "hybrid"
+# The plant has no hard thrust limits of its own; these are the sim's MPC bounds
+# (sim algorithms.rs). The flow-rate solver tops out at 0.56 kg/s total mass flow.
+min_thrust_n = 400.0
+max_thrust_n = 1000.0
+# The plant's Isp is a polynomial in O/F (fluid_dynamics.rs `isp_coeff`): about 175 s at O/F 3,
+# 197 s at O/F 5 and 216 s at O/F 7. TODO: replace with the O/F the plant realizes in a nominal run.
+isp_s = 196.7
+
+[tvc]
+# `tvc_range` in Rocket::default.
+max_gimbal_deg = 15.0
+# Distance from the gimbal point to the CoM along the thrust axis (frame_com_to_gimbal - com_offset).
+lever_arm_wet_m = 0.589
+lever_arm_dry_m = 0.543
+
+[rcs]
+# device_sim.rs `RCS::default`; placeholders there until load-cell data exists.
+thrust_per_thruster_n = 10.0
+lever_arm_m = 0.15
