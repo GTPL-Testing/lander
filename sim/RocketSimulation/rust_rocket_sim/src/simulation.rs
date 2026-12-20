@@ -41,7 +41,8 @@ impl Default for Simulation {
         Self {
             rocket: Rocket::default(),
             fsm: Lander::fsm::FlightStateMachine::new(),
-            held_control: Vector3::new(0.0, 0.0, 80.0 * 9.81),
+            // Before the flight computer's first command: hover thrust for the mass it assumes
+            held_control: Vector3::new(0.0, 0.0, vehicle::full_scale().mass.wet_kg * vehicle::G0),
             dt: 0.01,
             current_time: 0.0,
             debug: false,
@@ -215,13 +216,17 @@ impl Simulation {
         let mass = self.rocket.get_mass();
 
         if (self.current_time * 100.0).round() as usize % 100 == 0 {
+            // Truth, then the flight computer's estimate of the same quantities
+            let estimate = &self.fsm.get_state().vehicle_state;
             println!(
-                "Time: {:.2}s | Phase: {:?} | Pos: [{:.2}, {:.2}, {:.2}] | Vel: [{:.2}, {:.2}, {:.2}] | Mass: {:.2}kg",
+                "Time: {:.2}s | Phase: {:?} | Pos: [{:.2}, {:.2}, {:.2}] | Vel: [{:.2}, {:.2}, {:.2}] | Mass: {:.2}kg | Est pos: [{:.2}, {:.2}, {:.2}] vel: [{:.2}, {:.2}, {:.2}]",
                 self.current_time,
                 self.fsm.get_state().flight_phase,
                 self.rocket.position.x, self.rocket.position.y, self.rocket.position.z,
                 self.rocket.velocity.x, self.rocket.velocity.y, self.rocket.velocity.z,
-                mass
+                mass,
+                estimate.position.x, estimate.position.y, estimate.position.z,
+                estimate.velocity.x, estimate.velocity.y, estimate.velocity.z,
             );
         }
 

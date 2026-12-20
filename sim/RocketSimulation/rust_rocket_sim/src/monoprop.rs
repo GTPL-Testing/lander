@@ -62,17 +62,20 @@ impl Default for MonopropParams {
 }
 
 impl MonopropParams {
-    /// The same vehicle as the MPC's model sees it
+    /// The vehicle as the controller's MPC model sees it: mass, thrust range and gimbal limit from
+    /// vehicle/monoprop.toml, like the flight software. The file has no inertia or gimbal arm yet,
+    /// so those come from this plant.
     pub fn mpc_params(&self) -> VehicleParams {
+        let v = vehicle::monoprop();
         VehicleParams {
-            mass: self.mass,
+            mass: v.mass.wet_kg,
             ixx: self.moi.x,
             iyy: self.moi.y,
             izz: self.moi.z,
-            gimbal_arm: self.gimbal_arm,
-            thrust_min: 0.0,
-            thrust_max: self.thrust_max,
-            gimbal_limit: self.gimbal_limit,
+            gimbal_arm: v.tvc.lever_arm_wet_m.unwrap_or(self.gimbal_arm),
+            thrust_min: v.propulsion.min_thrust_n,
+            thrust_max: v.propulsion.max_thrust_n,
+            gimbal_limit: v.tvc.max_gimbal_rad(),
         }
     }
 }

@@ -23,5 +23,7 @@ MPC.workspace = true
 rust_lossless.workspace = true
 openblas-src.workspace = true
 rayon = "1.12.0"
+# Vehicle parameters the flight software assumes (vehicle/*.toml); the plants keep their own truth.
+vehicle.workspace = true
 # Ground-station wire protocol, used by the `--ground-station` run mode.
 gs-protocol.workspace = true
