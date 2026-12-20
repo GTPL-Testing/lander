@@ -1,0 +1,6 @@
+# CEA executable and generated runs (cea.exe is per-machine; set CEA_EXE instead)
+cea.exe
+CEA_Results/
+CEA_Cache/
+FF_Cache/
+.pytest_cache/
