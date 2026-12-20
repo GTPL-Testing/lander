@@ -36,6 +36,7 @@ pub struct CommandParser<const N: usize> {
     len: usize,
     last_was_text_cr: bool,
     discard_until_sentinel: bool,
+    ascii_text: bool,
     stats: ParserStats,
 }
 
@@ -46,12 +47,27 @@ impl<const N: usize> Default for CommandParser<N> {
 }
 
 impl<const N: usize> CommandParser<N> {
+    /// Binary-only parser for the ESP32 UART: CRC-checked frames only.
+    /// Typed `TextCommand` frames are accepted; ASCII text lines are not,
+    /// because a newline inside a binary frame could otherwise end it early
+    /// and be read as a command.
     pub const fn new() -> Self {
+        Self::with_ascii(false)
+    }
+
+    /// Parser that also accepts newline- or `0x00`-terminated ASCII commands
+    /// (`ready`, `arm`, ...). For a USB serial console only, never the radio link.
+    pub const fn with_ascii_text() -> Self {
+        Self::with_ascii(true)
+    }
+
+    const fn with_ascii(ascii_text: bool) -> Self {
         Self {
             buffer: [0; N],
             len: 0,
             last_was_text_cr: false,
             discard_until_sentinel: false,
+            ascii_text,
             stats: ParserStats {
                 frames_accepted: 0,
                 crc_errors: 0,
@@ -80,12 +96,10 @@ impl<const N: usize> CommandParser<N> {
         self.discard_until_sentinel = false;
     }
 
-    /// Ingests a single byte from the UART stream using COBS (`0x00` sentinel)
-    /// framing for `postcard`-encoded binary packets (`LegacyGroundCommand`,
-    /// `ControlCommand`, `TextCommand`, and `&str`), while also supporting
-    /// COBS-delimited or newline-delimited ASCII commands (`ready`, `arm`,
-    /// `disarm`, `launch`, `hover`, `land`, `abort`, `kill`, `mission standard`,
-    /// `mission hover`, `ekf reset`).
+    /// Ingests a single byte using COBS (`0x00` sentinel) framing for
+    /// CRC-checked postcard packets (`LegacyGroundCommand`, `ControlCommand`,
+    /// `TextCommand`). Only a parser built with `with_ascii_text` also accepts
+    /// newline- or `0x00`-delimited ASCII commands and postcard strings.
     pub fn ingest(&mut self, byte: u8) -> Option<LinkCommand> {
         if self.discard_until_sentinel {
             if byte == COBS_SENTINEL_BYTE {
@@ -114,7 +128,7 @@ impl<const N: usize> CommandParser<N> {
             return command;
         }
 
-        if matches!(byte, b'\n' | b'\r') && self.len > 0 {
+        if self.ascii_text && matches!(byte, b'\n' | b'\r') && self.len > 0 {
             if let Some(cmd) = recognize_text_command(&self.buffer[..self.len]) {
                 self.reset();
                 self.last_was_text_cr = byte == b'\r';
@@ -148,8 +162,10 @@ impl<const N: usize> CommandParser<N> {
     }
 
     fn decode_cobs_frame(&mut self, frame_len: usize) -> Option<LinkCommand> {
-        // Check if a raw ASCII text command was terminated by `0x00`
-        if let Some(cmd) = recognize_text_command(&self.buffer[..frame_len]) {
+        // Raw ASCII terminated by `0x00` (USB console only).
+        if self.ascii_text
+            && let Some(cmd) = recognize_text_command(&self.buffer[..frame_len])
+        {
             return Some(LinkCommand::Text(cmd));
         }
 
@@ -180,10 +196,11 @@ impl<const N: usize> CommandParser<N> {
                 return Some(LinkCommand::Control(command));
             }
         }
-        if let Ok(text) = wire::decode_payload::<&str>(payload) {
-            if let Some(cmd) = recognize_text_command(text.as_bytes()) {
-                return Some(LinkCommand::Text(cmd));
-            }
+        if self.ascii_text
+            && let Ok(text) = wire::decode_payload::<&str>(payload)
+            && let Some(cmd) = recognize_text_command(text.as_bytes())
+        {
+            return Some(LinkCommand::Text(cmd));
         }
         if let Ok(cmd) = wire::decode_payload::<TextCommand>(payload) {
             return Some(LinkCommand::Text(cmd));
@@ -310,6 +327,42 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(parser.stats().frames_accepted, 1);
+    }
+
+    #[test]
+    fn ascii_text_is_ignored_on_the_binary_link() {
+        let mut parser = CommandParser::<256>::new();
+        assert!(feed(&mut parser, b"kill\n").is_none());
+        assert!(feed(&mut parser, b"\0arm\0").is_none());
+        // A newline byte inside a binary frame must not split it.
+        let mut buffer = [0u8; 128];
+        let len = encode_uplink(
+            &ControlCommand {
+                sequence: u32::from(b'\n') | (u32::from(b'\n') << 8),
+                ..ControlCommand::default()
+            },
+            &mut buffer,
+        )
+        .unwrap();
+        assert!(matches!(
+            feed(&mut parser, &buffer[..len]),
+            Some(LinkCommand::Control(_))
+        ));
+        // Typed, CRC-checked text commands still work.
+        let len = encode_uplink(&TextCommand::Kill, &mut buffer).unwrap();
+        assert!(matches!(
+            feed(&mut parser, &buffer[..len]),
+            Some(LinkCommand::Text(TextCommand::Kill))
+        ));
+    }
+
+    #[test]
+    fn usb_console_parser_still_accepts_ascii_lines() {
+        let mut parser = CommandParser::<256>::with_ascii_text();
+        assert!(matches!(
+            feed(&mut parser, b"kill\r\n"),
+            Some(LinkCommand::Text(TextCommand::Kill))
+        ));
     }
 
     #[test]

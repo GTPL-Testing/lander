@@ -426,6 +426,14 @@ mod tests {
         command
     }
 
+    fn push_ready_frame<const N: usize>(buffer: &mut RxBuffer<N>) {
+        let mut frame = [0u8; 16];
+        let len = crate::link::encode_uplink(&TextCommand::Ready, &mut frame).unwrap();
+        for &byte in &frame[..len] {
+            buffer.push(byte);
+        }
+    }
+
     #[test]
     fn baud_matches_115200_and_rejects_unrepresentable_rates() {
         let compare = baud_compare(FLEXIO_CLOCK_HZ, 115_200).unwrap();
@@ -465,9 +473,8 @@ mod tests {
             buffer.push(byte);
         }
         assert!(drain(&mut buffer, &mut parser).is_none());
-        for &byte in b"\0ready\0" {
-            buffer.push(byte);
-        }
+        buffer.push(0);
+        push_ready_frame(&mut buffer);
         assert!(matches!(
             drain(&mut buffer, &mut parser),
             Some(LinkCommand::Text(TextCommand::Ready))
@@ -483,9 +490,8 @@ mod tests {
             buffer.push(byte);
         }
         assert!(drain(&mut buffer, &mut parser).is_none());
-        for &byte in b"\0ready\0" {
-            buffer.push(byte);
-        }
+        buffer.push(0);
+        push_ready_frame(&mut buffer);
         assert!(matches!(
             drain(&mut buffer, &mut parser),
             Some(LinkCommand::Text(TextCommand::Ready))
