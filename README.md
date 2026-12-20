@@ -5,8 +5,8 @@ the simulator, flight software, prototype firmware, the ground station and test 
 designs, propulsion analysis and training material. Each folder was imported from its old repo
 with its full git history, so `git log -- <path>` and `git blame` still reach the original commits.
 
-Repos that stay separate: `pl-website`, `wiki`, the papers (`lossless-navigation-paper`,
-`Collaborative-Navigation-Paper`), `Testing` (hotfire data in Git LFS) and `.github`.
+The other repos in the org: `aiaa-research` (all papers, one folder each), `Testing` (hotfire data in Git LFS),
+`pl-website`, `wiki` and `.github`. Every other old repo was folded into this one or into `aiaa-research`.
 
 ## Where things are and what state they are in
 
