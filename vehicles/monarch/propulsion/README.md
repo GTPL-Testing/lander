@@ -94,8 +94,8 @@ equilibrium cp and Prandtl number; frozen values would lower h by about 60 %.
 
 Ansys Workbench / Fluent project for the regen-cooled 3D nozzle (final case
 `FFF-15`), the CEA run used for chamber properties, and theoretical heat
-flux CSVs. Note: the CEA run in `CEA OF7.1 PC40 N2OPW/` is **O2(L)/paraffin**
-despite the folder name (see its reactant block). It should be rerun with
+flux CSVs. Note: the CEA run in `CEA OF7.1 PC40 LOXPW/` is **O2(L)/paraffin**
+(the folder was renamed to say so; it used to be called `N2OPW`). It should be rerun with
 N2O before its numbers are used for this engine.
 
 ### `mtv-sim/`

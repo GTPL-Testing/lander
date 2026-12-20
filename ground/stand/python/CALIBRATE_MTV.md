@@ -7,7 +7,7 @@
 From the `PropulsiveLanders` directory:
 
 ```bash
-python3 ground/stand/legacy-python/calibrate_mtv.py
+python3 ground/stand/python/calibrate_mtv.py
 ```
 
 The tool loads `mtv_calibration.txt` beside the script and restores its settings and last displayed valve position. Each successful save replaces that file with **one current calibration**. If the file is absent, the tool uses the defaults in `mtv_module.py`; the current defaults start both servos at **88 servo degrees** on BOARD pins **15 and 32**.
@@ -17,7 +17,7 @@ Explicit command-line options override loaded values. Use `--valve 0` to start a
 To import a different calibration and save future changes to the standard file:
 
 ```bash
-python3 ground/stand/legacy-python/calibrate_mtv.py --input "saved_mtv.txt"
+python3 ground/stand/python/calibrate_mtv.py --input "saved_mtv.txt"
 ```
 
 Use `--output "another_mtv.txt"` to load and update that file instead. With both `--input` and `--output`, the input supplies the starting calibration and the output receives saves. The input is retained when it is a different file from the output.
@@ -25,7 +25,7 @@ Use `--output "another_mtv.txt"` to load and update that file instead. With both
 To choose initial positions, specify the lead angle and the second servo's offset. This example starts servo 1 at 80° and servo 2 at 84°:
 
 ```bash
-python3 ground/stand/legacy-python/calibrate_mtv.py --defaults --lead 80 --offset 4
+python3 ground/stand/python/calibrate_mtv.py --defaults --lead 80 --offset 4
 ```
 
 | Startup option | Meaning | Default |
@@ -92,7 +92,7 @@ Changing direction preserves the logical calibration but immediately mirrors tha
 For example, start servo 1 at 90° and servo 2 at 265°, with servo 2 reversed:
 
 ```bash
-python3 ground/stand/legacy-python/calibrate_mtv.py --defaults --lead 90 --offset 0 --direction2 -1
+python3 ground/stand/python/calibrate_mtv.py --defaults --lead 90 --offset 0 --direction2 -1
 ```
 
 Then `valve 10` commands servo 1 to 110° and servo 2 to 245°. `valve 0` returns them to 90° and 265°.
@@ -166,7 +166,7 @@ For paired adjustments during assembly, `jog 1` increases both logical zero posi
 The tool writes one timestamped calibration after successful startup, after every accepted adjustment, and whenever you enter `save`. This includes the pins, directions, gear ratio, servo range, and last displayed valve angle. The default file is:
 
 ```text
-ground/stand/legacy-python/mtv_calibration.txt
+ground/stand/python/mtv_calibration.txt
 ```
 
 Use `--output PATH` to choose another file. Saves write a temporary file beside the destination, flush it, then replace the destination atomically. A failed save leaves the prior calibration intact and stops PWM through the existing cleanup path.
@@ -231,7 +231,7 @@ For the **verified opposite-command-direction case**, use logical zeros of **5°
 Start the tool with the gears still disengaged:
 
 ```bash
-python3 ground/stand/legacy-python/calibrate_mtv.py --defaults --lead 5 --offset 5 --direction1 1 --direction2 -1
+python3 ground/stand/python/calibrate_mtv.py --defaults --lead 5 --offset 5 --direction1 1 --direction2 -1
 ```
 
 The logical offset is `10 - 5 = 5` servo degrees. With these example settings, `valve 90` would send PWM angles of 185° to servo 1 and 165° to servo 2. Both have the required 180° travel available. Leave the valve-angle setting at `0` while fitting the gears.

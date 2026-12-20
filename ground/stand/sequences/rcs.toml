@@ -1,4 +1,4 @@
-# RCS thruster test. From `stand/legacy-python/rcs_procedure.py` (pfs_commands).
+# RCS thruster test. From `stand/python/rcs_procedure.py` (pfs_commands).
 # No MTV profile. rcs_procedure.py commands the MTV fully open at T-0 even though the RCS test
 # does not flow through the engine; that is a manual pre-step here (SetMtvPercent while Armed)
 # if it is wanted at all. gs-stand closes the MTV when the sequence completes.

@@ -674,16 +674,22 @@ impl RCS {
         
         let torque_per_pair = 2.0 * self.thrust * self.lever_arm;
         let mut torque = Vector3::zeros();
+        // A pair fires only while there is nitrogen to feed it; the tank never goes below empty.
+        let mut fire = |remaining: &mut f64| -> bool {
+            if *remaining <= 0.0 {
+                return false;
+            }
+            *remaining = (*remaining - self.nitrogen_consumption_rate * dt).max(0.0);
+            true
+        };
 
-        if active_rcs1 {
+        if active_rcs1 && fire(&mut remaining_nitrogen_mass) {
             // rcs1_mv open → Negative Z Torque (clockwise from top view)
             torque.z -= torque_per_pair;
-            remaining_nitrogen_mass -= self.nitrogen_consumption_rate * dt;
         }
-        if active_rcs2 {
+        if active_rcs2 && fire(&mut remaining_nitrogen_mass) {
             // rcs2_mv open → Positive Z Torque (counter-clockwise from top view)
             torque.z += torque_per_pair;
-            remaining_nitrogen_mass -= self.nitrogen_consumption_rate * dt;
         }
 
         RCSEffect {

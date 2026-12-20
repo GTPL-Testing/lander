@@ -16,7 +16,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P0 | Confirm on the stand that PUISO (pressurant isolation) **opens** when the relay board loses power, and decide if that is acceptable. | Since the 2026-11-05 rewiring its pin is LOW == open, so an unpowered, reset or crashed board opens it. If not acceptable, the wiring needs to change back. | `ground/stand/config.toml` (`[valves.fail_state]`) |
 | P0 | Work through the bench-check list (valves, MTV homing, load cells, abort) with no propellant loaded. | Startup, arming and abort logic all changed. | `ground/stand/arduino/README.md`, `ground/crates/gs-stand/README.md` |
 | P1 | Wire every load cell before power-up, or expect the stand to hang at startup. | The HX711 setup waits forever for a cell that is not connected. | `ground/stand/arduino` |
-| P1 | Decide which controller runs the stand: `gs-stand` (Rust, from the ground GUI) or the old Python procedures. | The cleanup made `gs-stand` the default and moved the Python to `ground/stand/legacy-python`. Easy to switch back. | `ground/` |
+| P1 | Decide which controller runs the stand: `gs-stand` (Rust, from the ground GUI) or the old Python procedures. | The cleanup made `gs-stand` the default and moved the Python to `ground/stand/python`. Easy to switch back. | `ground/` |
 
 ## Monoprop prototype (firmware)
 

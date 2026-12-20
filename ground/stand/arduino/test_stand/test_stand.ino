@@ -113,11 +113,10 @@ void setup() {
     pinMode(KABOOM, OUTPUT);
     pinMode(SYNC, OUTPUT);
   } else {
-    pinMode(ENGINE_LDCL_DOUT, OUTPUT);
+    // DOUT pins are HX711 outputs: HX711::begin() sets them as inputs. Driving them as outputs here
+    // fought the HX711 until then.
     pinMode(ENGINE_LDCL_SCK, OUTPUT);
-    pinMode(NITROUS_LDCL_DOUT, OUTPUT);
     pinMode(NITROUS_LDCL_SCK, OUTPUT);
-    pinMode(RCS_LDCL_DOUT, OUTPUT);
     pinMode(RCS_LDCL_SCK, OUTPUT);
   }
   
@@ -276,15 +275,12 @@ void loop() {
       break;
     
     case SHUTDOWN:
+      // "shutdown begin" used to close only OFILL and IGV. It now runs the full "reset all"
+      // safe state below, so a hand-typed shutdown never leaves OMV, the igniter or pressurant open.
       if (command.action.equals("begin")) {
-        if (debug) {
-          Serial.println("Beginning shutdown procedure");
-        }
-        digitalWrite(OFILL, LOW);
-        digitalWrite(IGV, LOW);
+        command.action = "all";
       }
-      break;
-
+      // fall through
     case RESET:
       if (command.action.equals("all")) {
         // The full safe state, the same as gs-stand's safing list: igniter and DAQ sync off,
@@ -635,19 +631,4 @@ void loop() {
     loadcell_message.trim();
     Serial.println(loadcell_message);
   }
-
-//  if (engine_loadcell_send && nitrous_loadcell_send) {
-//    String loadcell_message = get_loadcell_units(engine_loadcell, "engine");
-//    loadcell_message += " ";
-//    loadcell_message += get_loadcell_units(nitrous_loadcell, "nitrous");
-//    Serial.println(loadcell_message);
-//  } else if (engine_loadcell_send) {
-//    String loadcell_message = get_loadcell_units(engine_loadcell, "engine");
-//    Serial.println(loadcell_message);
-////      Serial.println(1234);
-//  } else if (nitrous_loadcell_send) {
-//    String loadcell_message = get_loadcell_units(nitrous_loadcell, "nitrous");
-//    Serial.println(loadcell_message);
-////      Serial.println(1234);
-//  }
 }

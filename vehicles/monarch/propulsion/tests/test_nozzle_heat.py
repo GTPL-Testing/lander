@@ -6,7 +6,7 @@ import pytest
 from conftest import PROPULSION_DIR
 from gtpl_prop import nozzle_heat as nh
 
-CSV = (PROPULSION_DIR / "Regen & Film Cooling" / "CEA OF7.1 PC40 N2OPW"
+CSV = (PROPULSION_DIR / "Regen & Film Cooling" / "CEA OF7.1 PC40 LOXPW"
        / "chamber_props_pc_40p00_of_7p100_chamber_properties.csv")
 
 

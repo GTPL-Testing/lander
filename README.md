@@ -38,7 +38,7 @@ Everything the team still has to do by hand (hardware, measurements, decisions) 
 
 There were two stand controllers: the Rust `gs-stand` (driven from the ground GUI) and the old
 Python procedures. The cleanup made `gs-stand` canonical and moved the Python version to
-`ground/stand/legacy-python`. That is easy to reverse if the team prefers the Python procedures.
+`ground/stand/python`. That is easy to reverse if the team prefers the Python procedures.
 
 ### Hardware actions before the next test
 

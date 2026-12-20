@@ -1,7 +1,7 @@
 """Tests for gtpl_prop.cea against a committed CEA output.
 
 tests/data/cea_lox_paraffin_pc40_of7p1.out is a copy of
-"Regen & Film Cooling/CEA OF7.1 PC40 N2OPW/chamber_props_pc_40p00_of_7p100.out".
+"Regen & Film Cooling/CEA OF7.1 PC40 LOXPW/chamber_props_pc_40p00_of_7p100.out".
 Despite that folder name the run is O2(L)/paraffin (see the reactant block).
 """
 

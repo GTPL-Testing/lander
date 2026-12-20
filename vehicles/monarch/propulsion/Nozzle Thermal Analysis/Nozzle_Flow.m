@@ -95,7 +95,7 @@ p.wallThickness = 15e-3;         % m
 p.wallConductivity = 92.67;      % W/(m*K)
 p.plot = true;
 here = fileparts(mfilename('fullpath'));
-p.ceaCsv = fullfile(here, '..', 'Regen & Film Cooling', 'CEA OF7.1 PC40 N2OPW', ...
+p.ceaCsv = fullfile(here, '..', 'Regen & Film Cooling', 'CEA OF7.1 PC40 LOXPW', ...
     'chamber_props_pc_40p00_of_7p100_chamber_properties.csv');
 p.gas = [];                      % or a struct like ReadCEAProperties returns
 end
