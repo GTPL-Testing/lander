@@ -14,9 +14,9 @@ The other repos in the org: `aiaa-research` (all papers, one folder each), `Test
 |---|---|---|---|
 | [`vehicles/`](vehicles) | One folder per vehicle: [`monoprop/`](vehicles/monoprop) (electric prototype: firmware, ground control, electronics), [`monarch/`](vehicles/monarch) (full-scale hybrid: flight software, propulsion), [`dragonfly/`](vehicles/dragonfly) (placeholder). Each has a `vehicle.toml` with its masses, inertia, thrust range, Isp, gimbal limit and lever arm, read through the `crates/vehicle` crate. | Live. Monarch numbers were recomputed from the CAD mass budget (wet 79.9 kg, Ixx 25.1 kg m², Isp 216 s). | Update `vehicle.toml` when the mass budget changes; nothing else should hard-code these. Export a vehicle for test day with `python3 tools/export_vehicle.py <vehicle>` (see below). |
 | [`gnc/navigation/`](gnc/navigation) | `estimation` (crate `Estimation`) | Live. One ES-EKF, `no_std`, used by both the Lander and the Teensy firmware, with unit, fault and NEES tests. | Set the magnetic reference field for the test site; Allan-variance the real IMU. |
-| [`gnc/guidance/`](gnc/guidance) | `planner_f` (crate `planner_f`), `LosslessConvexification` (crate `rust_lossless`), `python/` (planner F reference) | Planner F is ported to Rust and matches the Python reference to solver tolerance (one SOCP about 25 ms). Lander still flies LCvx, which cannot be exact for this pure-TVC vehicle. | Measure eps at full, half and empty tanks; pick the guidance Isp (180 or 216 s); wire planner F into Lander and the sim, run Monte Carlo, then retire LCvx. |
+| [`gnc/guidance/`](gnc/guidance) | `planner_f` (the CoP-SOCP landing planner), `LosslessConvexification` (crate `rust_lossless`), `python/` (CoP-SOCP reference) | CoP-SOCP is ported to Rust and matches the Python reference to solver tolerance (one SOCP about 25 ms). Lander still flies LCvx, which cannot be exact for this pure-TVC vehicle. | Measure eps at full, half and empty tanks; pick the guidance Isp (180 or 216 s); wire CoP-SOCP into Lander and the sim, run Monte Carlo, then retire LCvx. |
 | [`gnc/control/`](gnc/control) | `MPC` (crate `MPC`); `LQR/` (MATLAB, reference) | Live. Nonlinear MPC used by the Lander and the sim. | Tune against the new inertia on hardware-in-the-loop. |
-| [`sim/`](sim) | `RocketSimulation/rust_rocket_sim` | Live. 6-DOF sim with the Lander flight state machine in the loop. Full-scale closed loop now lands softly (40 s, 1.6 m/s, 1.8 m from the pad). | Shorten the 12 s low hover before touchdown; Monte Carlo runs. |
+| [`sim/`](sim) | `RocketSimulation/rust_rocket_sim` | Live. 6-DOF sim with the Lander flight state machine in the loop. Full-scale closed loop lands softly in about 33 s (about 1.5 m/s, about 2 m from the pad); `--plant monoprop` hovers and lands. | Find the occasional tilt termination in Hover; Monte Carlo runs. |
 | [`ground/`](ground) | `web` (GUI), `crates/gs-bridge`, `crates/gs-protocol`, `crates/gs-stand`, `stand/arduino` | Live. One GUI for the sim, the stand and the vehicle. `gs-stand` is the canonical test stand controller (see below). | Bench-test the stand end to end after the igniter rewire. |
 | [`hardware/`](hardware) | `avionics`, `datasheets` (Monoprop boards are in `vehicles/monoprop/electronics`) | Design files only (schematics, layouts, gerbers). | None from the code side. |
 | [`training/`](training) | `controls/` interactive guide and exercises | Live. | Re-point GitHub Pages and the exercise links at this repo at migration. |
@@ -31,8 +31,8 @@ The other repos in the org: `aiaa-research` (all papers, one folder each), `Test
 | Status | Tethered hover tests; bench checks pending | Lands softly in sim; no hardware drivers yet |
 | Shared code it uses | `gnc/navigation/estimation` | `gnc/navigation`, `gnc/control/MPC`, `gnc/guidance`, `sim/`, `ground/` |
 
-Everything the team still has to do by hand (hardware, measurements, decisions) is in
-[`ACTION_ITEMS.md`](ACTION_ITEMS.md).
+Everything the team still has to do by hand (hardware, measurements, decisions), including the open
+design questions from the code review, is in [`ACTION_ITEMS.md`](ACTION_ITEMS.md).
 
 ### Decision to confirm: what runs the test stand
 
@@ -83,7 +83,7 @@ Useful entry points:
 cargo run -p rust_rocket_sim --release     # closed-loop sim (see sim/README.md for modes)
 cargo test -p Lander                       # flight software
 cargo test -p Estimation                   # navigation filter
-cargo test -p planner_f --release          # landing guidance (closed-loop tests are release-only)
+cargo test -p planner_f --release          # CoP-SOCP landing guidance (closed-loop tests are release-only)
 cargo run -p gs-bridge                     # ground bridge for the web GUI (see ground/README.md)
 ```
 
