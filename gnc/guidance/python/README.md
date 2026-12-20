@@ -4,14 +4,16 @@ Reference implementations of the landing-guidance planners developed in the loss
 research. **Planner F** (`landing.py`, `fcg.py`, `flat.py`) is the intended flight guidance
 algorithm for the lander; see [LANDING-ALGORITHM.md](LANDING-ALGORITHM.md). Nothing in flight
 software or the sim calls this code yet: the flight code still uses `rust_lossless` as interim
-guidance, and porting planner F to Rust is follow-up work ([../PORTING.md](../PORTING.md)).
+guidance. The Rust port of planner F is [`../planner_f`](../planner_f); this package stays as its
+reference (oracle) implementation.
 
 ## Source
 
 Copied without history from
 [`GTPL-Testing/lossless-navigation-paper`](https://github.com/GTPL-Testing/lossless-navigation-paper),
-branch `claude/project-thread-vefwjk`, at commit
-`1c5e06b4bdb7b5889c15eedc079b2dc3e4ca6b10` (2026-12-20):
+branch `main`, at commit
+`c9e0f41a2a1f3e6bcfcc51b0dd45d58d5605d46e` (2026-12-20; earlier copy was
+`claude/project-thread-vefwjk@1c5e06b`):
 
 | Here | Upstream |
 |---|---|
@@ -21,6 +23,7 @@ branch `claude/project-thread-vefwjk`, at commit
 | `scripts/run_montecarlo.py` | `solver/scripts/` (imported by `run_mc_flat.py`) |
 | `LANDING-ALGORITHM.md` | `LANDING-ALGORITHM.md` |
 | `PORTING.md` | `solver/PORTING.md` |
+| `HANDOFF.md` | `HANDOFF.md` |
 
 The source files are unmodified. Relative links in `LANDING-ALGORITHM.md` and `PORTING.md` point
 into the upstream repository layout (`math/`, `paper/`, `AUDIT-2026-11.md`, `solver/...`); follow

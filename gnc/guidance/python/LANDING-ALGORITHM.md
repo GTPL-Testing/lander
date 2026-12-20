@@ -140,10 +140,17 @@ Checked numerically as well:
 - **Soundness.** 300 random problems, each solved with two reference settings; 458 of the 600 solves were feasible
   and no plan violated a limit at any of 1201 instants.
 
+- **Whole descent envelope of a 50 m hop.** For every hand-over state 40 to 60 m up, up to 20 m off the pad, up to
+  3 m/s across and 6 m/s down (upright, at rest in rotation, 80 or 77 kg), the program has a flyable plan, at most 1.1 to
+  2.4 s longer than the shortest landing any guidance could fly. This is a proof over the region, not a sample
+  (convexity in the initial state plus a certificate at the corners of 128 boxes; `solver/RESULTS-FLAT.md` §10).
+
 **Not covered by the theorem:** gimbal slew rate and throttle slew rate (checked on every plan; a plan that fails is
 not flown), the altitude floor and glide slope between sample points, and everything outside the model: actuator lag,
-wind, sensor error, and the assumption that ε stays constant as propellant burns (1 % variation over a descent in the
-simulator's mass table; to be confirmed on the real vehicle).
+wind, sensor error, and the assumption that ε stays constant as propellant burns (in the simulator's mass table it varies by about 1 % over
+the 3 to 4 kg a 50 m hop burns, 2.2 % down to 70 kg and 4 % over the full load; to be confirmed on the real vehicle).
+The theorem is for exactly feasible points; solver tolerance (about 1e-6) is absorbed by the planning margins and every
+plan is checked by `flatcert.check_limits` before it is flown.
 
 ## 5. What it gives up
 

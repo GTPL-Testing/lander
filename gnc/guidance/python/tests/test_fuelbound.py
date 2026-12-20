@@ -90,3 +90,30 @@ def test_vertical_descent_bound_is_tight():
     p = F.plan([0, 0, 50], Z, 80.0, np.eye(3), Z, TGT, 8.87, refine=0)
     fb = fuel_lower_bound(8.87, [0, 0, 50], Z, TGT, Z, LIM)
     assert fb.fuel <= p.fuel + 1e-9 and p.fuel - fb.fuel < 1e-3
+
+
+def test_rotation_time_only_tightens_and_hover_makes_time_monotone():
+    from gtpl_guidance.fuelbound import hover_extends
+    F = FCG(VEH, CFG, S=16)
+    rig = Limits.planning_rigid(VEH, CFG, 80.0, F.eps)
+    assert hover_extends(LIM, VEH.m_dry) and rig.ang_acc > 0
+    r0, v0, _, _, tf = _problems()[0]
+    assert fuel_lower_bound(tf, r0, v0, TGT, Z, rig).fuel >= fuel_lower_bound(tf, r0, v0, TGT, Z, LIM).fuel - 1e-9
+
+
+def test_region_certificate_covers_the_whole_box():
+    """One multiplier certifies every vertex, hence (affine margin) every point of the box; spot-check interior points
+    and check planner F is infeasible there, as it must be."""
+    from gtpl_guidance.fuelbound import region_min_tf_lower_bound, infeasibility_margin_at
+    import itertools
+    lo, hi = np.array([5, 0, 45, -1, 0, -3.0]), np.array([10, 0, 50, 1, 1, -1.0])
+    verts = [(np.array(c[:3]), np.array(c[3:])) for c in itertools.product(*zip(lo, hi))]
+    t_lo, lam = region_min_tf_lower_bound(verts, TGT, Z, LIM, lo=2.0, hi=12.0, tol=0.02)
+    assert t_lo > 5.0 and lam is not None
+    rng = np.random.default_rng(3)
+    F = FCG(VEH, CFG, S=16)
+    for _ in range(5):
+        x = lo + rng.uniform(size=6) * (hi - lo)
+        assert infeasibility_margin_at(lam, t_lo, x[:3], x[3:], TGT, Z, LIM) > 0
+    x = (lo + hi) / 2
+    assert F.solve(x[:3], x[3:], 80.0, np.eye(3), Z, TGT, t_lo)[0] is None

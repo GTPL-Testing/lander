@@ -1,4 +1,8 @@
-# Porting planner F to Rust (follow-up)
+# Porting planner F to Rust
+
+**Done: [`planner_f`](planner_f).** Switching `flight/lander` and the sim to it is the remaining
+follow-up ([README](README.md#integrating-planner-f-into-lander)). The notes below are the plan the
+port followed.
 
 ## Where guidance stands
 
@@ -16,8 +20,7 @@
   dynamics, second-order thrust bounds, linear pointing constraint, explicit solve status) make it a
   sounder interim solver, not a replacement for planner F.
 
-**Porting planner F to Rust is a separate follow-up after this change.** Nothing here wires the
-Python planners into flight software or the sim.
+Nothing here wires planner F into flight software or the sim yet.
 
 ## Plan
 

@@ -1,0 +1,16 @@
+[package]
+name = "planner_f"
+version = "0.1.0"
+edition = "2021"
+description = "Planner F landing guidance: one SOCP per replan on the centre-of-percussion flat output"
+license.workspace = true
+
+[dependencies]
+clarabel.workspace = true
+nalgebra.workspace = true
+tracing.workspace = true
+vehicle.workspace = true
+
+[dev-dependencies]
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true

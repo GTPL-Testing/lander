@@ -14,7 +14,7 @@ Repos that stay separate: `pl-website`, `wiki`, the papers (`lossless-navigation
 |---|---|---|---|
 | [`vehicle/`](vehicle) | `full-scale.toml`, `monoprop.toml`, the `vehicle` crate | Live. The single source of masses, inertia, thrust range, Isp, gimbal limit and lever arm. Full-scale numbers were recomputed from the CAD mass budget (wet 79.9 kg, Ixx 25.1 kg m², Isp 216 s). | Update when the mass budget changes; nothing else should hard-code these. |
 | [`gnc/navigation/`](gnc/navigation) | `estimation` (crate `Estimation`) | Live. One ES-EKF, `no_std`, used by both the Lander and the Teensy firmware, with unit, fault and NEES tests. | Set the magnetic reference field for the test site; Allan-variance the real IMU. |
-| [`gnc/guidance/`](gnc/guidance) | `LosslessConvexification` (crate `rust_lossless`), `python/` (planner F reference) | LCvx is the interim flight guidance; it cannot be exact for this pure-TVC vehicle. Planner F is the intended algorithm; its Python reference is here and the Rust port is in progress. | Finish the planner F port and fly it in the sim; then retire LCvx. |
+| [`gnc/guidance/`](gnc/guidance) | `planner_f` (crate `planner_f`), `LosslessConvexification` (crate `rust_lossless`), `python/` (planner F reference) | Planner F is ported to Rust and matches the Python reference to solver tolerance (one SOCP about 25 ms). Lander still flies LCvx, which cannot be exact for this pure-TVC vehicle. | Measure eps at full, half and empty tanks; pick the guidance Isp (180 or 216 s); wire planner F into Lander and the sim, run Monte Carlo, then retire LCvx. |
 | [`gnc/control/`](gnc/control) | `MPC` (crate `MPC`); `LQR/` (MATLAB, reference) | Live. Nonlinear MPC used by the Lander and the sim. | Tune against the new inertia on hardware-in-the-loop. |
 | [`sim/`](sim) | `RocketSimulation/rust_rocket_sim` | Live. 6-DOF sim with the Lander flight state machine in the loop. Full-scale closed loop now lands softly (40 s, 1.6 m/s, 1.8 m from the pad). | Shorten the 12 s low hover before touchdown; Monte Carlo runs. |
 | [`flight/`](flight) | `lander` (full-scale flight software), `ground-control` (prototype ground station) | Lander: state machine, navigator, guidance, MPC, RCS and logging are done and tested in sim; it has no hardware drivers yet. Ground control talks to the prototype firmware over its CRC-framed wire format. | Write the Jetson hardware drivers (IMU, GPS, TVC, valves). |
@@ -63,6 +63,7 @@ Useful entry points:
 cargo run -p rust_rocket_sim --release     # closed-loop sim (see sim/README.md for modes)
 cargo test -p Lander                       # flight software
 cargo test -p Estimation                   # navigation filter
+cargo test -p planner_f --release          # landing guidance (closed-loop tests are release-only)
 cargo run -p gs-bridge                     # ground bridge for the web GUI (see ground/README.md)
 ```
 
