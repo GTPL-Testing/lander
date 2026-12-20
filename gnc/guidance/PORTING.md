@@ -1,6 +1,6 @@
 # Porting planner F to Rust
 
-**Done: [`planner_f`](planner_f).** Switching `flight/lander` and the sim to it is the remaining
+**Done: [`planner_f`](planner_f).** Switching `vehicles/monarch/flight-software` and the sim to it is the remaining
 follow-up ([README](README.md#integrating-planner-f-into-lander)). The notes below are the plan the
 port followed.
 
@@ -12,7 +12,7 @@ port followed.
   of percussion with one second-order cone program per plan, and every plan it accepts is flyable
   by the pure-TVC vehicle.
 - **Interim flight guidance: `LosslessConvexification/rust_lossless`** (3DOF lossless
-  convexification), used today by `flight/lander` and `sim/`. The research behind planner F
+  convexification), used today by `vehicles/monarch/flight-software` and `sim/`. The research behind planner F
   concludes that lossless convexification cannot be exact for this vehicle: the set of flyable
   landings is not convex (upstream `AUDIT-2026-11.md`, summarised in section 5 of
   `LANDING-ALGORITHM.md`), and the 3DOF plans can ask for thrust below the minimum and direction
@@ -29,8 +29,8 @@ Its section on planner F covers the module layout, problem sizes and timing. Not
 this repository:
 
 - Put the port next to `rust_lossless` (or in a new crate under `gnc/guidance/`) and keep
-  `rust_lossless` building until the flight code switches over; `flight/lander` reaches guidance
-  through the `GuidancePlanner` trait in `flight/lander/src/algorithms/mod.rs`.
+  `rust_lossless` building until the flight code switches over; `vehicles/monarch/flight-software` reaches guidance
+  through the `GuidancePlanner` trait in `vehicles/monarch/flight-software/src/algorithms/mod.rs`.
 - The program uses only zero, nonnegative and second-order cones, so Clarabel (already a dependency)
   is enough. Assemble the triplets the way `rust_lossless::LosslessSolver` does.
 - Take vehicle numbers (mass, inertia, lever arm, thrust limits, Isp, gimbal range) from the

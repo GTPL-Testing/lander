@@ -1,7 +1,7 @@
 //! Monoprop's ground-side hover/land loop, for the `--plant monoprop` sim.
 //!
 //! The monoprop-sim branch called `GroundControl::MonopropController` from a `sim-lib` branch of
-//! monoprop-flight-software that never landed. In this repo `flight/ground-control` is a binary with
+//! monoprop-flight-software that never landed. In this repo `vehicles/monoprop/ground-control` is a binary with
 //! the loop inline in `main.rs`, so this module carries the same loop as a library type: MPC from
 //! the shared `MPC` crate, integral action on the position reference, an exponential filter on the
 //! command, and the 2 s thrust ramp-down once the land altitude is reached. Delete it once
@@ -89,7 +89,7 @@ impl MonopropController {
             integral: [0.0; 3],
             u_warm,
             u_prev: None,
-            // Weights from flight/ground-control/src/main.rs
+            // Weights from vehicles/monoprop/ground-control/src/main.rs
             q: diag([20.0, 20.0, 200.0, 0.0, 0.0, 0.0, 0.0, 3.0, 3.0, 1.0, 1.0, 1.0, 1.0]),
             r: Array2::zeros((N_INPUT, N_INPUT)),
             qn: diag([200.0, 200.0, 5000.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 5.0, 5.0, 5.0]),

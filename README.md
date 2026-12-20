@@ -1,8 +1,8 @@
 # lander
 
-All vehicle code for GT Propulsive Landers in one repository: guidance, navigation and control,
-the simulator, flight software, prototype firmware, the ground station and test stand, hardware
-designs, propulsion analysis and training material. Each folder was imported from its old repo
+All vehicle code for GT Propulsive Landers in one repository. Code for one vehicle lives in
+`vehicles/<vehicle>/` (Monoprop, Monarch, Dragonfly); code every vehicle shares (guidance,
+navigation and control, the simulator, the ground station and test stand) lives beside it. Each folder was imported from its old repo
 with its full git history, so `git log -- <path>` and `git blame` still reach the original commits.
 
 The other repos in the org: `aiaa-research` (all papers, one folder each), `Testing` (hotfire data in Git LFS),
@@ -12,19 +12,24 @@ The other repos in the org: `aiaa-research` (all papers, one folder each), `Test
 
 | Area | Live code | Status | Next steps |
 |---|---|---|---|
-| [`vehicle/`](vehicle) | `full-scale.toml`, `monoprop.toml`, the `vehicle` crate | Live. The single source of masses, inertia, thrust range, Isp, gimbal limit and lever arm. Full-scale numbers were recomputed from the CAD mass budget (wet 79.9 kg, Ixx 25.1 kg m², Isp 216 s). | Update when the mass budget changes; nothing else should hard-code these. |
+| [`vehicles/`](vehicles) | One folder per vehicle: [`monoprop/`](vehicles/monoprop) (electric prototype: firmware, ground control, electronics), [`monarch/`](vehicles/monarch) (full-scale hybrid: flight software, propulsion), [`dragonfly/`](vehicles/dragonfly) (placeholder). Each has a `vehicle.toml` with its masses, inertia, thrust range, Isp, gimbal limit and lever arm, read through the `crates/vehicle` crate. | Live. Monarch numbers were recomputed from the CAD mass budget (wet 79.9 kg, Ixx 25.1 kg m², Isp 216 s). | Update `vehicle.toml` when the mass budget changes; nothing else should hard-code these. Export a vehicle for test day with `python3 tools/export_vehicle.py <vehicle>` (see below). |
 | [`gnc/navigation/`](gnc/navigation) | `estimation` (crate `Estimation`) | Live. One ES-EKF, `no_std`, used by both the Lander and the Teensy firmware, with unit, fault and NEES tests. | Set the magnetic reference field for the test site; Allan-variance the real IMU. |
 | [`gnc/guidance/`](gnc/guidance) | `planner_f` (crate `planner_f`), `LosslessConvexification` (crate `rust_lossless`), `python/` (planner F reference) | Planner F is ported to Rust and matches the Python reference to solver tolerance (one SOCP about 25 ms). Lander still flies LCvx, which cannot be exact for this pure-TVC vehicle. | Measure eps at full, half and empty tanks; pick the guidance Isp (180 or 216 s); wire planner F into Lander and the sim, run Monte Carlo, then retire LCvx. |
 | [`gnc/control/`](gnc/control) | `MPC` (crate `MPC`); `LQR/` (MATLAB, reference) | Live. Nonlinear MPC used by the Lander and the sim. | Tune against the new inertia on hardware-in-the-loop. |
 | [`sim/`](sim) | `RocketSimulation/rust_rocket_sim` | Live. 6-DOF sim with the Lander flight state machine in the loop. Full-scale closed loop now lands softly (40 s, 1.6 m/s, 1.8 m from the pad). | Shorten the 12 s low hover before touchdown; Monte Carlo runs. |
-| [`flight/`](flight) | `lander` (full-scale flight software), `ground-control` (prototype ground station) | Lander: state machine, navigator, guidance, MPC, RCS and logging are done and tested in sim; it has no hardware drivers yet. Ground control talks to the prototype firmware over its CRC-framed wire format. | Write the Jetson hardware drivers (IMU, GPS, TVC, valves). |
-| [`firmware/`](firmware) | Teensy 4.1 prototype firmware, `flight-core`, `common`, `esp32-bridge` | Live, separate embedded workspace. Builds for the Teensy in CI. | Bench checks listed in `firmware/README.md` before the next flight. |
 | [`ground/`](ground) | `web` (GUI), `crates/gs-bridge`, `crates/gs-protocol`, `crates/gs-stand`, `stand/arduino` | Live. One GUI for the sim, the stand and the vehicle. `gs-stand` is the canonical test stand controller (see below). | Bench-test the stand end to end after the igniter rewire. |
-| [`propulsion/`](propulsion) | `gtpl_prop` (Python), `scripts/`, `mtv-sim` | Live analysis library with tests. | Rerun CEA with liquid N2O (the committed "N2O" run is LOX/paraffin). |
-| [`hardware/`](hardware) | `electronics`, `avionics`, `datasheets` | Design files only (schematics, layouts, gerbers). | None from the code side. |
+| [`hardware/`](hardware) | `avionics`, `datasheets` (Monoprop boards are in `vehicles/monoprop/electronics`) | Design files only (schematics, layouts, gerbers). | None from the code side. |
 | [`training/`](training) | `controls/` interactive guide and exercises | Live. | Re-point GitHub Pages and the exercise links at this repo at migration. |
 | [`legacy/`](legacy) | Nothing built | Archived. Old prototypes kept for reference: the old C++/Python estimators and `rust-ekf`, the original Monoprop crates, the old ControlLoop, the old MATLAB/Python sims and the first monoprop firmware. [`legacy/README.md`](legacy/README.md) says what replaced each one. | Delete pieces once nobody needs them for reference. |
-| [`crates/imu`](crates/imu) | crate `imu` | Live. IMU sample type, driver trait, VN-300 driver and emulator. | |
+| [`crates/`](crates) | crates `imu` and `vehicle` | Live. IMU sample type, driver trait, VN-300 driver and emulator; the vehicle-parameter loader. | |
+
+### Vehicle at a glance
+
+| | Monoprop | Monarch |
+|---|---|---|
+| Runs on | Teensy 4.1 (`vehicles/monoprop/firmware`), flown from a laptop (`vehicles/monoprop/ground-control`) | Jetson (`vehicles/monarch/flight-software`) |
+| Status | Tethered hover tests; bench checks pending | Lands softly in sim; no hardware drivers yet |
+| Shared code it uses | `gnc/navigation/estimation` | `gnc/navigation`, `gnc/control/MPC`, `gnc/guidance`, `sim/`, `ground/` |
 
 Everything the team still has to do by hand (hardware, measurements, decisions) is in
 [`ACTION_ITEMS.md`](ACTION_ITEMS.md).
@@ -40,12 +45,24 @@ Python procedures. The cleanup made `gs-stand` canonical and moved the Python ve
 - Move the igniter wire from D13 to A1 and reflash **both** stand Arduinos together.
 - PUISO now fails open on power loss. Confirm that is the safe state you want.
 - Rotate the Wi-Fi password. It is still in old git history (history was not rewritten).
-- Work through the bench-check lists in `ground/stand/arduino/README.md` and `firmware/README.md`
+- Work through the bench-check lists in `ground/stand/arduino/README.md` and `vehicles/monoprop/firmware/README.md`
   before powering anything.
+
+## Exporting a vehicle for test day
+
+```sh
+python3 tools/export_vehicle.py monoprop     # or monarch; --no-build to skip compiling
+```
+
+Writes `export/<vehicle>_<date>_<commit>/` (and a `.tar.gz`) holding the built firmware and
+programs, the parameter and config files, the vehicle's docs and the action items, the source they
+were built from, and a `MANIFEST.md` with the exact commit and a checksum for every file. It refuses
+to run with uncommitted changes. What goes in is set by `vehicles/<vehicle>/export.toml`; see
+[`vehicles/README.md`](vehicles/README.md).
 
 ## Building
 
-### Host Rust (GN&C, sim, flight, ground tools, `vehicle`)
+### Host Rust (GN&C, sim, Monarch flight software, Monoprop ground control, ground tools)
 
 One Cargo workspace rooted at `Cargo.toml`, with a single `Cargo.lock`:
 
@@ -72,15 +89,15 @@ cargo run -p gs-bridge                     # ground bridge for the web GUI (see 
 
 ### Firmware (Teensy 4.1)
 
-`firmware/` is a separate embedded workspace with its own `rust-toolchain.toml` and
-`.cargo/config.toml`. From `firmware/`:
+`vehicles/monoprop/firmware/` is a separate embedded workspace with its own `rust-toolchain.toml` and
+`.cargo/config.toml`. From `vehicles/monoprop/firmware/`:
 
 ```sh
 cargo test -p monoprop-flight-core -p monoprop-common   # host tests
 cargo build-teensy                                      # cross-compile for the Teensy
 ```
 
-See `firmware/README.md` for flashing.
+See `vehicles/monoprop/firmware/README.md` for flashing.
 
 ### Ground GUI
 
@@ -91,13 +108,13 @@ cd ground/web && npm ci && npm run dev
 ### Propulsion
 
 ```sh
-cd propulsion && python -m pip install -r requirements.txt && python -m pytest
+cd vehicles/monarch/propulsion && python -m pip install -r requirements.txt && python -m pytest
 ```
 
 ## CI
 
 `.github/workflows/`: `rust-host` builds and tests the host workspace, `rust-embedded` tests and
-builds `firmware/`, and `web` builds `ground/web`. Each runs only when its paths change.
+builds `vehicles/monoprop/firmware/`, and `web` builds `ground/web`. Each runs only when its paths change.
 
 ## Working here
 

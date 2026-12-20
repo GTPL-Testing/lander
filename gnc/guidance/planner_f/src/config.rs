@@ -330,7 +330,7 @@ impl Default for PlannerConfig {
     /// The full-scale vehicle (`vehicle::full_scale()`) with default planning limits.
     fn default() -> Self {
         Self::from_vehicle(&vehicle::full_scale())
-            .expect("vehicle/full-scale.toml has every field planner F needs (checked by a test)")
+            .expect("vehicles/monarch/vehicle.toml has every field planner F needs (checked by a test)")
     }
 }
 

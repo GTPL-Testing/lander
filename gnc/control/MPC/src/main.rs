@@ -1,5 +1,5 @@
 //! Closed-loop MPC demo: OpEn MPC against a noisy "truth" plant, with vehicle numbers from
-//! vehicle/full-scale.toml. Writes mpc_simulation.png, mpc_thrust.png and mpc_gimbal.png to the
+//! vehicles/monarch/vehicle.toml. Writes mpc_simulation.png, mpc_thrust.png and mpc_gimbal.png to the
 //! current directory (git-ignored).
 mod externaldynamics;
 

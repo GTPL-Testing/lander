@@ -1,7 +1,7 @@
 use lossless_compare::chebyshev_lossless::ChebyshevLosslessSolver;
 
 fn main() {
-    // Full-scale vehicle numbers come from `vehicle/full-scale.toml`.
+    // Full-scale vehicle numbers come from `vehicles/monarch/vehicle.toml`.
     let vehicle = vehicle::VehicleParams::full_scale();
     let mut solver = ChebyshevLosslessSolver {
         landing_point: [0.0, 0.0, 0.0],

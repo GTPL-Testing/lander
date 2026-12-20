@@ -257,7 +257,7 @@ impl GPS {
     }
 
     pub fn default() -> Self {
-        // Per-axis 1-sigma [m]. sqrt(0.2): the variance flight/lander's navigator assumes for GPS.
+        // Per-axis 1-sigma [m]. sqrt(0.2): the variance vehicles/monarch/flight-software's navigator assumes for GPS.
         // A standalone receiver is worse (1-3 m); RTK is better (cm).
         let gps_position_noise_sigma = Vector3::repeat(0.2_f64.sqrt());
         let gps_position_offset = Vector3::zeros();
@@ -333,7 +333,7 @@ impl UWB {
     }
 
     pub fn default() -> Self {
-        // Per-axis 1-sigma [m]. sqrt(0.01): the variance flight/lander's navigator assumes for UWB,
+        // Per-axis 1-sigma [m]. sqrt(0.01): the variance vehicles/monarch/flight-software's navigator assumes for UWB,
         // about what DW1000-class ranging gives after multilateration.
         let uwb_position_noise_sigma = Vector3::repeat(0.01_f64.sqrt());
         let uwb_position_offset = Vector3::zeros();

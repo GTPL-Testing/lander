@@ -7,28 +7,20 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/**
-      - vehicle/**
+      - vehicles/**
       - gnc/**
       - sim/**
-      - flight/**
       - ground/crates/**
-      - firmware/common/**
-      - firmware/flight-core/**
-      - firmware/teensy41-firmware/**
       - .github/workflows/rust-host.yml
   pull_request:
     paths:
       - Cargo.toml
       - Cargo.lock
       - crates/**
-      - vehicle/**
+      - vehicles/**
       - gnc/**
       - sim/**
-      - flight/**
       - ground/crates/**
-      - firmware/common/**
-      - firmware/flight-core/**
-      - firmware/teensy41-firmware/**
       - .github/workflows/rust-host.yml
   workflow_dispatch:
 

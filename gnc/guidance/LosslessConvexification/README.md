@@ -8,7 +8,7 @@ flight, solved with Clarabel.
 
 ```
 LosslessConvexification/
-├── rust_lossless/                 # Canonical solver crate, used by flight/lander and sim/
+├── rust_lossless/                 # Canonical solver crate, used by vehicles/monarch/flight-software and sim/
 │   └── src/
 │       ├── lossless.rs            # LosslessSolver, TrajectoryResult, SolveStatus, unit tests
 │       ├── lib.rs                 # Re-exports lossless::*

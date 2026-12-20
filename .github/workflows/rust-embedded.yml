@@ -4,11 +4,13 @@ on:
   push:
     branches: [main]
     paths:
-      - firmware/**
+      - vehicles/monoprop/firmware/**
+      - gnc/navigation/estimation/**
       - .github/workflows/rust-embedded.yml
   pull_request:
     paths:
-      - firmware/**
+      - vehicles/monoprop/firmware/**
+      - gnc/navigation/estimation/**
       - .github/workflows/rust-embedded.yml
   workflow_dispatch:
 
@@ -21,7 +23,7 @@ env:
 
 defaults:
   run:
-    working-directory: firmware
+    working-directory: vehicles/monoprop/firmware
 
 jobs:
   teensy:
@@ -29,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain from firmware/rust-toolchain.toml
+      - name: Install toolchain from vehicles/monoprop/firmware/rust-toolchain.toml
         # rustup reads the toolchain file (stable + thumbv7em-none-eabihf) on first use.
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -37,9 +39,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: firmware
+          workspaces: vehicles/monoprop/firmware
 
-      # Same checks as firmware/README.md.
+      # Same checks as vehicles/monoprop/firmware/README.md.
       - name: Check common
         run: cargo check-common
 

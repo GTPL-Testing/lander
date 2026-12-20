@@ -1,0 +1,10 @@
+# Runtime dependencies for everything under vehicles/monarch/propulsion/ (see pyproject.toml).
+numpy>=2.0
+scipy>=1.11
+matplotlib>=3.8
+CoolProp>=6.6
+# mtv-sim/valve-sim/valve_sim.py reads .xlsx tables
+pandas>=2.0
+openpyxl>=3.1
+# tests
+pytest>=7

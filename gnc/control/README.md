@@ -6,10 +6,10 @@ Control algorithms for GT Propulsive Landers.
 
 | Path | Status |
 |------|--------|
-| `MPC/` (crate `MPC`) | **Canonical.** Nonlinear MPC for the TVC lander. Used by `flight/lander` (`mpc_main`, SQP with a projected-gradient QP) and by `sim` (`OpEnSolve`, one SQP step solved with OpEn PANOC). |
+| `MPC/` (crate `MPC`) | **Canonical.** Nonlinear MPC for the TVC lander. Used by `vehicles/monarch/flight-software` (`mpc_main`, SQP with a projected-gradient QP) and by `sim` (`OpEnSolve`, one SQP step solved with OpEn PANOC). |
 | `LQR/` | MATLAB LQR design scripts (symbolic Jacobians, `dlqr`). Reference only; MATLAB is needed to run them and they are not in CI. `calculateLQRNum_test.m` is stale (see its header). |
 
-RCS: the canonical RCS controller is `flight/lander/src/algorithms/rcs.rs`. The old stand-alone
+RCS: the canonical RCS controller is `vehicles/monarch/flight-software/src/algorithms/rcs.rs`. The old stand-alone
 `rcs` crate, the Python/C++/MATLAB prototypes and the MATLAB Coder output are archived in
 [`legacy/control/`](../../legacy/control/README.md). The Python NMPC prototype used by the
 training exercises is in `legacy/control/MPC-python/`.
@@ -38,7 +38,7 @@ quaternion. Control `u` (3): `[gimbal_theta, gimbal_phi, thrust]`.
 - **Entry points with diagnostics:** `mpc_step(.., &PlantModel, dt)` (PGD/SQP) and
   `OpEnSolveWithPlant(.., &PlantModel, ..)` (PANOC).
 - **Horizon.** With the full-scale inertia a 1 s horizon is too short to stabilise the lateral
-  (tilt, then translate) mode; 2 s works (see the closed-loop test). `flight/lander` uses
+  (tilt, then translate) mode; 2 s works (see the closed-loop test). `vehicles/monarch/flight-software` uses
   N = 10 at 0.2 s.
 
 Tests (`cargo test -p MPC`): `Su` against an independent recurrence and nonlinear finite
@@ -58,8 +58,8 @@ cargo run --release -p MPC
 
 ## Open items
 
-- Tune Q/R for the new hover-referenced input cost in `flight/lander` (`control.rs`) and `sim`.
-- `flight/ground-control/src/mpc_crate.rs` is an old fork of this crate with the
+- Tune Q/R for the new hover-referenced input cost in `vehicles/monarch/flight-software` (`control.rs`) and `sim`.
+- `vehicles/monoprop/ground-control/src/mpc_crate.rs` is an old fork of this crate with the
   pre-fix cost and build_Su; it should depend on this crate instead.
 - Inertia and lever arm are held constant over the horizon (updated each solve).
 - The flight loop's exponential filter on `u_apply` (sim) is outside the model.

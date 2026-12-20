@@ -164,7 +164,7 @@ impl Simulation {
     /// A start in the air: the throttle valve is already at the hover angle.
     ///
     /// The flight computer's navigator still starts at the origin. `Navigator::inject_state` is
-    /// a no-op through `dyn Navigator` (flight/lander's EKF navigator does not forward its own
+    /// a no-op through `dyn Navigator` (vehicles/monarch/flight-software's EKF navigator does not forward its own
     /// `inject_state` to the trait), so neither this nor mpc_tuning can seed it from here.
     fn start_in_air(&mut self) {
         self.rocket.preset_hover_throttle(self.dt);
