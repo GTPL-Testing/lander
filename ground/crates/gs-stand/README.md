@@ -115,11 +115,14 @@ command; gs-stand then raises a Critical event and refuses to Arm until the back
 ## Behaviour
 
 Modes and interlocks are the table in `docs/DESIGN.md` ("Test-stand rules enforced by
-gs-stand"); every row has a unit test in `src/stand.rs`. Summary: `Arm` needs Safe and both
-Arduino links; `Disarm` (Safe/Armed) runs the safing list; `Abort` always works and does igniter
-off, safing list, MTV 0 %, sync low; manual valve/MTV/igniter commands need Armed; `DaqSync` needs
-Safe or Armed; `StartSequence` needs Armed and holds `Sequence` until the last step (then back to
-Armed) or Abort. Rejections carry a reason in the ack.
+gs-stand"); every row has a unit test in `src/stand.rs`. Summary: `Arm` needs Safe, both
+Arduino links and a healthy MTV backend; `Disarm` (Safe/Armed) runs the safing list; `Abort`
+always works and does igniter off, safing list, MTV 0 %, sync low; manual valve/MTV/igniter
+commands need Armed; `DaqSync` needs Safe or Armed; `StartSequence` needs Armed, a healthy MTV
+and every load cell the sequence streams set up, and holds `Sequence` until the last step (then
+MTV 0 %, the sequence's `on_complete` list, sync low, back to Armed) or Abort. Losing the
+actuation Arduino commands the MTV to 0 % (it is on the Jetson's PWM) and goes Safe. Rejections
+carry a reason in the ack.
 
 Safing list and every other constant: `stand/config.toml` (commented, with legacy sources).
 
@@ -147,11 +150,15 @@ Unknown valves, actions or keys fail at startup with the offending file and step
 
 ```toml
 description = "what this does"
+on_complete = [          # required: the end state, run in order after the MTV is closed
+  "output igniter off",
+  "valve omv close",
+]
 
 [mtv_profile]            # optional
 start_t = 53.6           # seconds after T-0
 profile = "hold-20-8"    # hold-<pct>-<dur> ramp-<pct1>-<pct2>-<dur> ..., played back to back
-preposition = true       # command the first segment's percent at T-0 (legacy behaviour)
+preposition = false      # default; true commands the first segment's percent at T-0
 
 [[step]]
 t = 48.7                 # seconds after T-0; steps may be in any order in the file
@@ -162,9 +169,11 @@ Actions: `valve <id> open|close` (ids `omv igv ofill oiso ovnt pumv pufill puiso
 Arduino spellings `ovent puvent lfvent` accepted), `output igniter|daq_sync on|off`,
 `loadcell engine|nitrous|rcs begin|end`, `mtv <percent>`.
 
-T-0 raises the DAQ sync line; the sequence ends (`duration_s` = last step or profile end,
-whichever is later) with sync low and mode back to Armed. After the profile ends the MTV holds
-the profile's final percent until a step or the operator moves it.
+T-0 raises the DAQ sync line. Like the legacy `Angle_Profile`, the MTV is closed before
+`start_t` and is commanded back to 0 % when the profile ends. The sequence ends (`duration_s` =
+last step or profile end, whichever is later) with MTV 0 %, the `on_complete` actions, sync low
+and mode back to Armed. A unit test checks every shipped sequence ends with the igniter off and
+OMV, IGV, OFILL, PUMV, PUFILL and PUISO closed.
 
 ## Tests
 

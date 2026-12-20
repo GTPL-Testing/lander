@@ -1,23 +1,35 @@
-# Cold flow. From `stand/legacy-python/coldflow.py`. That script does not run as written
-# (it imports MTV_Profile and calls get_angle_profile with a 3-tuple return, neither of which
-# exists any more, and its profile string "100-8" lacks the "hold-" prefix); the command list
-# and times are still readable and are what is ported here, with the profile read as
-# "hold-100-8" starting at 0.5 s (ends at 8.5 s).
+# Cold flow. From `stand/legacy-python/coldflow.py`: the command list and times, with the
+# profile "hold-100-8" starting at T+0.5 (ends at T+8.5).
 #
-# NOTE coldflow.txt describes a longer manual/automatic procedure (OISO close, LFVENT blip,
-# PUISO, PUFILL before OFILL/OMV) that coldflow.py never implemented. Only the script's list
-# is here. Run those earlier valves by hand while Armed, or add them once agreed.
+# MTV, as the current legacy Procedure / Angle_Profile does it: closed (0 %) until the profile
+# starts at T+0.5, 100 % for 8 s, closed again the moment the profile ends at T+8.5. There is no
+# pre-positioning. gs-stand also closes the MTV when the sequence completes.
 #
-# "mtv open" was a no-op on the Arduino (no such device); see hotfire.toml. Here the profile
-# is already at 100 % so `mtv 100` at 9.0 changes nothing but keeps the step visible.
+# coldflow.py also sent "mtv open" at T+9.0. Neither Arduino sketch has a device called "mtv",
+# so on the stand that did nothing and the MTV stayed closed. coldflow.txt asks for "fully open
+# MTV, wait 2 s" as a purge; that is the commented-out step below, off until the team confirms.
+#
+# coldflow.txt describes a longer manual/automatic procedure (OISO close, LFVENT blip, PUISO,
+# PUFILL before OFILL/OMV) that coldflow.py never implemented. Only the script's list is here.
+# Run those earlier valves by hand while Armed, or add them once agreed.
+#
+# The duplicated steps are the legacy workaround for bytes dropped right after an Arduino
+# reset; they are harmless and kept for fidelity.
 
 name = "coldflow"
 description = "Cold flow: OFILL open, OMV open at 0.5 s, MTV 100 % for 8 s, OFILL close"
 
+# End state on completion (after the MTV is closed): OMV and OFILL closed. Pressurant and vents
+# are left as they are; Disarm runs the full safing list (vents open) when the team is ready.
+on_complete = [
+  "valve omv close",
+  "valve ofill close",
+]
+
 [mtv_profile]
 start_t = 0.5
 profile = "hold-100-8"
-preposition = true
+preposition = false
 
 [[step]]
 t = 0.0
@@ -39,15 +51,16 @@ action = "loadcell nitrous begin"
 t = 0.5
 action = "valve omv open"
 
-# ---- MTV profile runs 0.5 .. 8.5 ----
+# ---- MTV profile runs 0.5 .. 8.5, then closes ----
 
 [[step]]
 t = 8.5
 action = "valve ofill close"
 
-[[step]]
-t = 9.0
-action = "mtv 100"
+# Purge from coldflow.txt, never executed by the legacy code (see header).
+# [[step]]
+# t = 9.0
+# action = "mtv 100"
 
 [[step]]
 t = 10.4

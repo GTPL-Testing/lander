@@ -191,9 +191,15 @@ impl App {
     }
 
     fn links(&self) -> Links {
+        let mut loadcells_ready = [false; 3];
+        for (i, name) in stand::LOADCELL_NAMES.iter().enumerate() {
+            loadcells_ready[i] = self.boards.loadcell_ready(name);
+        }
         Links {
             actuation: self.boards.actuation_ok(),
             loadcell: self.boards.loadcell_ok(),
+            mtv: self.mtv_error.is_none(),
+            loadcells_ready,
         }
     }
 
@@ -277,7 +283,7 @@ impl App {
         }
         let act_ok = self.boards.actuation_ok();
         if self.actuation_was_ok && !act_ok {
-            let fx = self.stand.on_actuation_lost();
+            let fx = self.stand.on_actuation_lost(t);
             self.apply(fx);
         }
         self.actuation_was_ok = act_ok;
@@ -322,7 +328,7 @@ impl App {
             }
             LinkEvent::Lost(Role::Actuation, why) => {
                 self.event(Severity::Critical, format!("actuation link lost: {why}"));
-                let fx = self.stand.on_actuation_lost();
+                let fx = self.stand.on_actuation_lost(t);
                 self.apply(fx);
                 self.actuation_was_ok = false;
             }
