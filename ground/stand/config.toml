@@ -35,15 +35,23 @@ probe_misses_for_loss = 3
 
 [loadcells]
 stale_after_s = 2.0            # drop a channel from telemetry after this long without a sample
-# The sketch's HX711 calibrations are set_scale(1300) engine, 2120 nitrous, 7550 rcs. The
-# units they produce were never written down; the CSV logs the raw value * scale + offset, so
-# once calibrated put the conversion to N / kg here. Only cells with setup_on_connect are
-# initialised: the sketch blocks FOREVER in `<name> setup` if that HX711 is not wired.
+# NOT CALIBRATED. scale = 1.0 / offset = 0.0 / units = "raw": what reaches the UI and the CSV is
+# the sketch's HX711 get_units() output with its set_scale(1300) engine, (2120) nitrous,
+# (7550) rcs constants, whose units were never written down. They are not newtons or
+# kilograms, and the UI labels them "raw". gs-stand sends a Warning event about it when the
+# ground connects. To calibrate a cell: load it with known weights, fit value = raw * scale +
+# offset, and set scale, offset and units (e.g. "N" or "kg") together; a scale or offset with
+# units still "raw" is rejected at startup. Then change CHANNEL_UNIT in web/src/protocol.ts.
+#
+# Only cells with setup_on_connect are initialised: the sketch blocks FOREVER in `<name> setup`
+# if that HX711 is not wired. A sequence that streams a cell (`loadcell <name> begin`) is
+# refused until that cell has reported ready.
 [[loadcells.cell]]
 name = "engine"                # Arduino device name
 channel = "Thrust"             # gs_protocol::StandChannel
 scale = 1.0
 offset = 0.0
+units = "raw"
 setup_on_connect = true        # hotfire.py sets up engine + nitrous
 
 [[loadcells.cell]]
@@ -51,6 +59,7 @@ name = "nitrous"
 channel = "NitrousMass"
 scale = 1.0
 offset = 0.0
+units = "raw"
 setup_on_connect = true
 
 [[loadcells.cell]]
@@ -58,6 +67,7 @@ name = "rcs"
 channel = "RcsThrust"
 scale = 1.0
 offset = 0.0
+units = "raw"
 setup_on_connect = false       # rcs_procedure.py sets this one up instead; enable for RCS tests
 
 [valves]

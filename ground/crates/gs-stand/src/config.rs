@@ -114,6 +114,10 @@ pub struct LoadcellConfig {
     pub scale: f32,
     #[serde(default)]
     pub offset: f32,
+    /// What `scale`/`offset` produce. `"raw"` (the default) means not calibrated: gs-stand
+    /// says so in an event when the ground connects, and the UI labels these channels raw.
+    #[serde(default = "raw")]
+    pub units: String,
     /// Send `<name> setup` (HX711 begin + tare) when the load-cell board connects.
     /// The sketch blocks forever in `setup` if that cell is not wired, so keep this off
     /// for cells that are not on the stand today.
@@ -123,6 +127,9 @@ pub struct LoadcellConfig {
 fn one() -> f32 {
     1.0
 }
+fn raw() -> String {
+    "raw".into()
+}
 impl LoadcellConfig {
     fn new(name: &str, channel: StandChannel, setup: bool) -> Self {
         Self {
@@ -130,8 +137,13 @@ impl LoadcellConfig {
             channel,
             scale: 1.0,
             offset: 0.0,
+            units: raw(),
             setup_on_connect: setup,
         }
+    }
+
+    pub fn calibrated(&self) -> bool {
+        self.units != "raw"
     }
 }
 
@@ -399,6 +411,13 @@ impl Config {
                     c.name
                 );
             }
+            if !c.calibrated() && (c.scale != 1.0 || c.offset != 0.0) {
+                bail!(
+                    "loadcell '{}' has a scale/offset but units = \"raw\"; set units to what \
+                     the calibration produces (e.g. \"N\" or \"kg\")",
+                    c.name
+                );
+            }
         }
         if self.serial.min_command_gap_ms < 15 {
             bail!("serial.min_command_gap_ms below 15 will merge commands on the Arduino");
@@ -532,6 +551,17 @@ mod tests {
             let parsed: Result<Config, _> = toml::from_str(bad);
             assert!(parsed.map_or(true, |c| c.validate().is_err()), "{bad}");
         }
+    }
+
+    #[test]
+    fn loadcells_default_to_uncalibrated_and_reject_half_calibration() {
+        assert!(shipped().loadcells.cell.iter().all(|c| !c.calibrated()));
+        let half = "[[loadcells.cell]]\nname = \"engine\"\nchannel = \"Thrust\"\nscale = 0.01\n";
+        assert!(toml::from_str::<Config>(half).unwrap().validate().is_err());
+        let full = format!("{half}units = \"N\"\n");
+        let cfg: Config = toml::from_str(&full).unwrap();
+        cfg.validate().unwrap();
+        assert!(cfg.loadcells.cell[0].calibrated());
     }
 
     #[test]

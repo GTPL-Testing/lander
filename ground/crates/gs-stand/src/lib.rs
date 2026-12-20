@@ -239,6 +239,24 @@ impl App {
                 if let Some(e) = self.mtv_error.clone() {
                     self.event(Severity::Critical, format!("MTV backend failed: {e}"));
                 }
+                let raw: Vec<String> = self
+                    .cfg
+                    .loadcells
+                    .cell
+                    .iter()
+                    .filter(|c| !c.calibrated())
+                    .map(|c| c.name.clone())
+                    .collect();
+                if !raw.is_empty() {
+                    self.event(
+                        Severity::Warning,
+                        format!(
+                            "load cells {} are uncalibrated: values are raw HX711 units, not N or kg \
+                             (set scale/offset/units in stand/config.toml)",
+                            raw.join(", ")
+                        ),
+                    );
+                }
             }
             if matches!(cmd.kind, CommandKind::Heartbeat) {
                 continue;

@@ -155,7 +155,7 @@ function Tag({ t }: { t: TagPos }) {
       <rect x={t.x} y={t.y} width={TAG_W} height={TAG_H} rx={2} className="tag-box" />
       <text x={t.x + 5} y={t.y + 12} className="tag-name">{CHANNEL_LABEL[t.ch]}</text>
       <text x={t.x + TAG_W - 5} y={t.y + 27} textAnchor="end" className="tag-val">
-        {num(v, unit === "N" ? 0 : 1)}
+        {num(v, unit === "N" || unit === "raw" ? 0 : 1)}
         <tspan className="tag-unit"> {unit}</tspan>
       </text>
     </g>
