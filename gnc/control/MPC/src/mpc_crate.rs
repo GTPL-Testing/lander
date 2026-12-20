@@ -852,8 +852,13 @@ pub fn OpEnSolveWithPlant(
     // Gradient and cost are in dU space: min 0.5 dU'H dU + g'dU + smoothing. The smoothing
     // penalty is on the ABSOLUTE control, so it gets u_nom + dU (otherwise its gradient vanishes
     // at the warm start and a jagged warm start is never smoothed).
-    let df = |du_slice: &[f64], grad_slice: &mut [f64]| -> Result<(), SolverError> {
-        let du = Array1::from(du_slice.to_vec());
+    //
+    // PANOC works on scaled variables y = dU / scale, scale = half the input range. Gimbal is in
+    // rad and thrust in N, so unscaled the thrust gradient is orders of magnitude below PANOC's
+    // tolerance and the solver "converges" without ever moving thrust.
+    let scale = Array1::from_iter((0..n_dim_u).map(|j| (0.5 * (u_max[j % m] - u_min[j % m])).max(1e-6)));
+    let df = |y_slice: &[f64], grad_slice: &mut [f64]| -> Result<(), SolverError> {
+        let du = Array1::from(y_slice.to_vec()) * &scale;
         let u_abs = &u_nom + &du;
         let mut total = QP_gradient(&H, &g, &du) + smoothing_cost_grad(&u_abs, smoothing_weight, m);
         if let Some(up) = u_prev {
@@ -864,13 +869,13 @@ pub fn OpEnSolveWithPlant(
         if !finite(&total) {
             return Err(SolverError::NotFiniteComputation);
         }
-        for (o, v) in grad_slice.iter_mut().zip(total.iter()) {
-            *o = *v;
+        for ((o, v), sc) in grad_slice.iter_mut().zip(total.iter()).zip(scale.iter()) {
+            *o = v * sc;
         }
         Ok(())
     };
-    let f = |du_slice: &[f64], cost: &mut f64| -> Result<(), SolverError> {
-        let du = Array1::from(du_slice.to_vec());
+    let f = |y_slice: &[f64], cost: &mut f64| -> Result<(), SolverError> {
+        let du = Array1::from(y_slice.to_vec()) * &scale;
         let u_abs = &u_nom + &du;
         let mut c = QP_cost(&H, &g, &du) + smoothing_cost(&u_abs, smoothing_weight, m);
         if let Some(up) = u_prev {
@@ -886,9 +891,9 @@ pub fn OpEnSolveWithPlant(
         Ok(())
     };
 
-    // Box bounds shifted into dU space.
-    let du_min: Vec<f64> = (0..n_dim_u).map(|j| u_min[j % m] - u_nom[j]).collect();
-    let du_max: Vec<f64> = (0..n_dim_u).map(|j| u_max[j % m] - u_nom[j]).collect();
+    // Box bounds shifted into dU space, then scaled.
+    let du_min: Vec<f64> = (0..n_dim_u).map(|j| (u_min[j % m] - u_nom[j]) / scale[j]).collect();
+    let du_max: Vec<f64> = (0..n_dim_u).map(|j| (u_max[j % m] - u_nom[j]) / scale[j]).collect();
     let bounds = constraints::Rectangle::new(Some(&du_min[..]), Some(&du_max[..]));
     let problem = Problem::new(&bounds, df, f);
     let mut panoc = PANOCOptimizer::new(problem, panoc_cache).with_max_iter(150);
@@ -908,6 +913,10 @@ pub fn OpEnSolveWithPlant(
             info.message = Some(format!("PANOC: {e:?}"));
             du_flat.iter_mut().for_each(|v| *v = 0.0);
         }
+    }
+    // Back from scaled variables to dU.
+    for (v, sc) in du_flat.iter_mut().zip(scale.iter()) {
+        *v *= sc;
     }
 
     // Nonlinear merit of a clamped step along dU. The factor 2 puts the smoothing on the same

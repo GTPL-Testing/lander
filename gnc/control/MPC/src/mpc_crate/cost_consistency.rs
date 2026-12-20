@@ -326,5 +326,8 @@ fn closed_loop_on_the_model_converges_toward_the_reference() {
         let last = hist.last().unwrap();
         assert!(err(last) < 0.25 * err(&hist[0]), "open={use_open}: {last:?}");
         assert!(worst_tilt < 0.1, "open={use_open}: tilt {worst_tilt}");
+        // Altitude is the fast, directly actuated axis: it must have settled. (PANOC without
+        // input scaling never moved thrust and failed this.)
+        assert!((last[2] - 8.0).abs() < 0.05 && last[9].abs() < 0.05, "open={use_open}: z {} vz {}", last[2], last[9]);
     }
 }
