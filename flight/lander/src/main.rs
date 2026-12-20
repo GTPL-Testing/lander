@@ -158,9 +158,17 @@ fn main() {
         // Check for stdin commands
         if let Ok(cmd) = stdin_rx.try_recv() {
             match cmd.as_str() {
-                "arm" => fsm.arm(mission_time),
+                "arm" => {
+                    if let Err(e) = fsm.arm(mission_time) {
+                        println!("{}", e);
+                    }
+                }
                 "disarm" => fsm.disarm(mission_time),
-                "launch" => fsm.launch(mission_time),
+                "launch" => {
+                    if let Err(e) = fsm.launch(mission_time) {
+                        println!("{}", e);
+                    }
+                }
                 "abort" => fsm.abort(mission_time),
                 _ => println!("Unknown command: '{}' (valid: 'arm', 'disarm', 'launch', 'abort')", cmd),
             }

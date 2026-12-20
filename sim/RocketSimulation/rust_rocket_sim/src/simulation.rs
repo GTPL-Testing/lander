@@ -94,8 +94,9 @@ impl Simulation {
 
         match self.start_state.as_str() {
             "ascent" => {
-                self.fsm.arm(0.0);
-                self.fsm.launch(0.0);
+                // Lander's arm/launch now require preflight checks (sensor data) that cannot pass
+                // before the first step, so start the scenario in Ascent directly.
+                self.fsm.set_flight_phase(Lander::state::FlightPhase::Ascent, 0.0);
             }
             "hover" => {
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Hover, 0.0);
@@ -107,8 +108,7 @@ impl Simulation {
                 // On the pad, waiting for Arm / Launch from the ground station (see ground_station.rs)
             }
             _ => {
-                self.fsm.arm(0.0);
-                self.fsm.launch(0.0);
+                self.fsm.set_flight_phase(Lander::state::FlightPhase::Ascent, 0.0);
             }
         }
 

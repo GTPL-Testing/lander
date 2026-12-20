@@ -209,8 +209,8 @@ pub fn apply_command(fsm: &mut FlightStateMachine, cmd: &Uplink, now: f64) -> Re
             if fsm.control_mode() != ControlMode::Auto {
                 return Err("Arm only allowed in control mode Auto (currently Jog)".to_string());
             }
-            fsm.arm(now);
-            Ok(())
+            // Also refused while any preflight check fails (FlightStateMachine::preflight_faults).
+            fsm.arm(now)
         }
         CommandKind::Disarm => {
             require_not_terminated()?;
@@ -225,8 +225,7 @@ pub fn apply_command(fsm: &mut FlightStateMachine, cmd: &Uplink, now: f64) -> Re
             if phase != FlightPhase::Armed {
                 return Err(format!("Launch only allowed when Armed (currently {:?})", phase));
             }
-            fsm.launch(now);
-            Ok(())
+            fsm.launch(now)
         }
         CommandKind::Abort => {
             fsm.abort(now);
@@ -446,6 +445,16 @@ mod tests {
         }
     }
 
+    /// Steps the FSM on the pad with good sensor data from 2 ms up to `until`, so the preflight
+    /// checks (IMU, navigation, position fix, pressures) pass at `until`.
+    fn pad_ready(fsm: &mut FlightStateMachine, until: f64) {
+        let mut k = 1;
+        while k as f64 * 0.002 <= until + 1e-9 {
+            fsm.step(&sensors(k as f64 * 0.002));
+            k += 1;
+        }
+    }
+
     fn cmd(kind: CommandKind) -> Uplink {
         Uplink { seq: 1, kind }
     }
@@ -523,8 +532,8 @@ mod tests {
             assert!((msg.attitude[i] - expected[i]).abs() < 1e-6, "attitude[{}] = {}", i, msg.attitude[i]);
         }
         assert!((msg.tilt_deg - 20.0).abs() < 1e-3);
-        // The termination check's angle (roll about X only) does not see a pure pitch at all.
-        assert!(fsm.termination_tilt_angle().abs() < 1e-9);
+        // The termination check uses the same true tilt (it used to see only roll about X).
+        assert!((fsm.termination_tilt_angle() - angle).abs() < 1e-9);
 
         fsm.get_state_mut().vehicle_state.attitude = UnitQuaternion::identity();
         assert_eq!(build(&fsm, &sensors(0.0), 0.0).attitude, [0.0, 0.0, 0.0, 1.0]);
@@ -579,13 +588,19 @@ mod tests {
         let mut fsm = FlightStateMachine::new();
         assert!(apply_command(&mut fsm, &cmd(CommandKind::Launch), 0.0).is_err());
         assert!(apply_command(&mut fsm, &cmd(CommandKind::Disarm), 0.0).is_err());
-        assert!(apply_command(&mut fsm, &cmd(CommandKind::Arm), 0.0).is_ok());
-        assert_eq!(fsm.get_state().flight_phase, FlightPhase::Armed);
-        assert!(apply_command(&mut fsm, &cmd(CommandKind::Arm), 0.0).is_err());
-        assert!(apply_command(&mut fsm, &cmd(CommandKind::Disarm), 0.0).is_ok());
+        // No sensor data yet: the preflight checks refuse arming.
+        let refused = apply_command(&mut fsm, &cmd(CommandKind::Arm), 0.0).unwrap_err();
+        assert!(refused.contains("no valid IMU sample yet"), "{refused}");
         assert_eq!(fsm.get_state().flight_phase, FlightPhase::Standby);
-        assert!(apply_command(&mut fsm, &cmd(CommandKind::Arm), 1.0).is_ok());
-        assert!(apply_command(&mut fsm, &cmd(CommandKind::Launch), 1.0).is_ok());
+        pad_ready(&mut fsm, 0.02);
+        assert!(apply_command(&mut fsm, &cmd(CommandKind::Arm), 0.02).is_ok());
+        assert_eq!(fsm.get_state().flight_phase, FlightPhase::Armed);
+        assert!(apply_command(&mut fsm, &cmd(CommandKind::Arm), 0.02).is_err());
+        assert!(apply_command(&mut fsm, &cmd(CommandKind::Disarm), 0.02).is_ok());
+        assert_eq!(fsm.get_state().flight_phase, FlightPhase::Standby);
+        pad_ready(&mut fsm, 0.04);
+        assert!(apply_command(&mut fsm, &cmd(CommandKind::Arm), 0.04).is_ok());
+        assert!(apply_command(&mut fsm, &cmd(CommandKind::Launch), 0.04).is_ok());
         assert_eq!(fsm.get_state().flight_phase, FlightPhase::Ascent);
     }
 
@@ -594,9 +609,9 @@ mod tests {
         let mut fsm = FlightStateMachine::new();
         let set = |p| cmd(CommandKind::SetPhase(p));
         assert!(apply_command(&mut fsm, &set(gs_protocol::FlightPhase::Descent), 0.0).is_err());
-        fsm.arm(0.0);
+        fsm.set_flight_phase(FlightPhase::Armed, 0.0);
         assert!(apply_command(&mut fsm, &set(gs_protocol::FlightPhase::Hover), 0.0).is_err());
-        fsm.launch(0.0);
+        fsm.set_flight_phase(FlightPhase::Ascent, 0.0);
         assert!(apply_command(&mut fsm, &set(gs_protocol::FlightPhase::Landed), 1.0).is_err());
         assert!(apply_command(&mut fsm, &set(gs_protocol::FlightPhase::Standby), 1.0).is_err());
         assert!(apply_command(&mut fsm, &set(gs_protocol::FlightPhase::Descent), 1.0).is_ok());
@@ -611,8 +626,8 @@ mod tests {
         for launch in [false, true] {
             let mut fsm = FlightStateMachine::new();
             if launch {
-                fsm.arm(0.0);
-                fsm.launch(0.0);
+                fsm.set_flight_phase(FlightPhase::Armed, 0.0);
+                fsm.set_flight_phase(FlightPhase::Ascent, 0.0);
                 fsm.get_state_mut().last_thrust = 800.0;
             }
             assert!(apply_command(&mut fsm, &cmd(CommandKind::Abort), 1.0).is_ok());
@@ -684,8 +699,8 @@ mod tests {
         assert!(apply_command(&mut fsm, &cmd(CommandKind::SetMpcWeights(Some(weights.clone()))), 0.0).is_ok());
         assert_eq!(build_params(&mut fsm).manual_mpc_weights, Some(weights.clone()));
         // Manual weights survive phase changes
-        fsm.arm(0.0);
-        fsm.launch(0.0);
+        fsm.set_flight_phase(FlightPhase::Armed, 0.0);
+        fsm.set_flight_phase(FlightPhase::Ascent, 0.0);
         assert_eq!(build_params(&mut fsm).manual_mpc_weights, Some(weights));
 
         let negative = MpcWeights { q: [-1.0; 13], r: [2.0; 3], qn: [3.0; 13] };
@@ -715,7 +730,7 @@ mod tests {
         assert_eq!(state_of(ValveId::Rcs2), Some(ValveState::Closed));
         assert_eq!(state_of(ValveId::Omv), None);
 
-        fsm.arm(0.0);
+        fsm.set_flight_phase(FlightPhase::Armed, 0.0);
         assert!(apply_command(&mut fsm, &open_iso, 0.0).is_err());
     }
 }

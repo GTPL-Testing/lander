@@ -140,10 +140,6 @@ impl Autopilot {
             });
         }
         
-        if sensor_data.uwb_data.is_some() || sensor_data.gps_data.is_some() {
-            state.last_position_update = now;
-        }
-
         state.last_sensor_update = now;
         true
     }

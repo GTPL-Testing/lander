@@ -89,6 +89,13 @@ pub const JOG_TIMEOUT_S: f64 = 0.5;
 /// critical, but drivers return no sample on ticks where nothing new has arrived, so a single empty
 /// tick must not end the flight. Within this window the last valid sample is held.
 pub const IMU_TIMEOUT_S: f64 = 1.0;
+/// In flight: how long chamber and tank pressure may both be missing before the flight is
+/// terminated [s]. Drivers return nothing on ticks without a new reading.
+pub const PRESSURE_TIMEOUT_S: f64 = 0.5;
+/// In flight: dead-reckoning limit without a GPS or UWB fix before termination [s].
+pub const POSITION_TIMEOUT_S: f64 = 15.0;
+/// On the pad: arming needs a position fix and pressure readings at least this recent [s].
+pub const PREFLIGHT_SENSOR_MAX_AGE_S: f64 = 1.0;
 
 /// Reference acceleration for specific impulse in seconds, not local vehicle gravity.
 /// Rounded to 9.81 to preserve the original guidance and mass-depletion model.
@@ -192,6 +199,13 @@ pub struct ControlLoopState {
     pub imu_rejecting: bool,
     /// The navigator reports it is not propagating with fresh IMU data (see Navigator::is_degraded).
     pub nav_degraded: bool,
+    /// Last time both chamber and tank pressure were present, and whether that ever happened.
+    pub last_pressure_time: f64,
+    pub pressure_seen: bool,
+    /// Whether a GPS or UWB fix has ever been received (`last_position_update` holds the time).
+    pub position_seen: bool,
+    /// Reasons the vehicle cannot arm right now, refreshed every step on the pad (Standby/Armed).
+    pub preflight_faults: Vec<String>,
     pub start_time: f64,
     pub vehicle_state: VehicleState,
     pub flight_terminated: bool,
@@ -229,6 +243,10 @@ impl Default for ControlLoopState {
             last_valid_imu_time: 0.0,
             imu_rejecting: false,
             nav_degraded: true,
+            last_pressure_time: 0.0,
+            pressure_seen: false,
+            position_seen: false,
+            preflight_faults: Vec::new(),
             start_time: 0.0,
             vehicle_state,
             flight_terminated: false,

@@ -1,5 +1,6 @@
 use crate::state::{SensorData, VehicleState, FlightPhase, ControlLoopState, ControlMode, FlightLimits, JogSetpoint};
 use crate::state::{JOG_TIMEOUT_S, IMU_TIMEOUT_S, STANDARD_GRAVITY_M_S2};
+use crate::state::{POSITION_TIMEOUT_S, PREFLIGHT_SENSOR_MAX_AGE_S, PRESSURE_TIMEOUT_S};
 use crate::state::PropulsionParameters;
 use crate::vehicle::{Vehicle, VehicleParameters, VehicleModules, MassComponent, MassProperties, EngineModel, FeedThrottle};
 use crate::algorithms::{Navigator, GuidancePlanner, Controller};
@@ -202,6 +203,7 @@ impl FlightStateMachine {
             last_mpc_update: now,
             last_state_time: now,
             last_position_update: now,
+            last_pressure_time: now,
             last_valid_imu_time: now,
             trajectory_generation_time: now,
             last_thrust: mass * 9.81,
@@ -217,25 +219,79 @@ impl FlightStateMachine {
         self.state.last_rcs_command = rcs.last_command;
     }
     
-    pub fn arm(&mut self, now: f64) {
-        if self.state.flight_phase == FlightPhase::Standby {
-            self.on_transition(FlightPhase::Standby, FlightPhase::Armed, now);
-            println!("Command received: ARMED");
+    /// Standby -> Armed. Refused while any preflight check fails (`preflight_faults`).
+    pub fn arm(&mut self, now: f64) -> Result<(), String> {
+        if self.state.flight_phase != FlightPhase::Standby {
+            return Err(format!("Arm only allowed in Standby (currently {:?})", self.state.flight_phase));
         }
+        self.require_preflight(now, "Arm")?;
+        self.on_transition(FlightPhase::Standby, FlightPhase::Armed, now);
+        println!("Command received: ARMED");
+        Ok(())
     }
-    
+
     pub fn disarm(&mut self, now: f64) {
         if self.state.flight_phase == FlightPhase::Armed {
             self.on_transition(FlightPhase::Armed, FlightPhase::Standby, now);
             println!("Command received: DISARMED");
         }
     }
-    
-    pub fn launch(&mut self, now: f64) {
-        if self.state.flight_phase == FlightPhase::Armed {
-            self.on_transition(FlightPhase::Armed, FlightPhase::Ascent, now);
-            println!("Command received: LAUNCHED");
+
+    /// Armed -> Ascent. The preflight checks are repeated: time passes between arm and launch.
+    pub fn launch(&mut self, now: f64) -> Result<(), String> {
+        if self.state.flight_phase != FlightPhase::Armed {
+            return Err(format!("Launch only allowed when Armed (currently {:?})", self.state.flight_phase));
         }
+        self.require_preflight(now, "Launch")?;
+        self.on_transition(FlightPhase::Armed, FlightPhase::Ascent, now);
+        println!("Command received: LAUNCHED");
+        Ok(())
+    }
+
+    fn require_preflight(&self, now: f64, what: &str) -> Result<(), String> {
+        let faults = self.preflight_faults(now);
+        if faults.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{} refused: {}", what, faults.join("; ")))
+        }
+    }
+
+    /// Everything that must be true on the pad before arming or launching. Empty means go.
+    /// These never terminate the process: on the pad they only block arming (and disarm an
+    /// Armed vehicle, see `step`).
+    pub fn preflight_faults(&self, now: f64) -> Vec<String> {
+        let s = &self.state;
+        let mut faults = Vec::new();
+        if s.flight_terminated {
+            faults.push("flight terminated".to_string());
+        }
+        if s.control_mode != ControlMode::Auto {
+            faults.push("control mode is Jog".to_string());
+        }
+        if s.last_valid_imu_sample.is_none() {
+            faults.push("no valid IMU sample yet".to_string());
+        } else if self.imu_age(now) > IMU_TIMEOUT_S {
+            faults.push(format!("no valid IMU sample for {:.2}s", self.imu_age(now)));
+        }
+        if s.nav_degraded {
+            faults.push("navigation degraded (no fresh IMU data)".to_string());
+        }
+        if !s.position_seen {
+            faults.push("no GPS or UWB fix yet".to_string());
+        } else if now - s.last_position_update > PREFLIGHT_SENSOR_MAX_AGE_S {
+            faults.push(format!("no GPS or UWB fix for {:.2}s", now - s.last_position_update));
+        }
+        if !s.pressure_seen {
+            faults.push("no chamber and tank pressure yet".to_string());
+        } else if now - s.last_pressure_time > PREFLIGHT_SENSOR_MAX_AGE_S {
+            faults.push(format!("no chamber and tank pressure for {:.2}s", now - s.last_pressure_time));
+        }
+        let tilt = self.tilt_from_vertical();
+        if tilt > self.limits.max_tilt_deg.to_radians() {
+            faults.push(format!("tilt {:.1} deg exceeds {} deg", tilt.to_degrees(), self.limits.max_tilt_deg));
+        }
+        faults
     }
 
     pub fn set_flight_phase(&mut self, phase: FlightPhase, now: f64) {
@@ -393,14 +449,14 @@ impl FlightStateMachine {
         Some((q, r, qn))
     }
 
-    /// The angle the flight-termination tilt check compares against its limit [rad].
-    /// NOTE: this is only the first Euler angle (rotation about body X), see `check_flight_termination`.
+    /// The angle the flight-termination tilt check compares against its limit [rad]: the true tilt,
+    /// `tilt_from_vertical()` (it used to be the first Euler angle only, which missed pure pitch).
     pub fn termination_tilt_angle(&self) -> f64 {
-        let euler_attitude = self.state.vehicle_state.attitude.euler_angles();
-        euler_attitude.0.abs()
+        self.tilt_from_vertical()
     }
 
-    /// True tilt: angle between body +Z (thrust axis) and world +Z [rad]. Used for telemetry.
+    /// True tilt: angle between body +Z (thrust axis) and world +Z [rad]. Used by the termination
+    /// and preflight checks and by telemetry.
     pub fn tilt_from_vertical(&self) -> f64 {
         let body_z = self.state.vehicle_state.attitude * nalgebra::Vector3::z();
         body_z.z.clamp(-1.0, 1.0).acos()
@@ -568,6 +624,7 @@ impl FlightStateMachine {
         // including any NaN/Inf, is still what main.rs logs.
         let validated = self.validate_imu(sensor_data, now);
         let sensor_data = &validated;
+        self.note_sensor_arrivals(sensor_data, now);
 
         // Centralized scheduling for Sensor Fusion (500 Hz)
         let sensor_fusion_due = self.scheduler.is_sensor_fusion_due(self.state.last_sensor_update, now);
@@ -588,21 +645,32 @@ impl FlightStateMachine {
         }
         self.state.vehicle_state.mass = self.state.mass;
         
-        // Run termination check on the freshest state (after sensor fusion update)
-        if let Some(reason) = self.check_flight_termination(sensor_data, now) {
-            self.state.flight_terminated = true;
-            self.state.termination_reason = Some(reason.clone());
-            // step() returns None from here on (callers zero the controls); make the reported
-            // actuation state say the same, as `abort` does, so telemetry does not show stale thrust.
-            self.state.last_gimbal_theta = 0.0;
-            self.state.last_gimbal_phi = 0.0;
-            self.state.last_thrust = 0.0;
-            self.state.last_rcs_command = 0.0;
-            self.state.diagnostics_queue.push(format!("Flight terminated! Reason: {}", reason));
-            println!("Flight terminated! Reason: {}", reason);
-            return None;
+        // Flight-termination checks only run in flight. On the pad the same conditions are
+        // preflight faults: they block arming and disarm an Armed vehicle, but never terminate.
+        let phase = self.state.flight_phase;
+        if Self::is_flight_phase(phase) {
+            if let Some(reason) = self.check_flight_termination(sensor_data, now) {
+                self.terminate(reason);
+                return None;
+            }
+        } else if matches!(phase, FlightPhase::Standby | FlightPhase::Armed) {
+            let faults = self.preflight_faults(now);
+            if phase == FlightPhase::Armed && !faults.is_empty() {
+                let msg = format!("Disarmed: {}", faults.join("; "));
+                println!("{}", msg);
+                self.state.diagnostics_queue.push(msg);
+                self.on_transition(FlightPhase::Armed, FlightPhase::Standby, now);
+            }
+            if faults != self.state.preflight_faults {
+                if !faults.is_empty() {
+                    self.state.diagnostics_queue.push(format!("Preflight: not ready: {}", faults.join("; ")));
+                } else {
+                    self.state.diagnostics_queue.push("Preflight: ready to arm".to_string());
+                }
+                self.state.preflight_faults = faults;
+            }
         }
-        
+
         let old_phase = self.state.flight_phase;
         let new_phase = self.next_phase(self.goal, now);
         if new_phase != old_phase {
@@ -651,6 +719,36 @@ impl FlightStateMachine {
         Some(control_signals)
     }
     
+    fn is_flight_phase(phase: FlightPhase) -> bool {
+        matches!(phase, FlightPhase::Ascent | FlightPhase::Hover | FlightPhase::Descent)
+    }
+
+    fn terminate(&mut self, reason: String) {
+        self.state.flight_terminated = true;
+        self.state.termination_reason = Some(reason.clone());
+        // step() returns None from here on (callers zero the controls); make the reported
+        // actuation state say the same, as `abort` does, so telemetry does not show stale thrust.
+        self.state.last_gimbal_theta = 0.0;
+        self.state.last_gimbal_phi = 0.0;
+        self.state.last_thrust = 0.0;
+        self.state.last_rcs_command = 0.0;
+        self.state.diagnostics_queue.push(format!("Flight terminated! Reason: {}", reason));
+        println!("Flight terminated! Reason: {}", reason);
+    }
+
+    /// Record which measurements arrived this tick (for the preflight and termination checks).
+    fn note_sensor_arrivals(&mut self, sensor_data: &SensorData, now: f64) {
+        if sensor_data.uwb_data.is_some() || sensor_data.gps_data.is_some() {
+            self.state.last_position_update = now;
+            self.state.position_seen = true;
+        }
+        let finite = |p: Option<f64>| p.is_some_and(f64::is_finite);
+        if finite(sensor_data.chamber_pressure) && finite(sensor_data.tank_pressure) {
+            self.state.last_pressure_time = now;
+            self.state.pressure_seen = true;
+        }
+    }
+
     /// Returns a copy of `raw` whose `imu_data` is safe to hand to the algorithms:
     /// - A sample with any NaN/Inf value is rejected and never reaches navigation, whatever navigator is
     ///   plugged in. One diagnostic is queued when rejection starts and one when valid samples resume.
@@ -691,7 +789,8 @@ impl FlightStateMachine {
         now - self.state.last_valid_imu_time
     }
 
-    fn check_flight_termination(&self, sensor_data: &SensorData, now: f64) -> Option<String> {
+    /// Flight-termination conditions. Only evaluated in Ascent, Hover and Descent.
+    fn check_flight_termination(&self, _sensor_data: &SensorData, now: f64) -> Option<String> {
         // IMU: flight critical, but brief gaps are normal (see `validate_imu`).
         let imu_age = self.imu_age(now);
         if imu_age > IMU_TIMEOUT_S {
@@ -700,37 +799,30 @@ impl FlightStateMachine {
                 imu_age, IMU_TIMEOUT_S
             ));
         }
-        
-        if sensor_data.uwb_data.is_none() && sensor_data.gps_data.is_none() {
-            let elapsed_since_pos = now - self.state.last_position_update;
-            if elapsed_since_pos > 15.0 {
-                return Some(format!("No GPS or UWB position data for {:.2}s (exceeded dead-reckoning safety limit)", elapsed_since_pos));
-            }
+
+        let elapsed_since_pos = now - self.state.last_position_update;
+        if elapsed_since_pos > POSITION_TIMEOUT_S {
+            return Some(format!("No GPS or UWB position data for {:.2}s (exceeded dead-reckoning safety limit)", elapsed_since_pos));
         }
-        
-        if sensor_data.chamber_pressure.is_none() || sensor_data.tank_pressure.is_none() {
-            return Some("Pressure data missing".to_string());
+
+        let pressure_age = now - self.state.last_pressure_time;
+        if pressure_age > PRESSURE_TIMEOUT_S {
+            return Some(format!("Pressure data missing for {:.2}s (limit {:.1}s)", pressure_age, PRESSURE_TIMEOUT_S));
         }
-        
-        // NOTE: (GN&C team) this check only looks at the first Euler angle (`euler_angles().0`, roll
-        //       about X), which is not the vehicle's tilt: a pure pitch about Y never trips it, however
-        //       large. `tilt_from_vertical()` is the true angle between body +Z and world +Z and is
-        //       what the ground station displays, so the GUI can show > limit without a termination.
-        //       The check is deliberately left as it was; switching it to `tilt_from_vertical()`
-        //       changes flight-termination behaviour and is your call.
+
         let tilt_angle = self.termination_tilt_angle();
         let max_tilt_deg = self.limits.max_tilt_deg;
         if tilt_angle > max_tilt_deg.to_radians() {
             return Some(format!("Tilt angle {:.2} deg exceeds maximum ({} deg)", tilt_angle.to_degrees(), max_tilt_deg));
         }
-        
+
         if let Some(min_dist) = self.trajectory_deviation() {
             let max_deviation = self.limits.max_trajectory_deviation_m;
             if min_dist > max_deviation {
                 return Some(format!("Deviation from trajectory {:.2}m exceeds {}m limit", min_dist, max_deviation));
             }
         }
-        
+
         None
     }
 
