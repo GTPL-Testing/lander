@@ -1,0 +1,41 @@
+# What `python3 tools/export_vehicle.py monoprop` puts in the bundle. Paths are from the repo root.
+title = "Monoprop (Test 1 electric prototype)"
+
+# Copied into source/ at the exported commit (git archive), keeping their repo paths.
+source = [
+    "vehicles/monoprop",
+    "vehicles/LICENSE",
+    "crates",
+    "gnc/navigation/estimation",
+    "sim/RocketSimulation/rust_rocket_sim",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+
+# Copied to the top of the bundle so they are easy to find on test day.
+params = [
+    "vehicles/monoprop/vehicle.toml",
+    "vehicles/monoprop/firmware/flight-core/config/monoprop.toml",
+    "vehicles/monoprop/ground-control/ground.toml",
+    "vehicles/monoprop/firmware/tvc-trim.txt",
+]
+docs = [
+    "vehicles/monoprop/README.md",
+    "vehicles/monoprop/firmware/README.md",
+    "vehicles/monoprop/ground-control/README.md",
+    "ACTION_ITEMS.md",
+]
+
+# Built unless --no-build. `cwd` is from the repo root; `outputs` are copied into bin/.
+[[build]]
+name = "Teensy flight firmware"
+cwd = "vehicles/monoprop/firmware"
+run = ["cargo", "build-teensy"]
+outputs = ["vehicles/monoprop/firmware/target/thumbv7em-none-eabihf/release/monoprop-teensy41-firmware"]
+hex = true
+
+[[build]]
+name = "Ground control (laptop)"
+cwd = "."
+run = ["cargo", "build", "--release", "-p", "GroundControl"]
+outputs = ["target/release/GroundControl"]

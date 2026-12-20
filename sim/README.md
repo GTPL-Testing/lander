@@ -5,7 +5,7 @@ flies for real. There is one live crate:
 
 | Path | What it is | Status |
 |---|---|---|
-| `RocketSimulation/rust_rocket_sim/` | Rust 6-DOF sim. Flies the full-scale hybrid lander with `flight/lander`'s flight state machine in the loop, or the Monoprop electric test vehicle with the ground-side MPC loop. Live 3D view in Rerun, CSV and MCAP logs, a ground-station mode. | Live |
+| `RocketSimulation/rust_rocket_sim/` | Rust 6-DOF sim. Flies the full-scale hybrid lander with `vehicles/monarch/flight-software`'s flight state machine in the loop, or the Monoprop electric test vehicle with the ground-side MPC loop. Live 3D view in Rerun, CSV and MCAP logs, a ground-station mode. | Live |
 | `../legacy/sim/DynamicsModel/` | Older Python / MATLAB models (1D fuel sim, the "FHL" 6-DOF + MPC model) | Archived, not built |
 | `../legacy/sim/SampleData/` | Old monocopter CSV runs from the MATLAB model | Archived |
 
@@ -118,21 +118,21 @@ is graded on touchdown distance and speed, max tilt, hover RMS error, flight tim
 6. Integration, then ground contact. On the ground the vehicle is at rest: the accelerometer reads
    1 g up and the gyro reads zero.
 
-`vehicle/full-scale.toml` records the mass properties this plant produces. The plant is the truth;
+`vehicles/monarch/vehicle.toml` records the mass properties this plant produces. The plant is the truth;
 when its numbers change, update that file.
 
 ### Monoprop (`monoprop.rs`, `monoprop_controller.rs`, `monoprop_sim.rs`)
 
 A 1 kg electric vehicle with a first-order thrust lag and a rate-limited gimbal. The controller is
-`monoprop_controller.rs`, a library copy of the hover/land loop in `flight/ground-control/src/main.rs`
+`monoprop_controller.rs`, a library copy of the hover/land loop in `vehicles/monoprop/ground-control/src/main.rs`
 (same MPC weights, integral action and land ramp). It reads mass, thrust range and gimbal limit
-from `vehicle/monoprop.toml`, as the flight software does. The controller gets the true state, so a
+from `vehicles/monoprop/vehicle.toml`, as the flight software does. The controller gets the true state, so a
 failed flight here is a GNC problem, not an avionics one.
 
 ### What comes from where
 
 The flight software's own parameters (masses, thrust limits, the MPC's lever arm) live in
-`flight/lander` and `gnc/`. The sim only supplies what the flight computer would see: sensor data.
+`vehicles/monarch/flight-software` and `gnc/`. The sim only supplies what the flight computer would see: sensor data.
 Where the sim itself stands in for the flight side (the held command before the first FSM output,
 the Monoprop controller's model), it reads `vehicle/*.toml`.
 
@@ -145,7 +145,7 @@ the Monoprop controller's model), it reads `vehicle/*.toml`.
   so the trouble is on the control side.
 - `--hover` fails within 6 s: the navigator starts at the origin while the vehicle is at 49 m. The
   sim cannot seed it, because `Navigator::inject_state` is a no-op through `dyn Navigator` (the EKF
-  navigator in `flight/lander` does not forward its own `inject_state`). The same no-op affects the
+  navigator in `vehicles/monarch/flight-software` does not forward its own `inject_state`). The same no-op affects the
   warm start in `--tune`.
 - Monoprop hovers within 2 cm, but lands at about 2 m/s, which the grader calls a hard touchdown.
   The land command steps the target from 1 m to 0.07 m, and the MPC descends fast. The real

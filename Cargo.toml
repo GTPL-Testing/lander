@@ -1,24 +1,24 @@
 # Host-side Rust workspace: GN&C libraries, sim, flight software, ground tools.
-# firmware/ is a separate embedded workspace (thumbv7em, own rust-toolchain) and
+# vehicles/monoprop/firmware/ is a separate embedded workspace (thumbv7em, own rust-toolchain) and
 # legacy/ is archived; neither is built from here.
 [workspace]
 resolver = "2"
 members = [
     "crates/imu",
     "gnc/navigation/estimation",
-    "vehicle",
+    "crates/vehicle",
     "gnc/control/MPC",
     "gnc/guidance/LosslessConvexification/rust_lossless",
     "gnc/guidance/planner_f",
     "gnc/guidance/LosslessConvexification/lossless_compare",
     "sim/RocketSimulation/rust_rocket_sim",
-    "flight/lander",
-    "flight/ground-control",
+    "vehicles/monarch/flight-software",
+    "vehicles/monoprop/ground-control",
     "ground/crates/gs-protocol",
     "ground/crates/gs-bridge",
     "ground/crates/gs-stand",
 ]
-exclude = ["firmware", "legacy"]
+exclude = ["vehicles/monoprop/firmware", "legacy"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,10 +31,10 @@ repository = "https://github.com/GTPL-Testing/lander"
 # In-tree crates
 imu = { path = "crates/imu" }
 Estimation = { path = "gnc/navigation/estimation" }
-vehicle = { path = "vehicle" }
+vehicle = { path = "crates/vehicle" }
 MPC = { path = "gnc/control/MPC" }
 rust_lossless = { path = "gnc/guidance/LosslessConvexification/rust_lossless" }
-Lander = { path = "flight/lander" }
+Lander = { path = "vehicles/monarch/flight-software" }
 gs-protocol = { path = "ground/crates/gs-protocol" }
 
 # Math and optimization

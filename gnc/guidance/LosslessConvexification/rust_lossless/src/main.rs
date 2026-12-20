@@ -29,7 +29,7 @@ fn main() {
 }
 
 /// A short hop on the full-scale vehicle: lift off from the pad, land 5 m to the side.
-/// Vehicle numbers come from `vehicle/full-scale.toml`.
+/// Vehicle numbers come from `vehicles/monarch/vehicle.toml`.
 fn base_solver() -> LosslessSolver {
     let vehicle = vehicle::VehicleParams::full_scale();
     LosslessSolver {

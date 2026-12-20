@@ -17,7 +17,7 @@
 //! Gauss-Newton model of `J / 2`: `H = Su' Qbar Su + Rbar`, `g = Su' Qbar r + Rbar (U - Uref)`.
 //!
 //! Entry points:
-//! - [`mpc_main`] / [`mpc_step`]: SQP with a projected-gradient QP (used by `flight/lander`).
+//! - [`mpc_main`] / [`mpc_step`]: SQP with a projected-gradient QP (used by `vehicles/monarch/flight-software`).
 //! - [`OpEnSolve`] / [`OpEnSolveWithPrev`] / [`OpEnSolveWithPlant`]: one SQP step solved with
 //!   OpEn PANOC plus input smoothing (used by `sim`).
 //!
@@ -147,7 +147,7 @@ impl PlantModel {
         static FULL_SCALE: std::sync::OnceLock<vehicle::VehicleParams> = std::sync::OnceLock::new();
         let v = FULL_SCALE.get_or_init(vehicle::VehicleParams::full_scale);
         let mut p = Self::from_vehicle(v, mass_kg)
-            .expect("vehicle/full-scale.toml has lever arm and inertia");
+            .expect("vehicles/monarch/vehicle.toml has lever arm and inertia");
         p.moi = moi.clone();
         p
     }
@@ -562,7 +562,7 @@ fn project_controls(U: &[Array1<f64>], u_min: &Array1<f64>, u_max: &Array1<f64>)
 }
 
 // ---------------------------------------------------------------------------------------------
-// SQP with projected gradient (flight/lander)
+// SQP with projected gradient (vehicles/monarch/flight-software)
 // ---------------------------------------------------------------------------------------------
 
 /// Sequential QP from the warm start `U_init`. Returns the control sequence, the predicted
@@ -679,7 +679,7 @@ pub fn mpc_step(x: &Array1<f64>, U_warm: &mut Vec<Array1<f64>>, xref_traj: &Vec<
     (U_warm.clone(), x_new, u_apply, info)
 }
 
-/// Main MPC function called by `flight/lander`. Same as [`mpc_step`] with
+/// Main MPC function called by `vehicles/monarch/flight-software`. Same as [`mpc_step`] with
 /// [`PlantModel::full_scale`]`(mass, moi)` and without the diagnostics.
 ///
 /// Returns the next warm start sequence, the predicted next state (not used in flight; the

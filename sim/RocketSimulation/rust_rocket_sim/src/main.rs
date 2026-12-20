@@ -90,7 +90,7 @@ rust_rocket_sim: closed-loop lander simulation
 USAGE: cargo run --release -- [OPTIONS]
 
 Plant:
-  --plant hybrid       N2O/fuel-grain hybrid lander flying flight/lander's FSM (default)
+  --plant hybrid       N2O/fuel-grain hybrid lander flying vehicles/monarch/flight-software's FSM (default)
   --plant monoprop     Monoprop electric test vehicle flying the ground-side MPC loop
                        (--vehicle monoprop is accepted too)
 

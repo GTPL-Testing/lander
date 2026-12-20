@@ -44,3 +44,6 @@ ground-session.jsonl
 .DS_Store
 *~
 .~lock*
+
+# Vehicle export bundles (tools/export_vehicle.py)
+/export/

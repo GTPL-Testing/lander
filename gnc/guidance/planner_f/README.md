@@ -57,7 +57,7 @@ check) are not in the vehicle files yet. Planning limits (`PlanningLimits`) defa
 
 `eps_override` fixes eps (for a measured value). `PlannerConfig::paper()` is the Python
 `params.py` vehicle (J_t 63.6 kg m^2, L 0.589 m, eps 1.35 m, Isp 180 s, 80 kg) and exists to
-reproduce the Python results. The corrected plant (`vehicle/full-scale.toml`, 25.10 kg m^2,
+reproduce the Python results. The corrected plant (`vehicles/monarch/vehicle.toml`, 25.10 kg m^2,
 0.580 m) gives eps = 0.54 m.
 
 ## Validation

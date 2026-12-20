@@ -1,0 +1,44 @@
+# What `python3 tools/export_vehicle.py monarch` puts in the bundle. Paths are from the repo root.
+title = "Monarch (full-scale 1000 N hybrid lander)"
+
+source = [
+    "vehicles/monarch",
+    "vehicles/LICENSE",
+    "crates",
+    "gnc",
+    "sim",
+    "ground",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+
+params = [
+    "vehicles/monarch/vehicle.toml",
+    "ground/stand/config.toml",
+]
+# Folders copied whole to the top of the bundle.
+param_dirs = [
+    "ground/stand/sequences",
+    "ground/stand/arduino",
+]
+docs = [
+    "vehicles/monarch/README.md",
+    "vehicles/monarch/flight-software/README.md",
+    "ground/README.md",
+    "ground/stand/arduino/README.md",
+    "ground/crates/gs-stand/README.md",
+    "vehicles/monarch/propulsion/README.md",
+    "ACTION_ITEMS.md",
+]
+
+[[build]]
+name = "Flight software (Jetson)"
+cwd = "."
+run = ["cargo", "build", "--release", "-p", "Lander"]
+outputs = ["target/release/Lander"]
+
+[[build]]
+name = "Test stand controller and ground bridge"
+cwd = "."
+run = ["cargo", "build", "--release", "-p", "gs-stand", "-p", "gs-bridge"]
+outputs = ["target/release/gs-stand", "target/release/gs-bridge"]

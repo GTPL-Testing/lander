@@ -8,7 +8,7 @@ magnetometer and height sensors.
 
 | Path | What it is |
 |------|------------|
-| [`estimation`](estimation) | The `Estimation` crate: the canonical 15-state error-state EKF, `no_std`, fixed-size nalgebra. Runs on the Teensy 4.1 (`firmware/flight-core`) and on the host (the full-scale Lander navigator, `flight/lander/src/algorithms/navigator.rs`). Has TRIAD start-up alignment, GPS lever arm, chi-square gates and a full host test suite. See its README. |
+| [`estimation`](estimation) | The `Estimation` crate: the canonical 15-state error-state EKF, `no_std`, fixed-size nalgebra. Runs on the Teensy 4.1 (`vehicles/monoprop/firmware/flight-core`) and on the host (the full-scale Lander navigator, `vehicles/monarch/flight-software/src/algorithms/navigator.rs`). Has TRIAD start-up alignment, GPS lever arm, chi-square gates and a full host test suite. See its README. |
 
 The heap-based `rust-ekf` crate (the Lander's old filter) and the older C++/Python/Java prototypes
 (complementary, Madgwick, Mahony, Fourati, Euler EKFs, sensor simulation scripts) were moved to
@@ -24,7 +24,7 @@ cargo test -p Estimation      # the filter's unit, scenario and NEES tests
 cargo test -p Lander          # the navigator that uses it
 ```
 
-From `firmware/`, `cargo build-teensy` checks that it still builds for the Teensy.
+From `vehicles/monoprop/firmware/`, `cargo build-teensy` checks that it still builds for the Teensy.
 
 ## Open items
 

@@ -70,7 +70,7 @@ fn compute_stats(traj: &TrajectoryResult, kappa: f64, z_f: f64, x_f: f64, y_f: f
     }
 }
 
-/// Full-scale vehicle numbers come from `vehicle/full-scale.toml`.
+/// Full-scale vehicle numbers come from `vehicles/monarch/vehicle.toml`.
 fn make_solver(_kappa: f64) -> LosslessSolver {
     let vehicle = vehicle::VehicleParams::full_scale();
     LosslessSolver {

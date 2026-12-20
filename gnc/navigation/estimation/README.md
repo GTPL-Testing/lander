@@ -4,8 +4,8 @@ A 15-state error-state Kalman filter (ESEKF) for the monoprop vehicle: it fuses 
 `#![no_std]`, no heap, f64 throughout (the Teensy 4.1's Cortex-M7 has a double-precision FPU), built on
 nalgebra fixed-size matrices (nalgebra 0.34, the same version as the firmware and the host workspace).
 
-This is the canonical ES-EKF for the repository: the full-scale Lander navigator (`flight/lander`) and the
-prototype firmware (`firmware/flight-core`) both use it. It is the version tagged `estimation-7a956b6` in
+This is the canonical ES-EKF for the repository: the full-scale Lander navigator (`vehicles/monarch/flight-software`) and the
+prototype firmware (`vehicles/monoprop/firmware/flight-core`) both use it. It is the version tagged `estimation-7a956b6` in
 monoprop-flight-software, with its full test suite. (A later commit on that branch, b774af7, replaced it
 with a copy of the `bare_es_ekf` module from the old `rust-ekf` crate, now in `legacy/navigation/rust-ekf`, and deleted
 the tests.)

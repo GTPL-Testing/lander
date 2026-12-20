@@ -7,12 +7,12 @@ Vehicle-agnostic guidance and trajectory optimization for GT Propulsive Landers.
 **Planner F** (the landing algorithm, [`python/LANDING-ALGORITHM.md`](python/LANDING-ALGORITHM.md))
 is the intended flight guidance algorithm, ported to Rust in [`planner_f`](planner_f). Lossless
 convexification cannot be exact for this pure-TVC vehicle (the set of flyable landings is not
-convex), so `rust_lossless` is **interim** flight guidance until `flight/lander` and the sim switch
+convex), so `rust_lossless` is **interim** flight guidance until `vehicles/monarch/flight-software` and the sim switch
 to `planner_f` (see [Integrating planner F](#integrating-planner-f-into-lander)).
 
 | Path | Status |
 |------|--------|
-| [`LosslessConvexification/rust_lossless`](LosslessConvexification/rust_lossless) | **Interim flight guidance, in use.** 3DOF lossless-convexification powered-descent solver (Clarabel SOCP). `flight/lander` (`algorithms/guidance.rs`) and `sim/RocketSimulation/rust_rocket_sim` call `rust_lossless::LosslessSolver`. The canonical Rust guidance crate today. |
+| [`LosslessConvexification/rust_lossless`](LosslessConvexification/rust_lossless) | **Interim flight guidance, in use.** 3DOF lossless-convexification powered-descent solver (Clarabel SOCP). `vehicles/monarch/flight-software` (`algorithms/guidance.rs`) and `sim/RocketSimulation/rust_rocket_sim` call `rust_lossless::LosslessSolver`. The canonical Rust guidance crate today. |
 | [`planner_f`](planner_f) | **Planner F in Rust** (`LandingGuidance`): one Clarabel SOCP per replan, closed-form reference, per-plan limit check. Reproduces the Python reference to solver tolerance. Not wired into flight or sim yet. |
 | [`python/gtpl_guidance`](python) | **Python reference implementations**, copied from `aiaa-research/lossless-navigation` (formerly the `lossless-navigation-paper` repo): planner F (`landing.py`, the oracle for `planner_f`), planner B, the 6DOF SCvx baseline, certificates and a 6DOF simulator. |
 | [`LosslessConvexification/lossless_compare`](LosslessConvexification/lossless_compare) | Research. ZOH vs Chebyshev pseudospectral (CGL) comparison study, with its plotting scripts and truth fixtures. Not used by flight code. |
@@ -44,7 +44,7 @@ cd gnc/guidance/python && OMP_NUM_THREADS=1 python3 -m pytest -q
   angle, off by default). `solve()` reports an explicit `SolveStatus` and honours `timeout`.
 - Its 3DOF plans still assume the thrust can point anywhere inside the gimbal cone instantly, which
   the vehicle cannot do; planner F models the coupled attitude and gimbal dynamics exactly.
-- Planner F is ported ([`planner_f`](planner_f)); switching `flight/lander` and the sim to it is
+- Planner F is ported ([`planner_f`](planner_f)); switching `vehicles/monarch/flight-software` and the sim to it is
   follow-up work, below.
 
 ## Integrating planner F into Lander
@@ -68,7 +68,7 @@ Not done in the port's PR (Lander is changing on another branch). What the integ
   must change.
 - **Errors.** `KeptPrevious` means keep flying the current plan. `Err` means there is no plan to
   fly (abort or hold).
-- **Parameters.** `PlannerConfig::default()` reads `vehicle/full-scale.toml`. Set
+- **Parameters.** `PlannerConfig::default()` reads `vehicles/monarch/vehicle.toml`. Set
   `eps_override` once eps is measured.
 
 Before planner F flies (from the upstream `HANDOFF.md`):

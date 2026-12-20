@@ -1,0 +1,22 @@
+# Dragonfly vehicle parameters: TEMPLATE, not loaded by any code yet.
+# Same format as ../monoprop/vehicle.toml and ../monarch/vehicle.toml.
+# Units: SI (kg, m, N, s, rad unless a key says _deg). Body x forward, y left, z up.
+
+name = "dragonfly"
+description = "TODO"
+
+[mass]
+# wet_kg = 0.0
+# dry_kg = 0.0
+# inertia_wet_kg_m2 = [0.0, 0.0, 0.0]
+# inertia_dry_kg_m2 = [0.0, 0.0, 0.0]
+
+[propulsion]
+# kind = "electric"   # or "hybrid"
+# min_thrust_n = 0.0
+# max_thrust_n = 0.0
+# isp_s = 0.0          # chemical propulsion only
+
+[tvc]
+# max_gimbal_deg = 0.0
+# lever_arm_wet_m = 0.0

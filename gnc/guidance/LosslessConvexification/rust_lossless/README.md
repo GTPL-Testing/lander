@@ -1,6 +1,6 @@
 # `rust_lossless`
 
-The canonical 3DOF lossless-convexification guidance solver. `flight/lander` and
+The canonical 3DOF lossless-convexification guidance solver. `vehicles/monarch/flight-software` and
 `sim/RocketSimulation/rust_rocket_sim` use it as `rust_lossless::LosslessSolver`. The formulation
 and usage are documented in [../README.md](../README.md).
 
@@ -9,7 +9,7 @@ and usage are documented in [../README.md](../README.md).
 - `src/lossless.rs`: `LosslessSolver`, `TrajectoryResult`, `SolveStatus`, `SolveRunResult`,
   `SolveMetrics` and the unit tests.
 - `src/lib.rs`: re-exports `lossless::*`.
-- `src/main.rs`: runs one solve on the full-scale vehicle (`vehicle/full-scale.toml`) and writes
+- `src/main.rs`: runs one solve on the full-scale vehicle (`vehicles/monarch/vehicle.toml`) and writes
   `generated/trajectory.csv` (git-ignored).
 
 ## Commands
