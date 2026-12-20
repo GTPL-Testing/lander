@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 pub const MPC_HORIZON_STEPS: usize = 10;
-pub const DEFAULT_MPC_STEP_DT_S: f32 = 0.1;
+pub const DEFAULT_MPC_STEP_DT_US: u64 = 100_000;
 /// Maximum polar radius in the two gimbal-angle command coordinates.
 pub const MAX_TVC_GIMBAL_DEG: f32 = 15.0;
 pub const MAX_TVC_GIMBAL_RAD: f32 = MAX_TVC_GIMBAL_DEG * core::f32::consts::PI / 180.0;
-pub const JOG_TIMEOUT_S: f32 = 0.5;
+pub const JOG_TIMEOUT_US: u64 = 500_000;
 /// Five nominal 100 Hz periods without a fresh IMU sample terminates active flight.
 pub const IMU_TIMEOUT_US: u64 = crate::config::CONFIG.imu_stale_timeout_us;
 
@@ -39,9 +39,6 @@ pub struct SensorData {
 }
 
 impl SensorData {
-    pub fn timestamp_s(&self) -> f32 {
-        (self.timestamp_us as f64 * 1.0e-6) as f32
-    }
     pub fn has_position_measurement(&self) -> bool {
         self.gps_data.is_some() || self.lidar_range_m.is_some()
     }
@@ -152,13 +149,13 @@ impl FlightLimits {
 }
 
 /// Ground jog setpoint for Ready/Armed checkout, clamped to physical limits.
-/// Ignored once older than `JOG_TIMEOUT_S` (deadman timer).
+/// Ignored once older than `JOG_TIMEOUT_US` (deadman timer).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct JogSetpoint {
     pub gimbal_rad: [f32; 2],
     pub thrust_norm: f32,
     pub differential_norm: f32,
-    pub timestamp_s: f32,
+    pub timestamp_us: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -261,8 +258,8 @@ impl ActuatorCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MpcCommandSequence {
     pub seq_id: u32,
-    pub received_at_s: f32,
-    pub step_dt_s: f32,
+    pub received_at_us: u64,
+    pub step_dt_us: u64,
     pub thrust_seq: [f32; MPC_HORIZON_STEPS],
     pub gimbal_theta_seq: [f32; MPC_HORIZON_STEPS],
     pub gimbal_phi_seq: [f32; MPC_HORIZON_STEPS],
@@ -272,8 +269,8 @@ impl Default for MpcCommandSequence {
     fn default() -> Self {
         Self {
             seq_id: 0,
-            received_at_s: 0.0,
-            step_dt_s: DEFAULT_MPC_STEP_DT_S,
+            received_at_us: 0,
+            step_dt_us: DEFAULT_MPC_STEP_DT_US,
             thrust_seq: [0.0; MPC_HORIZON_STEPS],
             gimbal_theta_seq: [0.0; MPC_HORIZON_STEPS],
             gimbal_phi_seq: [0.0; MPC_HORIZON_STEPS],
@@ -283,9 +280,7 @@ impl Default for MpcCommandSequence {
 
 impl MpcCommandSequence {
     pub fn is_finite(&self) -> bool {
-        self.received_at_s.is_finite()
-            && self.step_dt_s.is_finite()
-            && self.step_dt_s > 0.0
+        self.step_dt_us > 0
             && self.thrust_seq.iter().all(|v| v.is_finite())
             && self.gimbal_theta_seq.iter().all(|v| v.is_finite())
             && self.gimbal_phi_seq.iter().all(|v| v.is_finite())
@@ -300,32 +295,35 @@ impl MpcCommandSequence {
         }
     }
 
-    /// Selects the horizon step corresponding to `now_s - self.received_at_s`.
-    pub fn command_at(&self, now_s: f32) -> (usize, ActuatorCommand) {
-        let elapsed_s = (now_s - self.received_at_s).max(0.0);
-        let idx = if self.step_dt_s > 1.0e-6 {
-            ((elapsed_s / self.step_dt_s) as usize).min(MPC_HORIZON_STEPS - 1)
+    /// Selects the horizon step corresponding to `now_us - self.received_at_us`.
+    pub fn command_at(&self, now_us: u64) -> (usize, ActuatorCommand) {
+        let elapsed_us = now_us.saturating_sub(self.received_at_us);
+        let idx = if self.step_dt_us > 0 {
+            ((elapsed_us / self.step_dt_us) as usize).min(MPC_HORIZON_STEPS - 1)
         } else {
             0
         };
         (idx, self.command_at_index(idx))
     }
 
-    pub fn horizon_duration_s(&self) -> f32 {
-        self.step_dt_s * (MPC_HORIZON_STEPS as f32)
+    pub fn horizon_duration_us(&self) -> u64 {
+        self.step_dt_us.saturating_mul(MPC_HORIZON_STEPS as u64)
     }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ControlLoopState {
     pub sensor_fusion_state: Option<[f32; 16]>,
-    pub last_sensor_update_s: f32,
-    pub last_navigation_update_s: f32,
-    pub last_guidance_update_s: f32,
-    pub last_control_update_s: f32,
-    pub last_position_update_s: f32,
-    pub last_state_time_s: f32,
-    pub start_time_s: f32,
+    /// Mission time is monotonic microseconds from the hardware clock. Seconds
+    /// only appear at the edges (configuration durations and logging).
+    pub last_sensor_update_us: Option<u64>,
+    pub last_navigation_update_us: Option<u64>,
+    pub last_guidance_update_us: Option<u64>,
+    pub last_control_update_us: Option<u64>,
+    pub last_position_update_us: Option<u64>,
+    /// Time of the most recent phase transition.
+    pub last_state_time_us: u64,
+    pub start_time_us: Option<u64>,
     pub vehicle_state: VehicleState,
     pub flight_terminated: bool,
     pub termination_reason: Option<TerminationReason>,
@@ -335,7 +333,7 @@ pub struct ControlLoopState {
     pub jog_setpoint: Option<JogSetpoint>,
     pub link_ok: bool,
     pub last_command: ActuatorCommand,
-    pub last_command_update_s: f32,
+    pub last_command_update_us: u64,
     pub active_mpc_horizon_index: usize,
 }
 
@@ -343,13 +341,13 @@ impl Default for ControlLoopState {
     fn default() -> Self {
         Self {
             sensor_fusion_state: None,
-            last_sensor_update_s: 0.0,
-            last_navigation_update_s: 0.0,
-            last_guidance_update_s: 0.0,
-            last_control_update_s: 0.0,
-            last_position_update_s: 0.0,
-            last_state_time_s: 0.0,
-            start_time_s: 0.0,
+            last_sensor_update_us: None,
+            last_navigation_update_us: None,
+            last_guidance_update_us: None,
+            last_control_update_us: None,
+            last_position_update_us: None,
+            last_state_time_us: 0,
+            start_time_us: None,
             vehicle_state: VehicleState::default(),
             flight_terminated: false,
             termination_reason: None,
@@ -359,9 +357,28 @@ impl Default for ControlLoopState {
             jog_setpoint: None,
             link_ok: false,
             last_command: ActuatorCommand::default(),
-            last_command_update_s: 0.0,
+            last_command_update_us: 0,
             active_mpc_horizon_index: 0,
         }
+    }
+}
+
+/// Elapsed seconds from `earlier_us` to `later_us` (zero if out of order).
+/// For comparing against configured durations; never accumulate it.
+#[inline]
+pub fn elapsed_s(earlier_us: u64, later_us: u64) -> f32 {
+    (later_us.saturating_sub(earlier_us) as f64 * 1.0e-6) as f32
+}
+
+/// Configured seconds to microseconds, saturating; negative or NaN gives zero.
+#[inline]
+pub fn seconds_to_us(seconds: f32) -> u64 {
+    if seconds.is_finite() && seconds > 0.0 {
+        (seconds as f64 * 1.0e6) as u64
+    } else if seconds == f32::INFINITY {
+        u64::MAX
+    } else {
+        0
     }
 }
 

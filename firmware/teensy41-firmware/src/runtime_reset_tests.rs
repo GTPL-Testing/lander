@@ -2,6 +2,10 @@ use super::*;
 use monoprop_common::{ControlMode, ImuData, TerminationReason};
 use monoprop_flight_core::{gps::GpsFix, traits::Navigator};
 
+fn us(seconds: f32) -> u64 {
+    (seconds as f64 * 1.0e6).round() as u64
+}
+
 fn sensor(t_us: u64) -> SensorData {
     SensorData {
         timestamp_us: t_us,
@@ -26,7 +30,7 @@ fn aligned_runtime() -> Runtime {
 #[test]
 fn ekf_reset_clears_origin_and_control_then_realigns_on_the_existing_clock() {
     let mut runtime = Runtime::new();
-    runtime.apply_text_command(TextCommand::MissionTetheredHover, 0.0);
+    runtime.apply_text_command(TextCommand::MissionTetheredHover, us(0.0));
     let end_tick =
         u64::from(CONFIG.align_window_samples) + CONFIG.gps_origin_window_us / 10_000 + 200;
     for tick in 1..=end_tick {
@@ -54,12 +58,12 @@ fn ekf_reset_clears_origin_and_control_then_realigns_on_the_existing_clock() {
     let reset_us = (end_tick + 1) * 10_000;
     runtime
         .core
-        .set_mpc_sequence(command.to_default_mpc_sequence(1.0));
+        .set_mpc_sequence(command.to_default_mpc_sequence(1_000_000));
     runtime.apply_legacy_command(command); // Also leave a pending command in Runtime.
     runtime.active_is_mpc_horizon = true;
     runtime.has_received_flight_command = true;
     runtime.core.state_mut().vehicle_state.position_m = [100.0; 3];
-    runtime.apply_text_command(TextCommand::ResetEkf, reset_us as f32 * 1e-6);
+    runtime.apply_text_command(TextCommand::ResetEkf, reset_us);
 
     let nav = runtime.core.navigator();
     assert!(!nav.is_aligned() && !nav.is_ready());
@@ -118,13 +122,13 @@ fn ekf_reset_rejection_does_not_touch_navigation_or_commands() {
     ] {
         let mut runtime = aligned_runtime();
         runtime.core.state_mut().flight_phase = phase;
-        runtime.core.state_mut().last_command_update_s = 1.25;
+        runtime.core.state_mut().last_command_update_us = 1_250_000;
         runtime.apply_legacy_command(LegacyGroundCommand::default());
         let before = runtime.core.navigator().status();
-        runtime.apply_text_command(TextCommand::ResetEkf, 3.0);
+        runtime.apply_text_command(TextCommand::ResetEkf, us(3.0));
         assert_eq!(runtime.core.navigator().status(), before);
         assert_eq!(runtime.core.state().flight_phase, phase);
-        assert_eq!(runtime.core.state().last_command_update_s, 1.25);
+        assert_eq!(runtime.core.state().last_command_update_us, 1_250_000);
         assert!(runtime.pending_command.is_some());
         assert!(runtime.has_received_command);
     }
@@ -135,12 +139,12 @@ fn ekf_reset_does_not_clear_abort_or_override_jog() {
     for terminated in [false, true] {
         let mut runtime = aligned_runtime();
         if terminated {
-            runtime.core.abort(2.1);
+            runtime.core.abort(us(2.1));
         } else {
             runtime.core.state_mut().control_mode = ControlMode::Jog;
         }
         let before = runtime.core.navigator().status();
-        runtime.apply_text_command(TextCommand::ResetEkf, 3.0);
+        runtime.apply_text_command(TextCommand::ResetEkf, us(3.0));
         assert_eq!(runtime.core.navigator().status(), before);
         if terminated {
             assert!(runtime.core.state().flight_terminated);

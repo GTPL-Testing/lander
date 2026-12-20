@@ -2,6 +2,10 @@ use super::*;
 use crate::link::{CommandParser, TelemetryFormat, encode_telemetry};
 use monoprop_common::{FlightError, ImuData, LegacyDroneTelemetry, TerminationReason};
 
+fn us(seconds: f32) -> u64 {
+    (seconds as f64 * 1.0e6).round() as u64
+}
+
 fn sensor(t_us: u64) -> SensorData {
     SensorData {
         timestamp_us: t_us,
@@ -33,8 +37,8 @@ fn geodetic_gps_origin_velocity_and_telemetry_work_together() {
     for tick in 1..=CONFIG.align_window_samples as u64 {
         runtime.step_with_gps(&mut sensor(tick * 10_000), None);
     }
-    runtime.apply_text_command(TextCommand::Ready, 2.001);
-    runtime.apply_text_command(TextCommand::Arm, 2.002);
+    runtime.apply_text_command(TextCommand::Ready, us(2.001));
+    runtime.apply_text_command(TextCommand::Arm, us(2.002));
     assert!(runtime.core().navigator().is_aligned());
     let mut fix = monoprop_flight_core::gps::GpsFix {
         received_us: 2_005_000,
@@ -84,7 +88,7 @@ fn geodetic_gps_origin_velocity_and_telemetry_work_together() {
     assert!(
         runtime
             .core_mut()
-            .launch((final_time + 1000) as f32 * 1e-6)
+            .launch(final_time + 1000)
             .is_ok()
     );
     let mut duplicate_data = sensor(final_time + 10_000);
@@ -103,7 +107,7 @@ fn geodetic_gps_origin_velocity_and_telemetry_work_together() {
     );
 }
 
-fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_s: f32) {
+fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_us: u64) {
     let mut buffer = [0u8; 256];
     let encoded = postcard::to_slice_cobs(
         &ControlCommand {
@@ -122,7 +126,7 @@ fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_s: f32) {
     let mut received = false;
     for &byte in encoded.iter() {
         if let Some(command) = parser.ingest(byte) {
-            runtime.handle_link_command(command, now_s);
+            runtime.handle_link_command(command, now_us);
             received = true;
         }
     }
@@ -133,12 +137,12 @@ fn send_control(runtime: &mut Runtime, phase: FlightPhase, now_s: f32) {
 fn ready_checkout_packets_move_only_tvc_and_expire_without_refresh() {
     for legacy in [false, true] {
         let mut runtime = Runtime::new();
-        send_control(&mut runtime, FlightPhase::Standby, 0.01);
+        send_control(&mut runtime, FlightPhase::Standby, us(0.01));
         assert_eq!(
             runtime.step(sensor(20_000)).actuator_command,
             ActuatorCommand::default()
         );
-        runtime.apply_text_command(TextCommand::Ready, 0.03);
+        runtime.apply_text_command(TextCommand::Ready, us(0.03));
         if legacy {
             let command = LegacyGroundCommand {
                 thrust_seq: [1.0; MPC_HORIZON_STEPS],
@@ -152,13 +156,13 @@ fn ready_checkout_packets_move_only_tvc_and_expire_without_refresh() {
             let mut received = false;
             for &byte in bytes.iter() {
                 if let Some(command) = parser.ingest(byte) {
-                    runtime.handle_link_command(command, 0.09);
+                    runtime.handle_link_command(command, us(0.09));
                     received = true;
                 }
             }
             assert!(received);
         } else {
-            send_control(&mut runtime, FlightPhase::Ready, 0.09);
+            send_control(&mut runtime, FlightPhase::Ready, us(0.09));
         }
         let ready = runtime.step(sensor(100_000));
         assert_eq!(ready.phase, FlightPhase::Ready);
@@ -166,12 +170,12 @@ fn ready_checkout_packets_move_only_tvc_and_expire_without_refresh() {
         assert_eq!(ready.actuator_command.body_rate_cmd_rps, [0.0; 3]);
         assert_eq!(ready.actuator_command.gimbal_rad, [0.1, -0.1]);
         // Text traffic must not refresh the age of an old TVC setpoint.
-        runtime.apply_text_command(TextCommand::Ready, 0.59);
+        runtime.apply_text_command(TextCommand::Ready, us(0.59));
         assert_eq!(
             runtime.step(sensor(610_000)).actuator_command,
             ActuatorCommand::default()
         );
-        runtime.apply_text_command(TextCommand::Arm, 0.62);
+        runtime.apply_text_command(TextCommand::Arm, us(0.62));
         assert_eq!(
             runtime.step(sensor(630_000)).actuator_command,
             ActuatorCommand::default()
@@ -182,27 +186,27 @@ fn ready_checkout_packets_move_only_tvc_and_expire_without_refresh() {
 #[test]
 fn binary_and_text_launches_share_alignment_and_arming_gate() {
     let mut runtime = Runtime::new();
-    send_control(&mut runtime, FlightPhase::Hover, 0.01);
+    send_control(&mut runtime, FlightPhase::Hover, us(0.01));
     assert_eq!(runtime.core().state().flight_phase, FlightPhase::Standby);
-    runtime.apply_text_command(TextCommand::Ready, 0.02);
-    runtime.apply_text_command(TextCommand::Arm, 0.03);
-    send_control(&mut runtime, FlightPhase::Ascent, 0.04);
-    runtime.apply_text_command(TextCommand::Launch, 0.04);
+    runtime.apply_text_command(TextCommand::Ready, us(0.02));
+    runtime.apply_text_command(TextCommand::Arm, us(0.03));
+    send_control(&mut runtime, FlightPhase::Ascent, us(0.04));
+    runtime.apply_text_command(TextCommand::Launch, us(0.04));
     assert_eq!(runtime.core().state().flight_phase, FlightPhase::Armed);
     assert_eq!(
-        runtime.core_mut().launch(0.04),
+        runtime.core_mut().launch(us(0.04)),
         Err(FlightError::NavigationNotReady)
     );
     pad(&mut runtime);
-    send_control(&mut runtime, FlightPhase::Ascent, 2.001);
+    send_control(&mut runtime, FlightPhase::Ascent, us(2.001));
     assert_eq!(runtime.core().state().flight_phase, FlightPhase::Ascent);
     assert!(runtime.step(sensor(2_010_000)).actuator_command.thrust_norm > 0.0);
 
     let mut text_runtime = Runtime::new();
     pad(&mut text_runtime);
-    text_runtime.apply_text_command(TextCommand::Ready, 2.001);
-    text_runtime.apply_text_command(TextCommand::Arm, 2.002);
-    text_runtime.apply_text_command(TextCommand::Launch, 2.003);
+    text_runtime.apply_text_command(TextCommand::Ready, us(2.001));
+    text_runtime.apply_text_command(TextCommand::Arm, us(2.002));
+    text_runtime.apply_text_command(TextCommand::Launch, us(2.003));
     assert_eq!(
         text_runtime.core().state().flight_phase,
         FlightPhase::Ascent
@@ -213,12 +217,12 @@ fn binary_and_text_launches_share_alignment_and_arming_gate() {
 fn stale_imu_prevents_launch_and_terminates_active_flight() {
     let mut runtime = Runtime::new();
     pad(&mut runtime);
-    runtime.apply_text_command(TextCommand::Ready, 2.001);
-    runtime.apply_text_command(TextCommand::Arm, 2.002);
-    send_control(&mut runtime, FlightPhase::Ascent, 2.10);
+    runtime.apply_text_command(TextCommand::Ready, us(2.001));
+    runtime.apply_text_command(TextCommand::Arm, us(2.002));
+    send_control(&mut runtime, FlightPhase::Ascent, us(2.10));
     assert_eq!(runtime.core().state().flight_phase, FlightPhase::Armed);
     runtime.step(sensor(2_110_000));
-    send_control(&mut runtime, FlightPhase::Ascent, 2.111);
+    send_control(&mut runtime, FlightPhase::Ascent, us(2.111));
     let out = runtime.step(SensorData {
         timestamp_us: 2_161_000,
         ..SensorData::default()
@@ -260,7 +264,7 @@ fn aligned_navigation_can_launch_without_gps_and_accept_descent_throttle() {
         runtime.step_with_gps(&mut sensor(tick * 10_000), None);
     }
     let us = CONFIG.align_window_samples as u64 * 10_000;
-    let now = us as f32 * 1e-6;
+    let now = us;
     assert!(!runtime.core().navigator().status().gps_origin_set);
     runtime.apply_text_command(TextCommand::MissionTetheredHover, now);
     runtime.apply_text_command(TextCommand::Ready, now);
@@ -358,7 +362,7 @@ fn gps_fix_between_telemetry_ticks_is_sent_once_and_never_replayed_into_navigati
             .gps_data
             .is_none()
     );
-    runtime.apply_text_command(TextCommand::ResetEkf, (start + 20_000) as f32 * 1e-6);
+    runtime.apply_text_command(TextCommand::ResetEkf, start + 20_000);
     assert!(runtime.pending_gps.is_none());
 }
 
@@ -367,7 +371,7 @@ fn excessive_tilt_keeps_navigation_telemetry_live_and_actuators_cut_off() {
     let mut runtime = Runtime::new();
     pad(&mut runtime);
     let mut us = CONFIG.align_window_samples as u64 * 10_000;
-    let now = us as f32 * 1e-6;
+    let now = us;
     for command in [
         TextCommand::MissionTetheredHover,
         TextCommand::Ready,
@@ -404,7 +408,7 @@ fn excessive_tilt_keeps_navigation_telemetry_live_and_actuators_cut_off() {
             },
             ..ControlCommand::default()
         },
-        us as f32 * 1e-6,
+        us,
     );
     let mut stamp = previous.sensor_data.timestamp_us;
     for sequence in 2..=6 {

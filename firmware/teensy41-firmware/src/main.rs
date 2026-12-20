@@ -245,11 +245,6 @@ impl HardwareClock {
         self.total_us = self.total_us.wrapping_add(delta as u64);
         self.total_us
     }
-
-    #[inline]
-    fn now_s(&mut self) -> f32 {
-        (self.now_us() as f64 * 1.0e-6) as f32
-    }
 }
 
 fn poll_uart_rx(
@@ -273,7 +268,7 @@ fn poll_uart_rx(
             Some(RxEvent::Byte(byte)) => {
                 if let Some(command) = parser.ingest(byte) {
                     decoded += 1;
-                    runtime.handle_link_command(command, clock.now_s());
+                    runtime.handle_link_command(command, clock.now_us());
                 }
             }
             None => break,

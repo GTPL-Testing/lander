@@ -1,6 +1,6 @@
 use crate::gimbal::{limit_radius, step_towards};
 use crate::state::{
-    ActuatorCommand, ControlLoopState, ControlMode, FlightLimits, FlightPhase, JOG_TIMEOUT_S,
+    ActuatorCommand, ControlLoopState, ControlMode, FlightLimits, FlightPhase, JOG_TIMEOUT_US,
     MAX_TVC_GIMBAL_RAD,
 };
 
@@ -48,14 +48,14 @@ impl Default for ActuatorControllerConfig {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ActuatorController {
     config: ActuatorControllerConfig,
-    landing_ramp_start_s: Option<f32>,
+    landing_ramp_start_us: Option<u64>,
 }
 
 impl ActuatorController {
     pub const fn new(config: ActuatorControllerConfig) -> Self {
         Self {
             config,
-            landing_ramp_start_s: None,
+            landing_ramp_start_us: None,
         }
     }
 
@@ -68,7 +68,7 @@ impl ActuatorController {
     }
 
     pub fn reset(&mut self) {
-        self.landing_ramp_start_s = None;
+        self.landing_ramp_start_us = None;
     }
 
     pub fn update(
@@ -76,10 +76,10 @@ impl ActuatorController {
         state: &mut ControlLoopState,
         candidate_command: Option<ActuatorCommand>,
         limits: &FlightLimits,
-        now_s: f32,
+        now_us: u64,
     ) -> ActuatorCommand {
         if state.flight_terminated {
-            self.landing_ramp_start_s = None;
+            self.landing_ramp_start_us = None;
             state.last_command = ActuatorCommand::default();
             return state.last_command;
         }
@@ -89,11 +89,11 @@ impl ActuatorController {
             && state.control_mode == ControlMode::Jog
         {
             let motors_armed = state.flight_phase == FlightPhase::Armed;
-            self.landing_ramp_start_s = None;
+            self.landing_ramp_start_us = None;
             let cmd = match state.jog_setpoint {
                 Some(jog)
-                    if now_s >= jog.timestamp_s
-                        && (now_s - jog.timestamp_s) <= JOG_TIMEOUT_S
+                    if now_us >= jog.timestamp_us
+                        && (now_us - jog.timestamp_us) <= JOG_TIMEOUT_US
                         && jog.gimbal_rad.iter().all(|v| v.is_finite())
                         && jog.thrust_norm.is_finite()
                         && jog.differential_norm.is_finite() =>
@@ -125,7 +125,7 @@ impl ActuatorController {
 
         // Ready accepts TVC checkout packets, with an unconditional motor cutoff.
         if state.flight_phase == FlightPhase::Ready {
-            self.landing_ramp_start_s = None;
+            self.landing_ramp_start_us = None;
             let target = candidate_command
                 .filter(ActuatorCommand::is_finite)
                 .unwrap_or_default();
@@ -142,7 +142,7 @@ impl ActuatorController {
 
         // Standby, Armed in Auto, and Landed are neutral. Armed motor checks require Jog.
         if !state.flight_phase.is_flying() {
-            self.landing_ramp_start_s = None;
+            self.landing_ramp_start_us = None;
             state.last_command = ActuatorCommand::default();
             return state.last_command;
         }
@@ -163,8 +163,8 @@ impl ActuatorController {
                 && state.flight_phase == FlightPhase::Descent
                 && state.vehicle_state.position_m[2] <= limits.land_altitude_m + 0.02
             {
-                let start_s = *self.landing_ramp_start_s.get_or_insert(now_s);
-                let elapsed_s = (now_s - start_s).max(0.0);
+                let start_us = *self.landing_ramp_start_us.get_or_insert(now_us);
+                let elapsed_s = crate::state::elapsed_s(start_us, now_us);
                 let scale = if self.config.landing_ramp_down_s > 1.0e-6 {
                     (1.0 - elapsed_s / self.config.landing_ramp_down_s).clamp(0.0, 1.0)
                 } else {
@@ -172,7 +172,7 @@ impl ActuatorController {
                 };
                 target_thrust *= scale;
             } else {
-                self.landing_ramp_start_s = None;
+                self.landing_ramp_start_us = None;
             }
 
             let delta_thrust = (target_thrust - state.last_command.thrust_norm).clamp(
@@ -244,7 +244,7 @@ mod tests {
                             ..ActuatorCommand::default()
                         }),
                         &FlightLimits::default(),
-                        1.0,
+                        1_000_000,
                     );
                     let [x, y] = out.gimbal_rad;
                     assert!(libm::sqrtf(x * x + y * y) <= radius + 1e-6);

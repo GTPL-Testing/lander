@@ -1,9 +1,10 @@
 use crate::actuator::{ActuatorController, ActuatorControllerConfig};
 use crate::scheduler::Scheduler;
 use crate::state::{
-    ActuatorCommand, ControlLoopState, ControlMode, DEFAULT_MPC_STEP_DT_S, FlightError,
-    FlightLimits, FlightPhase, IMU_TIMEOUT_US, JogSetpoint, MAX_TVC_GIMBAL_RAD, MPC_HORIZON_STEPS,
-    MissionMode, MpcCommandSequence, SensorData, TerminationReason, VehicleState,
+    ActuatorCommand, ControlLoopState, ControlMode, DEFAULT_MPC_STEP_DT_US, FlightError,
+    FlightLimits, FlightPhase, IMU_TIMEOUT_US, JOG_TIMEOUT_US, JogSetpoint, MAX_TVC_GIMBAL_RAD,
+    MPC_HORIZON_STEPS, MissionMode, MpcCommandSequence, SensorData, TerminationReason,
+    VehicleState, elapsed_s,
 };
 use crate::traits::{Controller, GuidancePlanner, Navigator};
 
@@ -86,10 +87,7 @@ where
 
     /// Restart navigation on the pad without changing the mission, clock,
     /// configuration, or flight termination latch. Never reset during flight.
-    pub fn reset_navigation(&mut self, now_s: f32) -> Result<(), FlightError> {
-        if !now_s.is_finite() || now_s < 0.0 {
-            return Err(FlightError::NonFiniteInput);
-        }
+    pub fn reset_navigation(&mut self, now_us: u64) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
@@ -109,13 +107,13 @@ where
             dry_mass_kg: self.state.vehicle_state.dry_mass_kg,
             ..VehicleState::default()
         };
-        self.state.last_navigation_update_s = 0.0;
-        self.state.last_position_update_s = 0.0;
+        self.state.last_navigation_update_us = None;
+        self.state.last_position_update_us = None;
         self.last_imu_update_us = None;
         self.mpc_sequence = None;
         self.state.active_mpc_horizon_index = 0;
         self.state.last_command = ActuatorCommand::default();
-        self.state.last_command_update_s = now_s;
+        self.state.last_command_update_us = now_us;
         self.state.jog_setpoint = None;
         self.actuator_controller.reset();
         Ok(())
@@ -213,7 +211,7 @@ where
         gimbal_rad: [f32; 2],
         thrust_norm: f32,
         differential_norm: f32,
-        now_s: f32,
+        now_us: u64,
     ) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
@@ -230,7 +228,6 @@ where
             || !gimbal_rad[1].is_finite()
             || !thrust_norm.is_finite()
             || !differential_norm.is_finite()
-            || !now_s.is_finite()
         {
             return Err(FlightError::NonFiniteInput);
         }
@@ -247,7 +244,7 @@ where
             } else {
                 0.0
             },
-            timestamp_s: now_s,
+            timestamp_us: now_us,
         });
         Ok(())
     }
@@ -255,14 +252,14 @@ where
     /// Step 1 of the prelaunch sequence (`ready -> arm -> launch`):
     /// Transitions from `Standby` (or `Landed`) to `Ready`, starting in `Auto`.
     /// TVC checkout is allowed in Ready; motor output requires Armed.
-    pub fn ready(&mut self, now_s: f32) -> Result<(), FlightError> {
+    pub fn ready(&mut self, now_us: u64) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
         match self.state.flight_phase {
             FlightPhase::Standby | FlightPhase::Landed => {
                 let from = self.state.flight_phase;
-                self.on_transition(from, FlightPhase::Ready, now_s);
+                self.on_transition(from, FlightPhase::Ready, now_us);
                 Ok(())
             }
             _ => Err(FlightError::InvalidPhaseTransition {
@@ -274,7 +271,7 @@ where
 
     /// Step 2 of the prelaunch sequence (`ready -> arm -> launch`):
     /// Transitions from `Ready` to `Armed` when in `ControlMode::Auto`.
-    pub fn arm(&mut self, now_s: f32) -> Result<(), FlightError> {
+    pub fn arm(&mut self, now_us: u64) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
@@ -287,19 +284,19 @@ where
         if self.state.control_mode != ControlMode::Auto {
             return Err(FlightError::InvalidControlMode);
         }
-        self.on_transition(FlightPhase::Ready, FlightPhase::Armed, now_s);
+        self.on_transition(FlightPhase::Ready, FlightPhase::Armed, now_us);
         Ok(())
     }
 
     /// Disarms the vehicle from `Ready` or `Armed` back to `Standby`.
-    pub fn disarm(&mut self, now_s: f32) -> Result<(), FlightError> {
+    pub fn disarm(&mut self, now_us: u64) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
         match self.state.flight_phase {
             FlightPhase::Ready | FlightPhase::Armed => {
                 let from = self.state.flight_phase;
-                self.on_transition(from, FlightPhase::Standby, now_s);
+                self.on_transition(from, FlightPhase::Standby, now_us);
                 Ok(())
             }
             _ => Err(FlightError::InvalidPhaseTransition {
@@ -313,7 +310,7 @@ where
     /// Transitions from `Armed` into active flight:
     /// - `MissionMode::Standard`: `Armed -> Ascent` (regular `Ascent -> Hover -> Descent` mission)
     /// - `MissionMode::TetheredHover`: `Armed -> Hover` (hover-only mission for tethered testing)
-    pub fn launch(&mut self, now_s: f32) -> Result<(), FlightError> {
+    pub fn launch(&mut self, now_us: u64) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
@@ -330,29 +327,27 @@ where
         if self.state.control_mode != ControlMode::Auto {
             return Err(FlightError::InvalidControlMode);
         }
-        let now_us = (now_s as f64 * 1.0e6) as u64;
-        if !now_s.is_finite()
-            || !self.navigator.is_ready()
+        if !self.navigator.is_ready()
             || self
                 .last_imu_update_us
                 .is_none_or(|last| now_us < last || now_us - last >= IMU_TIMEOUT_US)
         {
             return Err(FlightError::NavigationNotReady);
         }
-        self.state.last_command_update_s = now_s;
-        self.on_transition(FlightPhase::Armed, target_phase, now_s);
+        self.state.last_command_update_us = now_us;
+        self.on_transition(FlightPhase::Armed, target_phase, now_us);
         Ok(())
     }
 
     /// Transitions from `Ascent` or `Hover` into `Descent`.
-    pub fn land(&mut self, now_s: f32) -> Result<(), FlightError> {
+    pub fn land(&mut self, now_us: u64) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
         match self.state.flight_phase {
             FlightPhase::Ascent | FlightPhase::Hover => {
                 let from = self.state.flight_phase;
-                self.on_transition(from, FlightPhase::Descent, now_s);
+                self.on_transition(from, FlightPhase::Descent, now_us);
                 Ok(())
             }
             FlightPhase::Descent => Ok(()),
@@ -364,7 +359,7 @@ where
     }
 
     /// Operator phase override (`Hover` or `Descent` while in flight), matching `Lander/src/fsm/mod.rs`.
-    pub fn command_phase(&mut self, phase: FlightPhase, now_s: f32) -> Result<(), FlightError> {
+    pub fn command_phase(&mut self, phase: FlightPhase, now_us: u64) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
@@ -381,12 +376,12 @@ where
             });
         }
         let from = self.state.flight_phase;
-        self.on_transition(from, phase, now_s);
+        self.on_transition(from, phase, now_us);
         Ok(())
     }
 
     /// Operator abort: latches `flight_terminated` and immediately zeroes all actuator commands.
-    pub fn abort(&mut self, _now_s: f32) {
+    pub fn abort(&mut self, _now_us: u64) {
         if self.state.flight_terminated {
             return;
         }
@@ -394,20 +389,20 @@ where
     }
 
     /// Monoprop `"kill"` command: returns to `Standby`, clears pending MPC commands, and zeroes outputs.
-    pub fn kill(&mut self, now_s: f32) {
+    pub fn kill(&mut self, now_us: u64) {
         let from = self.state.flight_phase;
         self.mpc_sequence = None;
         self.actuator_controller.reset();
         self.state.flight_terminated = false;
         self.state.termination_reason = None;
         self.state.last_command = ActuatorCommand::default();
-        self.state.last_command_update_s = now_s;
+        self.state.last_command_update_us = now_us;
         self.state.active_mpc_horizon_index = 0;
-        self.on_transition(from, FlightPhase::Standby, now_s);
+        self.on_transition(from, FlightPhase::Standby, now_us);
     }
 
     /// Binary and text commands use the same phase transitions and launch gate.
-    pub fn request_phase(&mut self, phase: FlightPhase, now_s: f32) -> Result<(), FlightError> {
+    pub fn request_phase(&mut self, phase: FlightPhase, now_us: u64) -> Result<(), FlightError> {
         if self.state.flight_terminated {
             return Err(FlightError::FlightTerminated);
         }
@@ -415,19 +410,19 @@ where
             return Ok(());
         }
         match phase {
-            FlightPhase::Standby => self.disarm(now_s),
-            FlightPhase::Ready => self.ready(now_s),
-            FlightPhase::Armed => self.arm(now_s),
+            FlightPhase::Standby => self.disarm(now_us),
+            FlightPhase::Ready => self.ready(now_us),
+            FlightPhase::Armed => self.arm(now_us),
             FlightPhase::Ascent if self.state.mission_mode == MissionMode::Standard => {
-                self.launch(now_s)
+                self.launch(now_us)
             }
             FlightPhase::Hover
                 if self.state.flight_phase == FlightPhase::Armed
                     && self.state.mission_mode == MissionMode::TetheredHover =>
             {
-                self.launch(now_s)
+                self.launch(now_us)
             }
-            FlightPhase::Hover | FlightPhase::Descent => self.command_phase(phase, now_s),
+            FlightPhase::Hover | FlightPhase::Descent => self.command_phase(phase, now_us),
             _ => Err(FlightError::InvalidPhaseTransition {
                 from: self.state.flight_phase,
                 to: phase,
@@ -447,14 +442,14 @@ where
         self.guidance_authority = authority;
     }
 
-    pub fn set_external_command(&mut self, command: ActuatorCommand, now_s: f32) {
+    pub fn set_external_command(&mut self, command: ActuatorCommand, now_us: u64) {
         if !command.is_finite() {
             return;
         }
         let sequence = MpcCommandSequence {
             seq_id: 0,
-            received_at_s: now_s,
-            step_dt_s: DEFAULT_MPC_STEP_DT_S,
+            received_at_us: now_us,
+            step_dt_us: DEFAULT_MPC_STEP_DT_US,
             thrust_seq: [command.thrust_norm; MPC_HORIZON_STEPS],
             gimbal_theta_seq: [command.gimbal_rad[0]; MPC_HORIZON_STEPS],
             gimbal_phi_seq: [command.gimbal_rad[1]; MPC_HORIZON_STEPS],
@@ -467,12 +462,12 @@ where
         if !sequence.is_finite() {
             return;
         }
-        self.state.last_command_update_s = sequence.received_at_s;
+        self.state.last_command_update_us = sequence.received_at_us;
         self.state.active_mpc_horizon_index = 0;
         self.mpc_sequence = Some(sequence);
     }
 
-    pub fn clear_external_command(&mut self, _now_s: f32) {
+    pub fn clear_external_command(&mut self, _now_us: u64) {
         self.mpc_sequence = None;
         self.state.active_mpc_horizon_index = 0;
         // Do not force self.state.last_command = ActuatorCommand::default() here,
@@ -488,9 +483,9 @@ where
         self.actuator_controller.reset();
     }
 
-    fn on_transition(&mut self, _from: FlightPhase, to: FlightPhase, now_s: f32) {
+    fn on_transition(&mut self, _from: FlightPhase, to: FlightPhase, now_us: u64) {
         self.state.flight_phase = to;
-        self.state.last_state_time_s = now_s;
+        self.state.last_state_time_us = now_us;
         self.state.control_mode = ControlMode::Auto;
         self.state.jog_setpoint = None;
         if !to.is_flying() {
@@ -501,7 +496,7 @@ where
         self.controller.set_flight_phase(to);
     }
 
-    fn next_phase(&self, now_s: f32) -> FlightPhase {
+    fn next_phase(&self, now_us: u64) -> FlightPhase {
         let current_alt_m = self.state.vehicle_state.position_m[2];
         let goal_alt_m = self.goal_m[2];
 
@@ -511,8 +506,9 @@ where
                 self.state.flight_phase,
                 FlightPhase::Ascent | FlightPhase::Hover
             )
-            && self.state.last_position_update_s > 0.0
-            && (now_s - self.state.last_position_update_s) > self.limits.position_denial_descent_s
+            && self.state.last_position_update_us.is_some_and(|last| {
+                elapsed_s(last, now_us) > self.limits.position_denial_descent_s
+            })
         {
             return FlightPhase::Descent;
         }
@@ -534,7 +530,8 @@ where
                 // In Standard mission mode, transition from Hover -> Descent once hover_duration_s elapses.
                 MissionMode::Standard => {
                     if self.limits.hover_duration_s > 0.0
-                        && (now_s - self.state.last_state_time_s) >= self.limits.hover_duration_s
+                        && elapsed_s(self.state.last_state_time_us, now_us)
+                            >= self.limits.hover_duration_s
                     {
                         FlightPhase::Descent
                     } else {
@@ -544,7 +541,7 @@ where
             },
             FlightPhase::Descent => {
                 let vertical_speed_mps = self.state.vehicle_state.velocity_mps[2].abs();
-                let descent_time_s = now_s - self.state.last_state_time_s;
+                let descent_time_s = elapsed_s(self.state.last_state_time_us, now_us);
                 if descent_time_s >= 0.5
                     && current_alt_m <= self.limits.land_altitude_m
                     && vertical_speed_mps < 0.25
@@ -564,7 +561,7 @@ where
     fn check_flight_termination(
         &self,
         sensor_data: &SensorData,
-        now_s: f32,
+        now_us: u64,
     ) -> Option<TerminationReason> {
         if !self.state.flight_phase.is_flying() {
             return None;
@@ -579,10 +576,9 @@ where
 
         if self.control_authority == ControlAuthority::Onboard
             && !sensor_data.has_position_measurement()
-            && self.state.last_position_update_s > 0.0
+            && let Some(last) = self.state.last_position_update_us
         {
-            let elapsed_s = now_s - self.state.last_position_update_s;
-            if elapsed_s > self.limits.position_denial_terminate_s {
+            if elapsed_s(last, now_us) > self.limits.position_denial_terminate_s {
                 return Some(TerminationReason::PositionTimeout);
             }
         }
@@ -597,7 +593,7 @@ where
     }
 
     pub fn step(&mut self, mut sensor_data: SensorData) -> StepOutput {
-        let now_s = sensor_data.timestamp_s();
+        let now_us = sensor_data.timestamp_us;
         // Disabled GPS must not reach navigation or keep position-denial timers alive.
         if !crate::config::CONFIG.gps_enabled {
             sensor_data.gps_data = None;
@@ -613,12 +609,12 @@ where
             self.last_imu_update_us = Some(sensor_data.timestamp_us);
         }
 
-        if self.state.start_time_s == 0.0 && now_s > 0.0 {
-            self.state.start_time_s = now_s;
+        if self.state.start_time_us.is_none() {
+            self.state.start_time_us = Some(now_us);
         }
 
         if sensor_data.has_position_measurement() {
-            self.state.last_position_update_s = now_s;
+            self.state.last_position_update_us = Some(now_us);
         }
 
         // Samples already have acquisition timestamps. Always deliver each tick;
@@ -626,17 +622,17 @@ where
         {
             let dt_s = self
                 .scheduler
-                .sensor_dt(self.state.last_sensor_update_s, now_s);
+                .sensor_dt(self.state.last_sensor_update_us, now_us);
             let in_prelaunch = self.state.flight_phase.is_prelaunch()
                 && self.state.control_mode == ControlMode::Auto;
 
             if let Some(vehicle_state) = self.navigator.update(&sensor_data, dt_s, in_prelaunch) {
                 self.state.vehicle_state = vehicle_state;
                 self.state.sensor_fusion_state = self.navigator.get_state_vector();
-                self.state.last_navigation_update_s = now_s;
+                self.state.last_navigation_update_us = Some(now_us);
             }
 
-            self.state.last_sensor_update_s = now_s;
+            self.state.last_sensor_update_us = Some(now_us);
         }
 
         // Termination cuts actuation, not sensing. Keep the estimator and its
@@ -651,7 +647,7 @@ where
             };
         }
 
-        if let Some(reason) = self.check_flight_termination(&sensor_data, now_s) {
+        if let Some(reason) = self.check_flight_termination(&sensor_data, now_us) {
             self.terminate(reason);
             return StepOutput {
                 state: self.state.vehicle_state,
@@ -663,25 +659,25 @@ where
         }
 
         let old_phase = self.state.flight_phase;
-        let new_phase = self.next_phase(now_s);
+        let new_phase = self.next_phase(now_us);
         if new_phase != old_phase {
-            self.on_transition(old_phase, new_phase, now_s);
+            self.on_transition(old_phase, new_phase, now_us);
         }
 
         if self
             .scheduler
-            .guidance_due(self.state.last_guidance_update_s, now_s)
+            .guidance_due(self.state.last_guidance_update_us, now_us)
         {
             if self.guidance_authority == GuidanceAuthority::Onboard {
                 self.guidance
-                    .update(&self.state.vehicle_state, self.state.flight_phase, now_s);
+                    .update(&self.state.vehicle_state, self.state.flight_phase, now_us);
             }
-            self.state.last_guidance_update_s = now_s;
+            self.state.last_guidance_update_us = Some(now_us);
         }
 
         let control_due = self
             .scheduler
-            .control_due(self.state.last_control_update_s, now_s);
+            .control_due(self.state.last_control_update_us, now_us);
         let in_jog = matches!(
             self.state.flight_phase,
             FlightPhase::Ready | FlightPhase::Armed
@@ -695,10 +691,10 @@ where
                     self.mpc_sequence
                         .as_ref()
                         .filter(|seq| {
-                            now_s >= seq.received_at_s
-                                && now_s - seq.received_at_s <= crate::state::JOG_TIMEOUT_S
+                            now_us >= seq.received_at_us
+                                && now_us - seq.received_at_us <= JOG_TIMEOUT_US
                         })
-                        .map(|seq| seq.command_at(now_s).1)
+                        .map(|seq| seq.command_at(now_us).1)
                 } else {
                     None
                 }
@@ -707,7 +703,10 @@ where
             } else {
                 match self.control_authority {
                     ControlAuthority::Onboard => {
-                        let dt_s = (now_s - self.state.last_control_update_s).max(1.0e-3);
+                        let dt_s = self
+                            .state
+                            .last_control_update_us
+                            .map_or(1.0e-3, |last| elapsed_s(last, now_us).max(1.0e-3));
                         Some(self.controller.update(
                             &self.state.vehicle_state,
                             self.state.flight_phase,
@@ -716,7 +715,7 @@ where
                     }
                     ControlAuthority::External => {
                         if let Some(seq) = &self.mpc_sequence {
-                            let (idx, mut cmd) = seq.command_at(now_s);
+                            let (idx, mut cmd) = seq.command_at(now_us);
                             self.state.active_mpc_horizon_index = idx;
                             cmd.body_rate_cmd_rps = self.state.last_command.body_rate_cmd_rps;
                             Some(cmd)
@@ -731,11 +730,11 @@ where
                 &mut self.state,
                 candidate_command,
                 &self.limits,
-                now_s,
+                now_us,
             );
 
             if control_due {
-                self.state.last_control_update_s = now_s;
+                self.state.last_control_update_us = Some(now_us);
             }
         }
 
@@ -780,6 +779,10 @@ mod tests {
         }
     }
 
+    fn us(seconds: f32) -> u64 {
+        (seconds as f64 * 1.0e6).round() as u64
+    }
+
     fn make_core() -> FlightCore<TestNavigator, DummyGuidance, SafetyController> {
         let mut core = FlightCore::new(
             Scheduler::new(100.0, 10.0, 50.0),
@@ -793,7 +796,7 @@ mod tests {
 
     fn nominal_sensor(now_s: f32, z_m: f32) -> SensorData {
         SensorData {
-            timestamp_us: (now_s as f64 * 1e6) as u64,
+            timestamp_us: us(now_s),
             imu_data: Some(ImuData {
                 accel_mps2: [0.0, 0.0, 9.80665],
                 gyro_rps: [0.0, 0.0, 0.0],
@@ -811,21 +814,21 @@ mod tests {
     fn gps_freshness_and_velocity_respect_compiled_enable_switch() {
         let mut core = make_core();
         core.step(nominal_sensor(1.0, 0.3));
-        let last_position = core.state().last_position_update_s;
+        let last_position = core.state().last_position_update_us;
         let mut gps_only = nominal_sensor(1.01, 0.3);
         gps_only.lidar_range_m = None;
         gps_only.gps_data = Some([1.0, 2.0, 3.0]);
         gps_only.gps_velocity_mps = Some([4.0, 5.0, 6.0]);
         let out = core.step(gps_only);
         if crate::config::CONFIG.gps_enabled {
-            assert!(core.state().last_position_update_s > last_position);
+            assert!(core.state().last_position_update_us > last_position);
             assert_eq!(out.state.velocity_mps, [4.0, 5.0, 6.0]);
         } else {
-            assert_eq!(core.state().last_position_update_s, last_position);
+            assert_eq!(core.state().last_position_update_us, last_position);
             assert_eq!(out.state.velocity_mps, [0.0; 3]);
         }
         core.step(nominal_sensor(1.02, 0.3));
-        assert!(core.state().last_position_update_s > last_position);
+        assert!(core.state().last_position_update_us > last_position);
     }
 
     #[test]
@@ -836,14 +839,14 @@ mod tests {
 
         // Cannot arm or launch directly from Standby (must go Ready -> Armed -> Launch)
         assert_eq!(
-            core.arm(0.05),
+            core.arm(us(0.05)),
             Err(FlightError::InvalidPhaseTransition {
                 from: FlightPhase::Standby,
                 to: FlightPhase::Armed,
             })
         );
         assert_eq!(
-            core.launch(0.05),
+            core.launch(us(0.05)),
             Err(FlightError::InvalidPhaseTransition {
                 from: FlightPhase::Standby,
                 to: FlightPhase::Ascent,
@@ -851,19 +854,19 @@ mod tests {
         );
 
         // Ready -> Armed -> Launch -> Ascent -> Hover -> Descent -> Landed
-        assert_eq!(core.ready(0.08), Ok(()));
+        assert_eq!(core.ready(us(0.08)), Ok(()));
         assert_eq!(core.state().flight_phase, FlightPhase::Ready);
 
         // Cannot launch from Ready without arming first
         assert_eq!(
-            core.launch(0.09),
+            core.launch(us(0.09)),
             Err(FlightError::InvalidPhaseTransition {
                 from: FlightPhase::Ready,
                 to: FlightPhase::Ascent,
             })
         );
 
-        assert_eq!(core.arm(0.1), Ok(()));
+        assert_eq!(core.arm(us(0.1)), Ok(()));
         assert_eq!(core.state().flight_phase, FlightPhase::Armed);
 
         // External commands while Armed must still be gated to zero
@@ -873,14 +876,14 @@ mod tests {
                 gimbal_rad: [0.1, -0.1],
                 body_rate_cmd_rps: [0.0; 3],
             },
-            0.1,
+            us(0.1),
         );
         let out = core.step(nominal_sensor(0.1, 0.0));
         assert_eq!(out.actuator_command.thrust_norm, 0.0);
         assert_eq!(out.actuator_command.gimbal_rad, [0.0, 0.0]);
 
         core.step(nominal_sensor(0.2 - 0.001, 0.0));
-        assert_eq!(core.launch(0.2), Ok(()));
+        assert_eq!(core.launch(us(0.2)), Ok(()));
         assert_eq!(core.state().flight_phase, FlightPhase::Ascent);
 
         // Reach goal altitude (default 1.0 m) -> transitions to Hover
@@ -928,11 +931,11 @@ mod tests {
         assert_eq!(core.set_mission_mode(MissionMode::TetheredHover), Ok(()));
         assert_eq!(core.mission_mode(), MissionMode::TetheredHover);
 
-        assert_eq!(core.ready(0.1), Ok(()));
-        assert_eq!(core.arm(0.2), Ok(()));
+        assert_eq!(core.ready(us(0.1)), Ok(()));
+        assert_eq!(core.arm(us(0.2)), Ok(()));
         // In TetheredHover mode, launch transitions Armed -> Hover directly
         core.step(nominal_sensor(0.3 - 0.001, 0.0));
-        assert_eq!(core.launch(0.3), Ok(()));
+        assert_eq!(core.launch(us(0.3)), Ok(()));
         assert_eq!(core.state().flight_phase, FlightPhase::Hover);
 
         core.set_external_command(
@@ -941,7 +944,7 @@ mod tests {
                 gimbal_rad: [0.05, -0.05],
                 body_rate_cmd_rps: [0.0; 3],
             },
-            0.3,
+            us(0.3),
         );
 
         // Even well past hover_duration_s (default 10.0s), TetheredHover stays in Hover
@@ -950,7 +953,7 @@ mod tests {
         assert!(out.actuator_command.thrust_norm > 0.0);
 
         // Explicit land command transitions Hover -> Descent
-        assert_eq!(core.land(25.1), Ok(()));
+        assert_eq!(core.land(us(25.1)), Ok(()));
         assert_eq!(core.state().flight_phase, FlightPhase::Descent);
     }
 
@@ -966,10 +969,10 @@ mod tests {
             });
 
         assert_eq!(core.set_mission_mode(MissionMode::TetheredHover), Ok(()));
-        assert_eq!(core.ready(0.8), Ok(()));
-        assert_eq!(core.arm(0.9), Ok(()));
+        assert_eq!(core.ready(us(0.8)), Ok(()));
+        assert_eq!(core.arm(us(0.9)), Ok(()));
         core.step(nominal_sensor(1.0 - 0.001, 0.0));
-        assert_eq!(core.launch(1.0), Ok(()));
+        assert_eq!(core.launch(us(1.0)), Ok(()));
         assert_eq!(core.state().flight_phase, FlightPhase::Hover);
 
         let mut thrust_seq = [0.0; MPC_HORIZON_STEPS];
@@ -983,8 +986,8 @@ mod tests {
 
         core.set_mpc_sequence(MpcCommandSequence {
             seq_id: 42,
-            received_at_s: 1.0,
-            step_dt_s: 0.1,
+            received_at_us: us(1.0),
+            step_dt_us: 100_000,
             thrust_seq,
             gimbal_theta_seq: theta_seq,
             gimbal_phi_seq: phi_seq,
@@ -1019,9 +1022,9 @@ mod tests {
             core.set_control_mode(ControlMode::Jog),
             Err(FlightError::InvalidControlMode)
         );
-        core.ready(0.9).unwrap();
+        core.ready(us(0.9)).unwrap();
         assert_eq!(core.set_control_mode(ControlMode::Jog), Ok(()));
-        assert_eq!(core.set_jog([0.2, -0.2], 0.35, 0.8, 1.0), Ok(()));
+        assert_eq!(core.set_jog([0.2, -0.2], 0.35, 0.8, us(1.0)), Ok(()));
 
         // Within 0.5s deadman window
         let out_active = core.step(nominal_sensor(1.2, 0.0));
@@ -1041,18 +1044,18 @@ mod tests {
     fn motor_jog_requires_armed_and_disarm_kill_abort_cut_output() {
         for stop in 0..3 {
             let mut core = make_core();
-            core.ready(0.8).unwrap();
-            core.arm(0.9).unwrap();
+            core.ready(us(0.8)).unwrap();
+            core.arm(us(0.9)).unwrap();
             core.set_control_mode(ControlMode::Jog).unwrap();
-            core.set_jog([0.1, -0.1], 0.35, 0.2, 1.0).unwrap();
-            assert_eq!(core.launch(1.01), Err(FlightError::InvalidControlMode));
+            core.set_jog([0.1, -0.1], 0.35, 0.2, us(1.0)).unwrap();
+            assert_eq!(core.launch(us(1.01)), Err(FlightError::InvalidControlMode));
             let active = core.step(nominal_sensor(1.1, 0.3));
             assert_eq!(active.actuator_command.thrust_norm, 0.35);
             assert_eq!(
                 core.step(nominal_sensor(1.6, 0.3)).actuator_command,
                 ActuatorCommand::default()
             );
-            core.set_jog([0.1, -0.1], 0.35, 0.2, 1.61).unwrap();
+            core.set_jog([0.1, -0.1], 0.35, 0.2, us(1.61)).unwrap();
             assert!(
                 core.step(nominal_sensor(1.62, 0.3))
                     .actuator_command
@@ -1060,9 +1063,9 @@ mod tests {
                     > 0.0
             );
             match stop {
-                0 => core.disarm(1.63).unwrap(),
-                1 => core.kill(1.63),
-                _ => core.abort(1.63),
+                0 => core.disarm(us(1.63)).unwrap(),
+                1 => core.kill(us(1.63)),
+                _ => core.abort(us(1.63)),
             }
             assert_eq!(
                 core.step(nominal_sensor(1.64, 0.3)).actuator_command,
@@ -1094,7 +1097,7 @@ mod tests {
                         gimbal_rad: [0.1, -0.1],
                         thrust_norm: 1.0,
                         differential_norm: 1.0,
-                        timestamp_s: 1.0,
+                        timestamp_us: us(1.0),
                     }),
                     ..ControlLoopState::default()
                 };
@@ -1106,7 +1109,7 @@ mod tests {
                         body_rate_cmd_rps: [1.0; 3],
                     }),
                     &FlightLimits::default(),
-                    1.1,
+                    us(1.1),
                 );
                 assert_eq!(output.thrust_norm, 0.0);
                 assert_eq!(output.body_rate_cmd_rps, [0.0; 3]);
@@ -1125,10 +1128,10 @@ mod tests {
     #[test]
     fn safety_termination_on_missing_imu() {
         let mut core = make_core();
-        assert_eq!(core.ready(0.8), Ok(()));
-        assert_eq!(core.arm(0.9), Ok(()));
+        assert_eq!(core.ready(us(0.8)), Ok(()));
+        assert_eq!(core.arm(us(0.9)), Ok(()));
         core.step(nominal_sensor(1.0 - 0.001, 0.0));
-        assert_eq!(core.launch(1.0), Ok(()));
+        assert_eq!(core.launch(us(1.0)), Ok(()));
 
         let mut bad_sensor = nominal_sensor(1.05, 1.5);
         bad_sensor.imu_data = None;
@@ -1144,21 +1147,21 @@ mod tests {
     fn imu_gap_recovers_but_persistent_loss_latches_termination() {
         let mut core = make_core();
         core.set_mission_mode(MissionMode::TetheredHover).unwrap();
-        core.ready(0.8).unwrap();
-        core.arm(0.9).unwrap();
+        core.ready(us(0.8)).unwrap();
+        core.arm(us(0.9)).unwrap();
         core.step(nominal_sensor(0.999, 0.0));
-        core.launch(1.0).unwrap();
+        core.launch(us(1.0)).unwrap();
         core.set_external_command(
             ActuatorCommand {
                 thrust_norm: 0.4,
                 ..ActuatorCommand::default()
             },
-            1.0,
+            us(1.0),
         );
         assert!(!core.step(nominal_sensor(1.01, 0.8)).terminated);
 
         let missing = |timestamp_s: f32| SensorData {
-            timestamp_us: (timestamp_s as f64 * 1e6) as u64,
+            timestamp_us: us(timestamp_s),
             ..SensorData::default()
         };
         assert!(!core.step(missing(1.02)).terminated);

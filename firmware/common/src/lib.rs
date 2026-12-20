@@ -6,8 +6,8 @@ mod esc_test;
 pub use esc_test::{EscTestPhase, EscTestTelemetry};
 
 pub use monoprop_flight_core::state::{
-    ActuatorCommand, ControlLoopState, ControlMode, DEFAULT_MPC_STEP_DT_S, FlightError,
-    FlightLimits, FlightPhase, ImuData, JOG_TIMEOUT_S, JogSetpoint, MAX_TVC_GIMBAL_DEG,
+    ActuatorCommand, ControlLoopState, ControlMode, DEFAULT_MPC_STEP_DT_US, FlightError,
+    FlightLimits, FlightPhase, ImuData, JOG_TIMEOUT_US, JogSetpoint, MAX_TVC_GIMBAL_DEG,
     MAX_TVC_GIMBAL_RAD, MPC_HORIZON_STEPS, MissionMode, MpcCommandSequence, SensorData,
     TerminationReason, VehicleState,
 };
@@ -114,14 +114,14 @@ impl LegacyGroundCommand {
         }
     }
 
-    pub fn to_mpc_sequence(&self, received_at_s: f32, step_dt_s: f32) -> MpcCommandSequence {
+    pub fn to_mpc_sequence(&self, received_at_us: u64, step_dt_us: u64) -> MpcCommandSequence {
         MpcCommandSequence {
             seq_id: self.seq_id,
-            received_at_s,
-            step_dt_s: if step_dt_s.is_finite() && step_dt_s > 0.0 {
-                step_dt_s
+            received_at_us,
+            step_dt_us: if step_dt_us > 0 {
+                step_dt_us
             } else {
-                DEFAULT_MPC_STEP_DT_S
+                DEFAULT_MPC_STEP_DT_US
             },
             thrust_seq: self.thrust_seq,
             gimbal_theta_seq: self.gimbal_theta_seq,
@@ -129,8 +129,8 @@ impl LegacyGroundCommand {
         }
     }
 
-    pub fn to_default_mpc_sequence(&self, received_at_s: f32) -> MpcCommandSequence {
-        self.to_mpc_sequence(received_at_s, DEFAULT_MPC_STEP_DT_S)
+    pub fn to_default_mpc_sequence(&self, received_at_us: u64) -> MpcCommandSequence {
+        self.to_mpc_sequence(received_at_us, DEFAULT_MPC_STEP_DT_US)
     }
 }
 
@@ -166,8 +166,8 @@ mod tests {
         cmd.thrust_seq[4] = 0.75;
         assert!(cmd.is_valid());
 
-        let seq = cmd.to_default_mpc_sequence(2.0);
-        let (idx, act) = seq.command_at(2.42);
+        let seq = cmd.to_default_mpc_sequence(2_000_000);
+        let (idx, act) = seq.command_at(2_420_000);
         assert_eq!(idx, 4);
         assert!((act.thrust_norm - 0.75).abs() < 1.0e-6);
         assert!((act.gimbal_rad[0] - 0.05).abs() < 1.0e-6);

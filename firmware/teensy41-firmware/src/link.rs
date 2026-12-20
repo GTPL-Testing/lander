@@ -109,12 +109,12 @@ impl<const N: usize> CommandParser<N> {
     }
 
     #[inline]
-    pub fn ingest_at(&mut self, byte: u8, _now_s: f32) -> Option<LinkCommand> {
+    pub fn ingest_at(&mut self, byte: u8, _now_us: u64) -> Option<LinkCommand> {
         self.ingest(byte)
     }
 
     #[inline]
-    pub fn poll_idle(&mut self, _now_s: f32) -> Option<LinkCommand> {
+    pub fn poll_idle(&mut self, _now_us: u64) -> Option<LinkCommand> {
         None
     }
 
