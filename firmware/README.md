@@ -1,12 +1,190 @@
-# monoprop-prototype-software
+# Monoprop flight firmware
 
-Prototype embedded Rust workspace for the Monoprop flight computer.
+Embedded Rust workspace for the Monoprop prototype flight computer (Teensy 4.1),
+plus the ESP32 Wi-Fi bridge and a host-side telemetry monitor. This directory
+was imported from the `monoprop-test1-prototype` branch with its history.
 
 ## What is here
 
-- `common/`: shared transport packet types used by onboard firmware and future ground tooling.
-- `flight-core/`: embedded control-loop core with `Lander`-style state, scheduler, navigator, and controller contracts.
-- `teensy41-firmware/`: Teensy 4.1 runtime with BMI323/VL53L1 readout, dual ESC/TVC outputs, UART telemetry/commands, and flight-state interlocks.
+- `common/`: shared packet types and the link framing (`common/src/wire.rs`:
+  postcard + CRC-16 + COBS) used by the firmware, the telemetry monitor and
+  ground tools.
+- `flight-core/`: `no_std` flight logic: phase state machine, ES-EKF navigator,
+  actuator safety layer, link-loss fallback. Parameters live in
+  `flight-core/config/monoprop.toml` and are compiled in by `build.rs`.
+- `teensy41-firmware/`: Teensy 4.1 runtime: BMI323 IMU, M10 GPS, (disabled)
+  VL53L1 lidar, dual ESC and TVC servo PWM, ESP32 UART link, panic handler and
+  watchdog, plus bench smoke-test binaries under `src/bin/`.
+- `esp32-bridge/`: PlatformIO project for the Adafruit Feather ESP32 that
+  forwards UART frames to and from the ground station over UDP, and
+  `esp32-bridge/telemetry-monitor/`, a host tool that decodes telemetry.
+- `docs/`, `tools/`: datasheet notes and bench scripts (TVC trim tuning).
+
+## Quick start: test, build, flash
+
+```bash
+cd firmware
+cargo test -p monoprop-flight-core -p monoprop-common
+cargo test -p monoprop-teensy41-firmware --lib
+cargo build-teensy          # release flight binary, thumbv7em-none-eabihf
+(cd esp32-bridge/telemetry-monitor && cargo test)
+```
+
+Flash the Teensy (needs `llvm-tools-preview` and `teensy_loader_cli`):
+
+```bash
+rustup target add thumbv7em-none-eabihf
+rustup component add llvm-tools-preview
+rust-objcopy -O ihex target/thumbv7em-none-eabihf/release/monoprop-teensy41-firmware monoprop.hex
+teensy_loader_cli --mcu=TEENSY41 -w -v monoprop.hex
+```
+
+Build and flash the ESP32 bridge (PlatformIO, platform pinned in
+`platformio.ini`). Copy `esp32-bridge/include/bridge_secrets.example.h` to
+`esp32-bridge/include/bridge_secrets.h` first and fill in the Wi-Fi network and
+the ground station IP; that file is gitignored.
+
+```bash
+cd esp32-bridge
+pio run                    # featheresp32 (UART bridge)
+pio run --target upload
+pio device monitor --baud 115200
+```
+
+Built `.hex` images are not committed; build them from source.
+
+## Pin map (flight binary)
+
+| Function | Teensy 4.1 pin | Peripheral | Notes |
+| --- | --- | --- | --- |
+| ESC lower | p36 | FLEXPWM2 SM3 PWM_A | 50 Hz, 1000 us idle, 1000-2000 us |
+| ESC upper | p37 | FLEXPWM2 SM3 PWM_B | same pulse as lower (collective only) |
+| TVC servo X | p8 | FLEXPWM1 SM3 PWM_A | neutral 1500 us + trim (`config.rs`) |
+| TVC servo Y | p7 | FLEXPWM1 SM3 PWM_B | neutral 1500 us + trim (`config.rs`) |
+| BMI323 IMU | p27 SCK, p26 SDO (MOSI), p1 SDI (MISO), p0 CS | LPSPI3 | 100 Hz, 8 g, 2000 deg/s |
+| M10 GPS | p28 RX (from GPS TX), p29 TX (to GPS RX) | LPUART7 | 115200 baud, NAV-PVT 5 Hz |
+| ESP32 link RX | p22 (from ESP32 TX, GPIO17) | FlexIO3 | 115200 8N1 |
+| ESP32 link TX | p20 (to ESP32 RX, GPIO16) | FlexIO3 | 115200 8N1 |
+| VL53L1 lidar | p24 SCL, p25 SDA | LPI2C4 | disabled: its XSHUT was on p22 |
+| Status LED | p13 | GPIO2 | toggles every loop |
+
+## Safety behaviour
+
+These rules are enforced onboard regardless of what the ground sends.
+
+**Link framing.** Every frame on the ESP32 UART, in both directions, is
+`COBS(postcard(message) || CRC-16/CCITT-FALSE(postcard bytes)) || 0x00`
+(`common/src/wire.rs`). Frames with a bad CRC or COBS error are dropped and
+counted. The ESP32 UART accepts only these binary frames: newline-terminated
+ASCII commands are accepted only on a USB console parser
+(`CommandParser::with_ascii_text`), never on the radio link.
+
+**Commands.** Phase changes come only from operator `TextCommand`s
+(`Ready`, `Arm`, `Launch`, `Hover`, `Land`, `Abort`, `Kill`, `ResetTermination`,
+...). `ControlCommand` and `LegacyGroundCommand` (MPC horizon) carry actuator
+setpoints only:
+
+- `sequence` / `seq_id` (one shared counter) must strictly increase. Replays
+  and reordered packets are dropped. On the ground only, a sender silent for
+  `link.sequence_reset_us` (2 s) may restart its numbering.
+- `ControlCommand.target_phase` must match the vehicle's phase (any flying
+  phase matches any flying phase); otherwise the frame is dropped. It never
+  changes the phase. Descent is one-way.
+- Throttle is normalized collective in `[0, 1]`. Values outside it (for
+  example Newtons) are rejected, not rescaled.
+- Only accepted binary control frames refresh link freshness. A single
+  command is held for `link.command_timeout_us` (250 ms); an MPC horizon for
+  its own length (10 x 100 ms). After that it is dropped, never stretched.
+
+**Link loss.** If no live command is held in flight (after
+`link.launch_grace_us`, 1 s after launch, if no command has arrived yet), the
+vehicle latches an onboard fallback: phase Descent, TVC centered, throttle
+ramped from its value at loss down to `link_loss.descent_throttle_fraction`
+(0.85) of it over `link_loss.ramp_s` (1 s), then held. After
+`link_loss.terminate_s` (6 s) the motors are cut with `TerminationReason::LinkTimeout`
+unless the vehicle has landed. Ground packets are refused while the fallback is
+active. This is not an attitude controller (there is no tuned onboard attitude
+loop); with the TVC centered the vehicle relies on its passive stability.
+**Tether-test it and tune the fraction before relying on it.**
+
+**Termination latch.** Abort, kill and safety trips (`MissingImu`,
+`PositionTimeout`, `ExcessiveTilt`, `LinkTimeout`, `OperatorKill`) cut all
+outputs and latch. `kill` never clears a latch. Only `ResetTermination`
+(ASCII `reset` on a USB console) clears it and returns to Standby; arming again
+still needs `ready -> arm -> launch`.
+
+**Navigation gates.** Launch needs an aligned EKF, a fresh IMU sample and a GPS
+position fused within `gps.max_age_us`, unless `launch.allow_imu_only = true`
+(default false; tethered tests only). Position denial (no GPS/lidar position)
+triggers Descent after 5 s and `PositionTimeout` after 15 s in flight under both
+onboard and ground control; a flight that never had a fix counts as denied
+from launch. An IMU gap longer than `imu.max_gap_us` is bridged by propagating
+the filter with inflated covariance and marks navigation degraded (not
+launch-ready) for 1 s. Five consecutive GPS gate rejections re-inflate the
+position (or velocity) covariance so a diverged filter can recover.
+
+**Altitude.** There is no accurate height source in this build: the lidar is
+compiled out because its XSHUT shared p22 with the ESP32 RX, and GPS altitude
+is not good enough for touchdown. So the Standard mission (`Ascent -> Hover`
+at the goal height) refuses to launch with `NoHeightSource`, and Descent never
+declares Landed by itself. Fly `MissionTetheredHover`; end a descent with
+`kill` after touchdown, then `reset`. Moving lidar XSHUT and enabling
+`lidar.enabled` turns both back on.
+
+**Actuator limits.** `[actuator]` in the config: gimbal slew 100 deg/s
+(servo about 0.6 s per 60 deg), throttle slew 2 per second, body-rate/
+differential command clamped to 2 rad/s, TVC radius 15 deg (radial clamp).
+Applied as rates per elapsed time to every command source, including jog.
+
+**Panic and watchdog.** The flight binary's panic handler masks interrupts and
+writes the ESC idle pulse and the trimmed TVC neutral straight into the PWM
+compare registers, then stops. WDOG1 (1 s) is fed every main-loop iteration;
+a hang or a panic resets the chip, which restarts in Standby with the ESCs at idle.
+
+## Needs a bench check
+
+None of the following can be verified on the host; check each on hardware
+before free flight.
+
+1. Panic handler outputs: trigger a deliberate panic on the bench (props off)
+   and scope p36/p37 (1000 us) and p8/p7 (1500 us + trim, 20 ms frame) after the
+   panic and through the watchdog reset.
+2. Watchdog: confirm a stalled loop resets in about 1 s, that a debugger halt
+   does not trip it (WDBG), and that the board boots cleanly afterwards.
+3. TVC axis signs: confirm +X / +Y gimbal commands move the nozzle in the
+   directions the ground MPC assumes (`TVC_X_INVERTED` / `TVC_Y_INVERTED` and
+   trims in `teensy41-firmware/src/config.rs`).
+4. Slew limits: confirm the D625MW keeps up with 100 deg/s under load and that
+   2/s throttle slew is acceptable to the ESCs.
+5. Link-loss fallback on a tether: kill the ground link in hover and check
+   the descent, the centered TVC and the 6 s cut.
+6. BMI323 burst read: confirm accel/gyro values match the old per-register
+   readout on the bench (same scaling, same axes).
+7. CRC framing end to end with the updated ground station; watch
+   `crc_errors` in the link diagnostics.
+8. ESP32 sender allow-list: a second laptop on the network must not reach
+   the Teensy (`rejectedSender` increments).
+
+## Ground station changes required
+
+`flight/ground-control` was not changed in this revision. Before it can fly
+this firmware it must:
+
+1. Frame every uplink message as COBS(postcard || CRC-16/CCITT-FALSE) with a
+   trailing `0x00`, and decode telemetry the same way (it currently sends raw
+   postcard without COBS or CRC). `monoprop_common::wire::{encode_frame,
+   decode_frame}` implement this, and the CRC test vector is `"123456789" ->
+   0x29B1`.
+2. Send normalized throttle in `[0, 1]` (it currently sends Newtons, for
+   example hover thrust = m * g). Map through the measured thrust curve.
+3. Use a strictly increasing `sequence` / `seq_id` across all control frames
+   in a session, starting again only after 2 s of silence on the ground.
+4. Change phases only with `TextCommand`s (Launch, Hover, Land, Kill, ...),
+   set `ControlCommand.target_phase` to the phase reported in telemetry, and
+   add a `ResetTermination` button (new last variant of `TextCommand`).
+5. Point at the bridge address it actually uses, and run from the laptop IP
+   configured as `BRIDGE_GROUND_IP` on the ESP32, which only forwards
+   packets from that address.
 
 ## Current goal
 
@@ -337,8 +515,9 @@ fusion counts should keep increasing and accepted ages stay low. Increasing
 rejections with large innovations points to disagreement with the predicted state.
 Diagnostics do not change filter tuning, alignment or motor gating.
 
-Launch requires navigation alignment, a fresh IMU sample and the correct flight
-state. GPS updates improve the estimate but do not gate launch or ground MPC.
+Launch requires navigation alignment, a fresh IMU sample, the correct flight
+state and a GPS position fused within `gps.max_age_us` (unless
+`launch.allow_imu_only` is set). See "Safety behaviour" above.
 
 The full vehicle polls NAV-PVT at 5 Hz without changing saved receiver settings;
 the receiver's own navigation rate still limits unique fixes. Only valid 3D
@@ -652,7 +831,8 @@ The USB CDC link does not actually depend on baud rate, but terminal tools usual
   vehicle. Hover requires about 10.3 N, or 64% throttle under the assumed curve.
   Replace that curve with measured dual-prop thrust versus ESC command and verify
   mass, inertia, thrust limits and motor trim before free flight.
-  The onboard magnitude heuristic remains only for compatibility with older senders.
+  The firmware no longer rescales out-of-range throttle: anything outside
+  `[0, 1]` is rejected.
 
 ## IMU freshness and altitude
 
@@ -668,11 +848,11 @@ The USB CDC link does not actually depend on baud rate, but terminal tools usual
 
 - Strictly `#![no_std]` across all workspace crates (`common`, `flight-core`, `teensy41-firmware`).
 - Teensy 4.1 owns the hard real-time loop, sensor readout (`BMI323` IMU on `LPSPI3`, disabled `VL53L1` LiDAR on `LPI2C4`), onboard `Navigator` seam, actuator safety/clamping, and link/flight failsafes. The full flight binary reserves `p22` for ESP32 RX; LiDAR XSHUT must move before LiDAR can be enabled.
-- The ESP32 link (FlexIO3 RX on `p22`, TX on `p20`, `115200` baud) bridges telemetry (`TelemetryFrame` / `LegacyDroneTelemetry`) to the ground computer running MPC and streams 10-step MPC trajectories (`LegacyGroundCommand`), single-step commands (`ControlCommand`), and text commands (`go`, `land`, `kill`, `arm`, `disarm`, `launch`, `abort`) back to the Teensy.
+- The ESP32 link (FlexIO3 RX on `p22`, TX on `p20`, `115200` baud) bridges telemetry (`TelemetryFrame` / `LegacyDroneTelemetry`) to the ground computer running MPC and streams 10-step MPC trajectories (`LegacyGroundCommand`), single-step commands (`ControlCommand`), and typed `TextCommand` frames back to the Teensy, all CRC-framed.
 - `flight-core/` aligns with `monoprop-flight-software/Lander` and `Monoprop`:
-  - Full flight phase state machine (`Standby`, `Armed`, `Ascent`, `Hover`, `Descent`, `Landed`) with automatic altitude/touchdown transitions, operator overrides, and safety termination interlocks (`MissingImu`, `PositionTimeout`, `ExcessiveTilt`, `OperatorAbort`).
-  - `ActuatorController` enforcing phase gating, Ready/Armed checkout with a 0.5s deadman timeout, a 15 degree polar TVC command limit, `[0.0, 1.0]` normalized thrust clamping, radial gimbal slew-rate limiting, `NaN`/`Inf` sanitization, and smooth touchdown ramp-down.
-  - 10-step `MpcCommandSequence` horizon buffering that steps through subsequent horizon setpoints as time advances if wireless packets are delayed until link timeout.
+  - Full flight phase state machine (`Standby`, `Armed`, `Ascent`, `Hover`, `Descent`, `Landed`) with automatic altitude/touchdown transitions, operator overrides, and safety termination interlocks (`MissingImu`, `PositionTimeout`, `ExcessiveTilt`, `LinkTimeout`, `OperatorAbort`, `OperatorKill`).
+  - `ActuatorController` enforcing phase gating, Ready/Armed checkout with a 0.5s deadman timeout, a 15 degree polar TVC command limit, `[0.0, 1.0]` normalized thrust, rate-based (per second) gimbal and throttle slew limiting, body-rate clamping, `NaN`/`Inf` sanitization, and optional touchdown ramp-down.
+  - 10-step `MpcCommandSequence` horizon buffering that steps through subsequent horizon setpoints as time advances if wireless packets are delayed; the sequence expires at the end of its horizon and the link-loss fallback takes over.
   - `MonopropNavigator` adapts the current `Monoprop/Drone` navigator and uses the `#![no_std]` `Estimation` 15-state ES-EKF at the same upstream revision, `7a956b612d71d02ea7ea9811ab0a9aafbddfb239`.
 - `teensy41-firmware/src/actuators.rs` provides `MonopropActuators`, combining the contra-rotating dual ESC PWM outputs (`FLEXPWM2` submodule 3 on lower `p36` / upper `p37` with one collective pulse width for both motors; no differential mixing) and the 2-axis TVC gimbal servo PWM outputs (`FLEXPWM1` submodule 3 on `p8`/`p7`, limited to a 15 degree command-vector radius).
 
@@ -753,7 +933,7 @@ The navigator returns no estimate and sends no navigation telemetry before
 alignment. Both text and binary commands must follow valid phase transitions;
 launch also requires aligned navigation, a fresh IMU, and (when enabled) a recent
 accepted GPS position. Jog mode cannot collect startup alignment or pad updates.
-`kill` does not realign. Send `ekf reset` from the updated GroundControl to restart
+`kill` does not realign, and it latches termination until `ResetTermination`. Send `ekf reset` from the updated GroundControl to restart
 alignment without rebooting, or power-cycle the Teensy. The reset is accepted
 only in Standby/Auto with no latched termination, and clears the EKF, learned
 biases/noise, GPS origin, pending commands and active MPC horizon. Mission choice,
@@ -790,8 +970,8 @@ The legacy ESP32/ground packet layout and COBS framing remain supported. The def
 modern `TelemetryFrame` now carries `SensorData.timestamp_us` instead of the old
 floating-point seconds field; modern consumers must rebuild against `common`.
 Telemetry timestamps remain at the last actual IMU sample when no new sample
-arrives. The existing command-loss descent behavior and thrust-calibration TODO
-remain in place.
+arrives. Command loss now engages the link-loss fallback described in
+"Safety behaviour"; the thrust-calibration TODO remains.
 
 ## Ground station integration
 
@@ -894,10 +1074,9 @@ and calibration. The onboard ES-EKF and alignment gates remain in place.
 
 ### Telemetry-driven ground MPC
 
-GroundControl uses the transmitted fused position and velocity directly, without
-requiring GPS to be present. Firmware launch readiness requires IMU alignment and
-a fresh IMU sample; GPS remains enabled for EKF corrections when fixes and a pad
-origin are available. GPS origin is never established or rebased during flight.
+GroundControl uses the transmitted fused position and velocity directly. Firmware
+launch readiness requires IMU alignment, a fresh IMU sample and a recently fused
+GPS position (unless `launch.allow_imu_only` is set). GPS origin is never established or rebased during flight.
 
 Local GPS fixes are retained across skipped telemetry ticks until successfully
 encoded and queued, once only, and only up to 100 ms after receiver receipt.
