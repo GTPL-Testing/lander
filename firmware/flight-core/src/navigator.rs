@@ -14,6 +14,19 @@ use Estimation::{
     RealField, V3, align, initial_covariance, lidar_ground_z, mag_reference, quat_to_rot, skew,
 };
 
+/// Longest IMU gap bridged by sub-stepped prediction with the sample after the
+/// gap held constant. Longer gaps are not integrated at all.
+const MAX_GAP_PROPAGATION_US: u64 = 1_000_000;
+/// Unmodelled motion assumed during an IMU gap, used to grow the covariance on
+/// top of the normal process noise: the samples that would have shown it were lost.
+const GAP_ACCEL_SIGMA_MPS2: f64 = 2.0;
+const GAP_GYRO_SIGMA_RPS: f64 = 0.5;
+/// After an IMU gap, navigation reports degraded (and not launch-ready) this long.
+const GAP_DEGRADED_US: u64 = 1_000_000;
+/// Consecutive GPS gate rejections before the filter is assumed to have
+/// diverged from GPS and the matching covariance block is re-inflated.
+pub const GPS_REJECTIONS_BEFORE_INFLATE: u32 = 5;
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Window {
     accel: V3,
@@ -47,6 +60,10 @@ pub struct NavigationStatus {
     pub gps_origin_samples: u32,
     pub gps_origin_span_us: u64,
     pub noise_learned: bool,
+    /// Inside the post-gap window: the estimate is usable but not trusted for launch.
+    pub degraded: bool,
+    /// Times a run of GPS rejections forced a covariance re-inflation.
+    pub gps_covariance_resets: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +131,34 @@ pub struct MonopropNavigator {
     last_zupt: Option<u64>,
     zupt_updates: u32,
     zupt_rejected: u32,
+    degraded_until_us: Option<u64>,
+    gps_position_reject_run: u32,
+    gps_velocity_reject_run: u32,
+    gps_covariance_resets: u32,
+}
+
+/// Grow the 3x3 diagonal block at `start` to at least `variances`, dropping its
+/// cross-covariances. Keeps P symmetric positive semi-definite.
+fn inflate_block(f: &mut Esekf, start: usize, variances: [f64; 3]) {
+    for (i, variance) in variances.into_iter().enumerate() {
+        let k = start + i;
+        for j in 0..15 {
+            if j != k {
+                f.p[(k, j)] = 0.0;
+                f.p[(j, k)] = 0.0;
+            }
+        }
+        if variance.is_finite() && f.p[(k, k)] < variance {
+            f.p[(k, k)] = variance;
+        }
+    }
+}
+
+/// Add `variance` to each diagonal entry of the 3x3 block at `start`.
+fn add_block_variance(f: &mut Esekf, start: usize, variance: f64) {
+    for k in start..start + 3 {
+        f.p[(k, k)] += variance;
+    }
 }
 
 fn v3(a: [f64; 3]) -> V3 {
@@ -189,7 +234,24 @@ impl MonopropNavigator {
             last_zupt: None,
             zupt_updates: 0,
             zupt_rejected: 0,
+            degraded_until_us: None,
+            gps_position_reject_run: 0,
+            gps_velocity_reject_run: 0,
+            gps_covariance_resets: 0,
         }
+    }
+
+    /// True inside the window after an IMU gap.
+    pub fn is_degraded(&self, now_us: u64) -> bool {
+        self.degraded_until_us.is_some_and(|until| now_us < until)
+    }
+
+    /// A GPS position was fused within `gps.max_age_us` of `now_us`.
+    pub fn gps_fresh(&self, now_us: u64) -> bool {
+        self.cfg.gps_enabled
+            && self
+                .last_gps_fused
+                .is_some_and(|t| now_us >= t && now_us - t <= self.cfg.gps_max_age_us)
     }
 
     pub fn config(&self) -> Config {
@@ -229,6 +291,8 @@ impl MonopropNavigator {
             gps_origin_samples,
             gps_origin_span_us,
             noise_learned: self.learned_noise.is_some(),
+            degraded: self.is_degraded(self.now_us),
+            gps_covariance_resets: self.gps_covariance_resets,
         }
     }
 
@@ -390,8 +454,23 @@ impl MonopropNavigator {
                 if accepted {
                     self.last_gps_fused = Some(s.t_us);
                     self.gps_position_updates = self.gps_position_updates.saturating_add(1);
+                    self.gps_position_reject_run = 0;
                 } else {
                     self.gps_position_rejected = self.gps_position_rejected.saturating_add(1);
+                    self.gps_position_reject_run = self.gps_position_reject_run.saturating_add(1);
+                    // A filter that rejects every fix never recovers on its own:
+                    // its own covariance says GPS is the outlier. After a run of
+                    // rejections, widen position uncertainty to cover the
+                    // observed innovation so the next fix can pull it back.
+                    if self.gps_position_reject_run >= GPS_REJECTIONS_BEFORE_INFLATE {
+                        let variances = [0, 1, 2].map(|i| {
+                            let e = innovation[i];
+                            4.0 * (e * e + s.sigma[i] * s.sigma[i])
+                        });
+                        inflate_block(f, 0, variances);
+                        self.gps_position_reject_run = 0;
+                        self.gps_covariance_resets = self.gps_covariance_resets.saturating_add(1);
+                    }
                 }
             }
         }
@@ -429,8 +508,19 @@ impl MonopropNavigator {
             if accepted {
                 self.gps_velocity_updates = self.gps_velocity_updates.saturating_add(1);
                 self.last_gps_velocity_fused = Some(s.t_us);
+                self.gps_velocity_reject_run = 0;
             } else {
                 self.gps_velocity_rejected = self.gps_velocity_rejected.saturating_add(1);
+                self.gps_velocity_reject_run = self.gps_velocity_reject_run.saturating_add(1);
+                if self.gps_velocity_reject_run >= GPS_REJECTIONS_BEFORE_INFLATE {
+                    let variances = [0, 1, 2].map(|i| {
+                        let e = innovation[i];
+                        4.0 * (e * e + s.sigma * s.sigma)
+                    });
+                    inflate_block(f, 3, variances);
+                    self.gps_velocity_reject_run = 0;
+                    self.gps_covariance_resets = self.gps_covariance_resets.saturating_add(1);
+                }
             }
         }
         // Stagger matrix updates away from GPS work to protect the 10 ms loop.
@@ -498,11 +588,42 @@ impl MonopropNavigator {
             self.window = Window::default();
         }
         match self.filter.as_mut() {
-            Some(f) => {
-                if !gap && dt_us.is_some_and(|dt| f.predict(&accel, &gyro, dt as f64 * 1e-6)) {
-                    self.gyro = gyro;
+            Some(f) => match dt_us {
+                Some(dt) if !gap => {
+                    if f.predict(&accel, &gyro, dt as f64 * 1e-6) {
+                        self.gyro = gyro;
+                    }
                 }
-            }
+                Some(dt) => {
+                    // Samples were lost. Do not freeze the state: bridge the gap
+                    // with the newest sample held constant, in nominal-rate steps,
+                    // then grow velocity/attitude/position uncertainty for the
+                    // motion nobody saw, and flag the estimate degraded.
+                    let gap_s = dt as f64 * 1e-6;
+                    if dt <= MAX_GAP_PROPAGATION_US {
+                        let nominal_s = 1.0 / self.cfg.imu_rate_hz;
+                        let steps = libm::ceil(gap_s / nominal_s).max(1.0);
+                        let step_s = gap_s / steps;
+                        let mut ok = true;
+                        for _ in 0..steps as u32 {
+                            ok &= f.predict(&accel, &gyro, step_s);
+                        }
+                        if ok {
+                            self.gyro = gyro;
+                        }
+                    }
+                    // Bound the inflation so a very long outage cannot overflow P.
+                    let gap_s = gap_s.min(10.0);
+                    let dv = GAP_ACCEL_SIGMA_MPS2 * gap_s;
+                    let dtheta = GAP_GYRO_SIGMA_RPS * gap_s;
+                    let dp = 0.5 * dv * gap_s;
+                    add_block_variance(f, 0, dp * dp);
+                    add_block_variance(f, 3, dv * dv);
+                    add_block_variance(f, 6, dtheta * dtheta);
+                    self.degraded_until_us = Some(s.t_us.saturating_add(GAP_DEGRADED_US));
+                }
+                None => {}
+            },
             None if in_prelaunch => self.collect(accel, gyro, s.t_us),
             None => {}
         }
@@ -646,9 +767,13 @@ impl Navigator for MonopropNavigator {
     }
 
     fn is_ready(&self) -> bool {
-        // Ground MPC consumes the fused state. GPS availability does not gate
-        // launch; FlightCore separately requires a fresh IMU and alignment.
+        // Launch needs an aligned, non-degraded filter and a GPS position fused
+        // within gps.max_age_us. IMU-only launches are a tethered-test option
+        // (launch.allow_imu_only, default false). FlightCore separately
+        // requires a fresh IMU sample.
         self.is_aligned()
+            && !self.is_degraded(self.now_us)
+            && (self.cfg.launch_allow_imu_only || self.gps_fresh(self.now_us))
     }
 
     fn get_state_vector(&self) -> Option<[f32; 16]> {

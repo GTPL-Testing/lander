@@ -126,6 +126,46 @@ velocity_sigma = 0.05                  # m/s
 rate_hz = 50.0
 guidance_rate_hz = 5.0
 
+[actuator]
+# Slew limits applied by the onboard actuator layer to every command source
+# (ground MPC, jog, link-loss fallback), as rates so they do not depend on the
+# loop rate. Gimbal: the Hitec D625MW is taken as about 0.6 s per 60 deg of horn
+# travel under linkage load (100 deg/s); the linkage ratio is close to 1 near
+# neutral, so the same figure is used for the gimbal angle. Bench-verify.
+max_gimbal_rate_rad_s = 1.7453292519943295   # rad/s (100 deg/s)
+# Collective throttle: full range in 0.5 s. Faster steps excite the frame and
+# are not something the ground MPC should ever ask for.
+max_thrust_rate_per_s = 2.0                  # normalized throttle per second
+# Body-rate / differential command clamp (rad/s, per axis).
+max_body_rate_rps = 2.0
+
+[link]
+# A single ControlCommand is held this long; an MPC horizon is held for its
+# own length (10 steps x 0.1 s). Past that, the command is dropped.
+command_timeout_us = 250000
+# After launch the ground MPC stream has this long to start before link loss.
+launch_grace_us = 1000000
+# On the ground only: a sender silent this long may restart its sequence
+# numbers (a restarted ground station). In flight sequences must only increase.
+sequence_reset_us = 2000000
+
+[link_loss]
+# Onboard fallback when ground commands stop in flight. This is NOT an
+# attitude controller (there is no tuned onboard attitude loop yet): the TVC is
+# centered and the collective throttle ramps from its value at the moment of
+# loss down to descent_throttle_fraction of that value over ramp_s, then holds.
+# After terminate_s the motors are cut with TerminationReason::LinkTimeout,
+# unless a height source has detected Landed first. Tether-test before use.
+descent_throttle_fraction = 0.85
+ramp_s = 1.0
+terminate_s = 6.0
+
+[launch]
+# Launch normally requires a GPS position fused within gps.max_age_us. Setting
+# this true allows launching on IMU-only navigation (tethered bench tests only);
+# position-denial descent/termination still apply from the moment of launch.
+allow_imu_only = false
+
 [telemetry]
 # TODO: tune; about 50 Hz, within what the 115200 baud link carries.
 period_us = 20000                      # us
