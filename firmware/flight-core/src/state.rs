@@ -203,13 +203,13 @@ impl VehicleState {
 
     /// True 3D tilt angle between body +Z and world +Z in radians.
     pub fn tilt_from_vertical_rad(&self) -> f32 {
-        acos_f32(self.cos_tilt_from_vertical())
+        libm::acosf(self.cos_tilt_from_vertical())
     }
 
     /// Euclidean speed in m/s.
     pub fn speed_mps(&self) -> f32 {
         let [vx, vy, vz] = self.velocity_mps;
-        sqrt_f32(vx * vx + vy * vy + vz * vz)
+        libm::sqrtf(vx * vx + vy * vy + vz * vz)
     }
 }
 
@@ -366,36 +366,12 @@ impl Default for ControlLoopState {
 }
 
 #[inline]
-pub fn sqrt_f32(x: f32) -> f32 {
-    if !(x > 0.0) || !x.is_finite() {
-        return 0.0;
-    }
-    // Initial IEEE-754 bit-level estimate followed by 4 Newton-Raphson iterations
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
-    for _ in 0..4 {
-        y = 0.5 * (y + x / y);
-    }
-    y
-}
-
-#[inline]
-pub fn acos_f32(x: f32) -> f32 {
-    let clamped = x.clamp(-1.0, 1.0);
-    let abs_x = if clamped < 0.0 { -clamped } else { clamped };
-    // Abramowitz & Stegun 4.4.45 polynomial approximation
-    let poly = ((-0.018_729_3 * abs_x + 0.074_261_0) * abs_x - 0.212_114_4) * abs_x + 1.570_728_8;
-    let angle = sqrt_f32(1.0 - abs_x) * poly;
-    if clamped < 0.0 {
-        core::f32::consts::PI - angle
-    } else {
-        angle
-    }
-}
-
-#[inline]
 pub fn normalize_quat(q: [f32; 4]) -> [f32; 4] {
     let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    let norm = sqrt_f32(norm_sq);
+    let norm = libm::sqrtf(norm_sq);
+    if !norm.is_finite() {
+        return [1.0, 0.0, 0.0, 0.0];
+    }
     if norm <= 1.0e-6 {
         [1.0, 0.0, 0.0, 0.0]
     } else {

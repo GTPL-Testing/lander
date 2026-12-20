@@ -13,6 +13,7 @@ cortex-m = "0.7"
 panic-halt.workspace = true
 teensy4-bsp.workspace = true
 embedded-hal = "0.2.7"
+libm = "0.2"
 imxrt-log = { version = "0.1", default-features = false, features = ["log", "usbd"] }
 log = { version = "0.4", default-features = false }
 rtic = { version = "2", features = ["thumbv7-backend"] }

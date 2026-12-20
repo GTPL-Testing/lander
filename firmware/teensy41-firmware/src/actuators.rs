@@ -398,8 +398,8 @@ impl TvcServoConfig {
         const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
         const RAD_TO_DEG: f32 = 180.0 / core::f32::consts::PI;
         let theta = clamped_gimbal_deg * DEG_TO_RAD;
-        let sin_t = sin_f32(theta);
-        let cos_t = cos_f32(theta);
+        let sin_t = libm::sinf(theta);
+        let cos_t = libm::cosf(theta);
 
         let l_rod = pushrod_length_mm;
         let servo_rad = if l_rod.is_finite() && l_rod > (r_g + r_h) * 0.25 {
@@ -409,18 +409,18 @@ impl TvcServoConfig {
             let dx = r_g * cos_t - (r_g - r_h);
             let dy = r_g * sin_t + l_rod;
             let d_sq = dx * dx + dy * dy;
-            let d = sqrt_f32(d_sq);
+            let d = libm::sqrtf(d_sq);
             if d > 1.0e-5 {
-                let phi = atan2_f32(dy, dx);
+                let phi = libm::atan2f(dy, dx);
                 let cos_psi =
                     ((r_h * r_h + d_sq - l_rod * l_rod) / (2.0 * r_h * d)).clamp(-1.0, 1.0);
-                phi - acos_f32(cos_psi)
+                phi - libm::acosf(cos_psi)
             } else {
-                asin_f32(((r_g / r_h) * sin_t).clamp(-1.0, 1.0))
+                libm::asinf(((r_g / r_h) * sin_t).clamp(-1.0, 1.0))
             }
         } else {
             // Parallel-pushrod lever-arm inverse kinematics: R_h * sin(alpha) = R_g * sin(theta)
-            asin_f32(((r_g / r_h) * sin_t).clamp(-1.0, 1.0))
+            libm::asinf(((r_g / r_h) * sin_t).clamp(-1.0, 1.0))
         };
 
         (servo_rad * RAD_TO_DEG).clamp(-self.max_servo_horn_deg, self.max_servo_horn_deg)
@@ -690,72 +690,6 @@ fn servo_pulse_to_counts(config: TvcServoConfig, pulse_us: u16) -> i16 {
     assert!(counts > 0);
     assert!(counts < servo_counts_per_cycle(config) as i32);
     counts as i16
-}
-
-#[inline]
-fn sqrt_f32(x: f32) -> f32 {
-    if !x.is_finite() || x <= 0.0 {
-        return 0.0;
-    }
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
-    for _ in 0..4 {
-        y = 0.5 * (y + x / y);
-    }
-    y
-}
-
-#[inline]
-fn sin_f32(x: f32) -> f32 {
-    // Accurate 7th-order Taylor approximation on [-pi/2, pi/2]
-    let x2 = x * x;
-    x * (1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0 - x2 * (1.0 / 5040.0))))
-}
-
-#[inline]
-fn cos_f32(x: f32) -> f32 {
-    let x2 = x * x;
-    1.0 - x2 * (0.5 - x2 * (1.0 / 24.0 - x2 * (1.0 / 720.0)))
-}
-
-#[inline]
-fn asin_f32(x: f32) -> f32 {
-    let c = x.clamp(-1.0, 1.0);
-    let sign = if c < 0.0 { -1.0 } else { 1.0 };
-    let a = c.abs();
-    // Abramowitz & Stegun 4.4.45 minimax approximation (< 2e-5 rad error on [-1, 1])
-    let poly = ((-0.018_729_3 * a + 0.074_261_0) * a - 0.212_114_4) * a + 1.570_728_8;
-    let rad = core::f32::consts::FRAC_PI_2 - sqrt_f32(1.0 - a) * poly;
-    sign * rad
-}
-
-#[inline]
-fn acos_f32(x: f32) -> f32 {
-    (core::f32::consts::FRAC_PI_2 - asin_f32(x)).clamp(0.0, core::f32::consts::PI)
-}
-
-#[inline]
-fn atan_f32(z: f32) -> f32 {
-    let z2 = z * z;
-    z * (0.999_866_0
-        + z2 * (-0.330_299_5 + z2 * (0.180_141_0 + z2 * (-0.085_133_0 + z2 * 0.020_835_1))))
-}
-
-#[inline]
-fn atan2_f32(y: f32, x: f32) -> f32 {
-    if x == 0.0 && y == 0.0 {
-        return 0.0;
-    }
-    let ax = x.abs();
-    let ay = y.abs();
-    let mut angle = if ax >= ay {
-        atan_f32(ay / ax)
-    } else {
-        core::f32::consts::FRAC_PI_2 - atan_f32(ax / ay)
-    };
-    if x < 0.0 {
-        angle = core::f32::consts::PI - angle;
-    }
-    if y < 0.0 { -angle } else { angle }
 }
 
 #[cfg(test)]

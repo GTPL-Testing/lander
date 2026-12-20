@@ -555,6 +555,7 @@ dependencies = [
  "cortex-m-rt",
  "embedded-hal 0.2.7",
  "imxrt-log",
+ "libm",
  "log",
  "monoprop-common",
  "monoprop-flight-core",
