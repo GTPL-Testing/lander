@@ -120,8 +120,13 @@ fn su_matches_nonlinear_rollout_finite_differences() {
     let mass = 80.0;
     let moi = array![[70.0, 0.8, -0.3], [0.8, 65.0, 0.2], [-0.3, 0.2, 4.0]];
     let dt = 0.08;
-    let xs = rollout(&x0, &controls, mass, &moi, dt);
-    let (a, b) = linearize_trajectory(&xs, &controls, mass, &moi, dt);
+    // Mass depletion on, so the mass row and its coupling into later steps are checked too.
+    let mut plant = PlantModel::full_scale(mass, &moi);
+    plant.thrust_arm_m = 0.55;
+    assert!(plant.mdot_per_newton > 0.0);
+    let x0 = augment(&x0, mass);
+    let xs = rollout(&x0, &controls, &plant, dt);
+    let (a, b) = linearize_trajectory(&xs, &controls, &plant, dt);
     let commutator = a[2].dot(&a[1]) - a[1].dot(&a[2]);
     assert!(commutator.iter().any(|v| v.abs() > 1e-4));
     let su = build_Su(&a, &b);
@@ -145,8 +150,8 @@ fn su_matches_nonlinear_rollout_finite_differences() {
             plus[j][input] += step;
             minus[j][input] -= step;
             // Perturb the actual nonlinear rollout, independently of Jacobians.
-            let xs_plus = rollout(&x0, &plus, mass, &moi, dt);
-            let xs_minus = rollout(&x0, &minus, mass, &moi, dt);
+            let xs_plus = rollout(&x0, &plus, &plant, dt);
+            let xs_minus = rollout(&x0, &minus, &plant, dt);
             for k in 0..controls.len() {
                 for row in 0..n {
                     finite_difference[[k * n + row, col]] =

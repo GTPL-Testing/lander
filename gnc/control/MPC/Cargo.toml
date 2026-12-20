@@ -11,3 +11,5 @@ ndarray-linalg.workspace = true
 rand.workspace = true
 rand_distr.workspace = true
 openblas-src.workspace = true
+tracing.workspace = true
+vehicle.workspace = true
