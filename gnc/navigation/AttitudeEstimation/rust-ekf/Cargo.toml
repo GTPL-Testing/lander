@@ -12,8 +12,11 @@ name = "esekf_test"
 path = "src/testing/esekf_test.rs"
 
 [dependencies]
-ndarray = "0.15"
-nalgebra = "0.32"
+ndarray.workspace = true
+nalgebra.workspace = true
+# In the workspace, ndarray-linalg turns on ndarray's `blas` feature, so this crate's
+# binaries and tests need a BLAS to link against.
+openblas-src.workspace = true
 
 [[bin]]
 name = "esekf_fault_test"
