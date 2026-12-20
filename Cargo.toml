@@ -9,6 +9,7 @@ members = [
     "gnc/navigation/AttitudeEstimation/rust-ekf",
     "gnc/control/MPC",
     "gnc/guidance/LosslessConvexification/rust_lossless",
+    "gnc/guidance/planner_f",
     "gnc/guidance/LosslessConvexification/lossless_compare",
     "sim/RocketSimulation/rust_rocket_sim",
     "flight/lander",
