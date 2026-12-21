@@ -100,8 +100,8 @@ export function Actuation() {
         </div>
         <div className="thrustbar-scale" aria-hidden="true">
           <span>0</span>
-          <span style={{ left: "25%" }}>300 min throttle</span>
-          <span style={{ left: "100%" }}>1200 N</span>
+          <span style={{ left: `${(THRUST_MIN_THROTTLE_N / THRUST_MAX_N) * 100}%` }}>{THRUST_MIN_THROTTLE_N} min throttle</span>
+          <span style={{ left: "100%" }}>{THRUST_MAX_N} N</span>
         </div>
         <div className="rcs" role="group" aria-label="Roll thrusters">
           <span className="readout-label">RCS roll</span>

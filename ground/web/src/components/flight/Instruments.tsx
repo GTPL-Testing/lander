@@ -5,8 +5,9 @@ import { num, signed } from "../../lib/format";
 import { norm3, quatToEulerDeg } from "../../lib/math";
 import { LimitBar, levelFor, type Level } from "./LimitBar";
 
-// Not carried by the protocol. state.rs uses 50 kg; shown only as a rough propellant gauge.
-export const ASSUMED_DRY_MASS_KG = 50;
+// Not carried by the protocol; `dry_kg` in vehicles/monarch/vehicle.toml, which the flight software
+// uses. Shown only as a rough propellant gauge.
+export const ASSUMED_DRY_MASS_KG = 55.88;
 const LEVEL_WORD: Record<Level, string> = { nominal: "", caution: "Caution", warning: "Warning", none: "" };
 
 function Readout(p: {

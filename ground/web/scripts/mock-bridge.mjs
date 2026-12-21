@@ -32,11 +32,11 @@ const send = (ws, type, data) => ws.readyState === 1 && ws.send(JSON.stringify({
 const broadcast = (type, data) => wss.clients.forEach((c) => send(c, type, data));
 
 const VALVES = ["Omv", "Mtv", "IgV", "OFill", "OIso", "OVnt", "PuMv", "PuFill", "PuIso", "PuVnt", "PuMvnt", "LfVnt", "TVnt", "Rcs1", "Rcs2"];
-const DRY = 50;
+const DRY = 55.88;
 
 const s = {
   t: 0, seq: 0, upSeq: 0, phase: "Standby", phaseT: 0, mode: "Auto", terminated: false,
-  pos: [0, 0, 0], vel: [0, 0, 0], tilt: [0, 0], mass: 74, thrust: 0, gth: 0, gph: 0, rcs: 0, yaw: 0,
+  pos: [0, 0, 0], vel: [0, 0, 0], tilt: [0, 0], mass: 79.9, thrust: 0, gth: 0, gph: 0, rcs: 0, yaw: 0,
   jog: null, jogAt: -1,
   params: { flight: { hover_altitude_m: 50, hover_duration_s: 10, max_tilt_deg: 30, max_trajectory_deviation_m: 10 }, manual_mpc_weights: null },
   valves: Object.fromEntries(VALVES.map((v) => [v, { state: "Closed", pos: v === "Mtv" ? 0 : null }])),
@@ -196,7 +196,7 @@ function step(dt) {
     s.tilt[1] += (clamp(ay / g, -0.3, 0.3) - s.tilt[1]) * dt * 4;
     gth = clamp((ax / g - s.tilt[0]) * 1.5 + noise(0.004), -0.26, 0.26);
     gph = clamp((ay / g - s.tilt[1]) * 1.5 + noise(0.004), -0.26, 0.26);
-    thrustCmd = clamp(s.mass * (g + az), 300, 1200);
+    thrustCmd = clamp(s.mass * (g + az), 400, 1000);
     s.vel[0] += (g * s.tilt[0] + gust[0] * 0.4) * dt;
     s.vel[1] += (g * s.tilt[1] + gust[1] * 0.4) * dt;
     s.vel[2] += (thrustCmd / s.mass - g) * dt;
@@ -221,7 +221,7 @@ function step(dt) {
     if (s.jog && s.t - s.jogAt < 0.5) {
       gth = clamp(s.jog.gimbal_theta, -0.2618, 0.2618);
       gph = clamp(s.jog.gimbal_phi, -0.2618, 0.2618);
-      thrustCmd = clamp(s.jog.thrust, 0, 1200);
+      thrustCmd = clamp(s.jog.thrust, 0, 1000);
       rcs = Math.sign(s.jog.rcs);
     }
   }
@@ -233,7 +233,7 @@ function step(dt) {
     s.autoT += dt;
     if (s.phase === "Standby" && s.autoT > 3 && s.mode === "Auto") { handle("Arm"); s.autoT = 0; }
     else if (s.phase === "Armed" && s.autoT > 2) { handle("Launch"); s.autoT = 0; }
-    else if (s.phase === "Landed" && s.phaseT > 6) { s.mass = 74; s.terminated = false; s.pos = [0, 0, 0]; setPhase("Standby"); s.autoT = 0; }
+    else if (s.phase === "Landed" && s.phaseT > 6) { s.mass = 79.9; s.terminated = false; s.pos = [0, 0, 0]; setPhase("Standby"); s.autoT = 0; }
   }
 }
 
@@ -284,7 +284,7 @@ function standMsg() {
   if (s.phase !== "Standby") {
     v.Omv.state = flyingOpen ? "Open" : "Closed";
     v.Mtv.state = flyingOpen ? "Open" : "Closed";
-    v.Mtv.pos = (s.thrust / 1200) * 90;
+    v.Mtv.pos = (s.thrust / 1000) * 90;
     v.PuFill.state = "Open"; v.PuIso.state = "Open"; v.PuVnt.state = "Closed";
     v.Rcs1.state = s.rcs > 0 ? "Open" : "Closed";
     v.Rcs2.state = s.rcs < 0 ? "Open" : "Closed";

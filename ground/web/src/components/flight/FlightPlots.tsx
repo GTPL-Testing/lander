@@ -22,7 +22,7 @@ const PLOTS: PlotDef[] = [
   {
     id: "thrust", label: "Thrust",
     render: () => (
-      <Plot syncKey="flight" title="Thrust" unit="N" getData={cols(F.thrust)} yRange={[0, 1300]} marks={[THRUST_MIN_THROTTLE_N, THRUST_MAX_N]}
+      <Plot syncKey="flight" title="Thrust" unit="N" getData={cols(F.thrust)} yRange={[0, 1100]} marks={[THRUST_MIN_THROTTLE_N, THRUST_MAX_N]}
         series={[{ label: "command", color: "--s1" }]} />
     ),
   },

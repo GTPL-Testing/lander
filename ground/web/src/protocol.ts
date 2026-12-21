@@ -234,8 +234,9 @@ export type ControlMsg =
 
 // Limits the vehicle enforces; mirrored here only for display and input clamping.
 export const GIMBAL_LIMIT_RAD = (15 * Math.PI) / 180;
-export const THRUST_MAX_N = 1200;
-export const THRUST_MIN_THROTTLE_N = 300;
+// Thrust: `max_thrust_n` and `min_thrust_n` in vehicles/monarch/vehicle.toml.
+export const THRUST_MAX_N = 1000;
+export const THRUST_MIN_THROTTLE_N = 400;
 export const JOG_TIMEOUT_S = 0.5;
 export const MPC_STATE_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw", "vx", "vy", "vz", "wx", "wy", "wz"] as const;
 export const MPC_INPUT_NAMES = ["gimbal θ", "gimbal φ", "thrust"] as const;
