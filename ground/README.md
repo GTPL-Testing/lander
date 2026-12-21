@@ -152,4 +152,5 @@ cargo run --release --bin gs-bridge -- --replay logs/<utc>-<name>/
   keeps them apart and both need a press-and-hold.
 - The vehicle is the authority on every interlock; the UI only mirrors them.
 - Loss of link triggers nothing on the vehicle yet. It reports link age; the policy is a team decision.
-- The link has no authentication. Run it on an isolated network.
+- The link has no authentication. Run it on an isolated network. The bridge does refuse WebSocket
+  connections from web pages it did not serve, so a page open in another tab cannot send commands.
