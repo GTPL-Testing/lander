@@ -40,16 +40,18 @@ impl TankConfig {
 #[derive(Debug, Clone, Copy)]
 pub struct SloshParams {
     pub m_frac: f64,
-    pub c_lin: f64,
+    /// Fraction of critical damping. A ratio, not a fixed N s/m: with a fixed coefficient the damping
+    /// rate c / m grows without bound as the tank empties and the RK4 step goes unstable.
+    pub damping_ratio: f64,
     pub alpha: f64,
     pub omega_scale: f64,
 }
 
 impl SloshParams {
-    pub fn new(m_frac: f64, c_lin: f64, alpha: f64, omega_scale: f64) -> Self {
+    pub fn new(m_frac: f64, damping_ratio: f64, alpha: f64, omega_scale: f64) -> Self {
         Self {
             m_frac,
-            c_lin,
+            damping_ratio,
             alpha,
             omega_scale,
         }
@@ -57,11 +59,12 @@ impl SloshParams {
 
     pub fn default() -> Self {
         let m_frac = 0.5;
-        let c_lin = 200.0;
+        // Bare smooth-walled tank, of order 1 % of critical. Baffles raise it to several percent.
+        let damping_ratio = 0.01;
         let alpha = 0.0;
         let omega_scale = 1.0;
 
-        Self::new(m_frac, c_lin, alpha, omega_scale)
+        Self::new(m_frac, damping_ratio, alpha, omega_scale)
     }
 }
 
@@ -169,7 +172,7 @@ impl SloshModel {
             return SloshState { x_dot: 0.0, y_dot: 0.0, x: 0.0, y: 0.0 };
         }
 
-        let c = self.params.c_lin;
+        let c = 2.0 * self.params.damping_ratio * self.m_eq * self.omega_n;
         let k = self.k_lin;
         let alpha = self.params.alpha;
 
@@ -238,6 +241,7 @@ mod tests {
         // A steady lateral acceleration: the liquid leans over and then moves with the tank, so the
         // rigid body (which already carries the liquid mass) needs no further correction.
         let mut slosh = model();
+        slosh.params.damping_ratio = 0.2; // settles well inside the 30 s
         let mass = slosh.m_liquid;
         let mut force = Vector3::zeros();
         for _ in 0..3000 {
@@ -245,6 +249,19 @@ mod tests {
         }
         assert!(slosh.state.x.abs() > 1e-4, "the liquid should lean");
         assert!(force.norm() < 1e-6, "force {force:?}");
+    }
+
+    #[test]
+    fn slosh_stays_bounded_as_the_tank_empties() {
+        let mut slosh = model();
+        let full = slosh.m_liquid;
+        for k in 0..10_000 {
+            let mass = full * (1.0 - k as f64 / 10_000.0);
+            let push = if (k / 50) % 2 == 0 { 2.0 } else { -2.0 };
+            let force = slosh.step(0.01, Vector3::new(push, 0.0, 0.0), UnitQuaternion::identity(), mass);
+            // Swinging at resonance builds up tens of m/s^2 at most, never a numerical blow-up.
+            assert!(force.norm() <= 100.0 * slosh.m_eq + 1e-9, "force {force:?} with {mass:.3} kg of liquid");
+        }
     }
 
     #[test]
