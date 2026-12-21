@@ -213,9 +213,6 @@ impl MPC_Simulation {
             mpc.set_manual_weights(true, Some(q_matrix), Some(r_matrix), Some(qn_matrix));
         }
 
-        // CAPTURE START TIME AFTER SHIELD
-        let descent_start_time = sim.current_time;
-
         let mut steps = 0;
         let max_steps = 1_500; 
 
@@ -246,8 +243,8 @@ impl MPC_Simulation {
 
             let state = sim.fsm.get_state_mut();
             if let Some(traj) = &state.trajectory_state {
-                // Fix: Compare current time to when descent ACTUALLY started
-                let time_since_traj = sim.current_time - descent_start_time;
+                // The plan is replaced every second and starts at the state it was made from.
+                let time_since_traj = sim.current_time - state.trajectory_generation_time;
                 
                 let target_pos = if time_since_traj >= traj.time_of_flight_s || traj.positions.is_empty() {
                     if let Some(&last_pos) = traj.positions.last() {
