@@ -7,10 +7,10 @@ how to run it. Everything else in the repository is background.
 | | |
 |---|---|
 | Proof | [`math/10-landing-proof.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/math/10-landing-proof.md) |
-| In the paper | [`paper/main-share.pdf`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/paper/main-share.pdf): Section 4.5 (the program and Theorem F), Section 6.3 (benchmarks), Appendix E (proof) |
+| In the paper | [`aiaa-2027-algorithm`](https://github.com/Propulsive-Landers-GT/aiaa-research/tree/main/lossless-navigation/aiaa-2027-algorithm): the program, its soundness proof and the benchmarks |
 | Code | [`solver/gtpl_guidance/landing.py`](gtpl_guidance/landing.py) (entry point), `fcg.py` (the program), `flat.py` (the formulas) |
 | Benchmarks against successive convexification | [`solver/RESULTS-FLAT.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/solver/RESULTS-FLAT.md) |
-| Why exact lossless convexification is still impossible | [`AUDIT-2026-11.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/AUDIT-2026-11.md) |
+| Why exact lossless convexification is still impossible | [`aiaa-2027-impossibility`](https://github.com/Propulsive-Landers-GT/aiaa-research/tree/main/lossless-navigation/aiaa-2027-impossibility) |
 
 ## 1. The simplification
 
@@ -156,7 +156,7 @@ plan is checked by `flatcert.check_limits` before it is flown.
 
 This is **not** lossless convexification. That remains impossible for our vehicle: no convex program can accept
 exactly the landings that are flyable, because the set of flyable landings is not convex
-([`AUDIT-2026-11.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/AUDIT-2026-11.md)). The algorithm sits on the safe side of that line. It accepts only flyable
+([`aiaa-2027-impossibility`](https://github.com/Propulsive-Landers-GT/aiaa-research/tree/main/lossless-navigation/aiaa-2027-impossibility)). The algorithm sits on the safe side of that line. It accepts only flyable
 landings, and it turns down a thin band of landings that are flyable only by tilting hard to throw thrust away.
 
 | what it costs | how much |
