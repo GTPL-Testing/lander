@@ -6,11 +6,26 @@ use crate::algorithms::guidance::Lossless;
 use crate::algorithms::control::MPC;
 use crate::vehicle::{MassProperties, VehicleParameters};
 
+/// `sequence` as seen `nodes` horizon steps later, interpolated between nodes and holding the last one.
+fn advance_sequence(sequence: &[Array1<f64>], nodes: f64) -> Vec<Array1<f64>> {
+    let nodes = if nodes.is_finite() { nodes.max(0.0) } else { 0.0 };
+    let last = sequence.len().saturating_sub(1);
+    let (whole, fraction) = (nodes.floor() as usize, nodes.fract());
+    (0..sequence.len())
+        .map(|i| {
+            let from = i.saturating_add(whole).min(last);
+            &sequence[from] * (1.0 - fraction) + &sequence[(from + 1).min(last)] * fraction
+        })
+        .collect()
+}
+
 pub struct Autopilot {
     navigator: Box<dyn Navigator>,
     guidance: Box<dyn GuidancePlanner>,
     controller: Box<dyn Controller>,
+    /// Last accepted control sequence, one entry per horizon node, starting at `previous_control_time`.
     previous_control: Vec<Array1<f64>>,
+    previous_control_time: Option<f64>,
     vehicle_parameters: VehicleParameters,
 }
 
@@ -30,6 +45,7 @@ impl Autopilot {
             guidance: Box::new(lossless),
             controller: Box::new(mpc),
             previous_control,
+            previous_control_time: None,
             vehicle_parameters,
         }
     }
@@ -46,6 +62,7 @@ impl Autopilot {
             guidance,
             controller,
             previous_control,
+            previous_control_time: None,
             vehicle_parameters,
         }
     }
@@ -60,6 +77,8 @@ impl Autopilot {
             mpc.inertia_kg_m2 = parameters.mass_properties().inertia_kg_m2;
             mpc.gimbal_limit_rad = parameters.tvc.max_angle_rad;
             mpc.gimbal_lever_arm_m = parameters.tvc.lever_arm_m(1.0);
+            mpc.dry_mass_kg = parameters.dry_mass_kg();
+            mpc.mdot_per_newton = guidance_alpha;
         }
         if let Some(lossless) = self.lossless_mut() {
             lossless.dry_mass = parameters.dry_mass_kg();
@@ -126,6 +145,7 @@ impl Autopilot {
     /// Custom controllers can reset their internal history through `controller_mut`.
     pub fn reset_control(&mut self, control: [f64; 3], mass: f64, now: f64) {
         self.previous_control = vec![Array1::from(control.to_vec()); self.controller.get_horizon_steps()];
+        self.previous_control_time = None;
         if let Some(mpc) = self.mpc_mut() {
             mpc.reset(mass, now);
         }
@@ -209,20 +229,15 @@ impl Autopilot {
             return None;
         };
         
-        if let Ok(control_sequence) = self.controller.update(&mpc_state, &xref_traj, &uref_traj, &self.previous_control, state.mass) {
+        // The controller runs much faster than its horizon step (0.02 s against 0.2 s), so the last
+        // plan is advanced by the time that actually passed, not by a whole node per call.
+        let elapsed = self.previous_control_time.map_or(0.0, |t| now - t);
+        let warm_start = advance_sequence(&self.previous_control, elapsed / self.controller.get_time_step());
+        if let Ok(control_sequence) = self.controller.update(&mpc_state, &xref_traj, &uref_traj, &warm_start, state.mass) {
             if let Some(first_control) = control_sequence.first() {
                 let out = [first_control[0], first_control[1], first_control[2]];
-                
-                if control_sequence.len() > 1 {
-                    let mut shifted = control_sequence[1..].to_vec();
-                    if let Some(last) = shifted.last().cloned() {
-                        shifted.push(last);
-                    }
-                    self.previous_control = shifted;
-                } else {
-                    self.previous_control = control_sequence;
-                }
-                
+                self.previous_control = control_sequence;
+                self.previous_control_time = Some(now);
                 return Some(out);
             }
         }
@@ -428,6 +443,30 @@ mod tests {
         let magnitude = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() * 70.0;
         assert!((uref[0][2] - magnitude).abs() < 1e-9);
         assert_eq!((uref[0][0], uref[0][1]), (0.0, 0.0), "gimbal reference stays at trim");
+    }
+
+    #[test]
+    fn warm_start_advances_by_elapsed_time() {
+        let plan: Vec<Array1<f64>> = (0..4).map(|i| Array1::from(vec![0.0, 0.0, 100.0 * i as f64])).collect();
+        let thrust = |nodes: f64| advance_sequence(&plan, nodes).iter().map(|u| u[2]).collect::<Vec<_>>();
+        assert_eq!(thrust(0.0), [0.0, 100.0, 200.0, 300.0]);
+        // 0.05 s into a 0.2 s node is a quarter of a node, not a whole one.
+        assert_eq!(thrust(0.25), [25.0, 125.0, 225.0, 300.0]);
+        assert_eq!(thrust(1.0), [100.0, 200.0, 300.0, 300.0]);
+        assert_eq!(thrust(50.0), [300.0; 4]);
+        assert_eq!(thrust(f64::NAN), thrust(0.0));
+    }
+
+    #[test]
+    fn configuring_a_vehicle_updates_the_mpc_mass_model() {
+        let mut autopilot = Autopilot::new();
+        let mut parameters = VehicleParameters::default();
+        parameters.engines[0].propulsion.specific_impulse_s *= 0.5;
+        let alpha = parameters.engines[0].propulsion.alpha();
+        autopilot.configure_vehicle(&parameters, alpha);
+        let mpc = autopilot.mpc_mut().unwrap();
+        assert_eq!(mpc.mdot_per_newton, alpha);
+        assert_eq!(mpc.dry_mass_kg, parameters.dry_mass_kg());
     }
 
     #[test]
