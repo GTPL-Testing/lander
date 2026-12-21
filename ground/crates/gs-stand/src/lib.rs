@@ -398,6 +398,15 @@ impl App {
                         }
                     }
                 }
+                Effect::ClearActuationQueue => {
+                    let dropped = self.boards.clear_actuation_queue();
+                    if !dropped.is_empty() {
+                        self.event(
+                            Severity::Warning,
+                            format!("dropped before sending: {}", dropped.join(", ")),
+                        );
+                    }
+                }
                 Effect::Mtv(p) => match self.mtv.set_percent(p) {
                     Ok(()) => {
                         // A write into a dead helper's pipe can still succeed; only health

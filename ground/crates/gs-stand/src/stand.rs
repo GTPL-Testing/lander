@@ -16,6 +16,8 @@ use crate::sequence::{arduino_device, valve_tag, Action, Sequence, STAND_VALVES}
 pub enum Effect {
     /// Write this command to that board.
     Serial(Role, String),
+    /// Drop every command still waiting for the actuation board.
+    ClearActuationQueue,
     /// Command the MTV to this opening.
     Mtv(f32),
     Event(Severity, String),
@@ -313,6 +315,13 @@ impl Stand {
             ));
         } else {
             fx.push(Effect::Event(Severity::Critical, format!("ABORT ({why})")));
+        }
+        // Commands leave one at a time (`min_command_gap_ms`), so without this a queued
+        // `omv open` or `kaboom start` would still go out, ahead of the abort's own commands.
+        // In Safe the queue can only hold an earlier safing list; keep it, so that pressing
+        // Abort repeatedly cannot hold back the end of that list.
+        if self.mode != StandMode::Safe {
+            fx.push(Effect::ClearActuationQueue);
         }
         // Igniter first, then everything else.
         self.apply(&Action::Output { id: StandOutput::Igniter, on: false }, now, fx);
@@ -794,9 +803,19 @@ action = "loadcell engine end"
     fn abort_always_accepted_and_safes_everything() {
         for mut s in [stand(), armed(), in_sequence()] {
             let was_running = s.sequence_running();
+            let was_safe = s.mode() == StandMode::Safe;
             let fx = accepted(&mut s, ABORT);
             let cmds = serial_cmds(&fx);
             assert_eq!(cmds[0], "kaboom end", "igniter first");
+            // Unsent commands are dropped before the first one of the abort, except from Safe,
+            // where the queue can only hold an earlier safing list.
+            let clear = fx.iter().position(|e| *e == Effect::ClearActuationQueue);
+            let first = fx.iter().position(|e| matches!(e, Effect::Serial(..)));
+            if was_safe {
+                assert_eq!(clear, None);
+            } else {
+                assert!(clear.is_some() && clear < first);
+            }
             assert!(cmds.contains(&"reset all".to_string()));
             assert!(cmds.contains(&"omv close".to_string()));
             assert!(cmds.contains(&"igv close".to_string()));

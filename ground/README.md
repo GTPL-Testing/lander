@@ -113,7 +113,7 @@ cargo run --release --bin gs-bridge -- --replay logs/<utc>-<name>/
 
 ## Safety notes
 
-- **Stand abort** ends any sequence, turns the igniter off, closes the mains, closes the MTV and opens
+- **Stand abort** drops any command still waiting for the board, ends any sequence, turns the igniter off, closes the mains, closes the MTV and opens
   the vents (the safing list in `stand/config.toml`). The old `exit` only closed OFILL and IGV.
 - **Restarting `gs-stand` (or plugging USB back in) resets the Arduino, whose `setup()` closes both
   vents.** That is in the Arduino sketch, not in this software; it is flagged as a Warning event on
