@@ -72,7 +72,7 @@ in the plot chooser · **drawer** = Tuning / Jog drawer (unchanged).
 | Plot: Velocity x y z | Plot chip "Velocity" |
 | Plot: Attitude roll pitch yaw tilt | Plot chip "Attitude" |
 | Plot: Gimbal θ φ (±15° marks) | Plot chip "Gimbal" |
-| Plot: Thrust (marks at 300 / 1200 N) | Plot chip "Thrust", shown by default |
+| Plot: Thrust (marks at 400 / 1000 N) | Plot chip "Thrust", shown by default |
 | Plot: Trajectory deviation | Plot chip "Off trajectory" |
 | Tuning drawer: Refresh, Discard edits, 4 flight params, Apply, MPC weights Q/Qn/R table, Apply weights, Restore built-in | Drawer, unchanged (opened from the rail) |
 | Jog drawer: Auto/Jog switch, streaming state, Resume, θ φ sliders, thrust enable + slider, RCS −1/0/+1, Zero all | Drawer, unchanged (opened from the rail) |

@@ -32,6 +32,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P | Action | Why | Where |
 |---|---|---|---|
 | P1 | Rerun CEA with **liquid N2O** / paraffin. | The only committed run is liquid oxygen / paraffin (its folder was misnamed "N2O" and is now `CEA OF7.1 PC40 LOXPW`), so Isp, c* and the throat heat flux built on it are off. | `vehicles/monarch/propulsion/` |
+| P1 | Refit the simulator's Isp and c* curves (`isp_coeff`, `cstar_coeff`) from the corrected CEA run, with an explicit combustion efficiency on both. | They match a CEA run where N2O had zero enthalpy (temperature left blank). At O/F 7.1 they give c* 1415 m/s and Isp 217 s; an independent equilibrium check with the real enthalpy gives about 1595 m/s and 248 s ideal. The 0.85 efficiency is applied to chamber pressure only, so simulated chamber pressure is about 11% low and the 216 s in the vehicle file has no loss in it. | `sim/RocketSimulation/rust_rocket_sim/src/fluid_dynamics.rs`, `vehicles/monarch/vehicle.toml` |
 | P1 | Decide frozen vs equilibrium properties for the Bartz heat-flux estimate, and the worst-case tank temperature. | Both change the nozzle thermal margin and the relief sizing. | `vehicles/monarch/propulsion/` |
 | P2 | Run the MATLAB scripts once to confirm they still match. | They were edited but MATLAB was not run. | `vehicles/monarch/propulsion/`, `gnc/control/LQR` |
 

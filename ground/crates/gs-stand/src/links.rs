@@ -145,6 +145,17 @@ impl BoardManager {
         }
     }
 
+    /// Drop everything not yet written to the actuation board. Returns the dropped commands.
+    pub fn clear_actuation_queue(&mut self) -> Vec<String> {
+        let Some(link) = self.actuation.as_mut() else { return Vec::new() };
+        let (probes, dropped): (Vec<_>, Vec<_>) = link.queue.drain(..).partition(|c| c.probe);
+        if !probes.is_empty() {
+            // That probe never left, so its missing reply must not count as a miss.
+            link.probe_outstanding = false;
+        }
+        dropped.into_iter().map(|c| c.text).collect()
+    }
+
     pub fn tick(&mut self, now: Instant) -> Vec<LinkEvent> {
         let mut events = Vec::new();
         self.tick_links(now, &mut events);
@@ -570,6 +581,31 @@ mod tests {
         assert_eq!(w.merged_commands, 0, "commands must never merge");
         drop(w);
         assert!(ev.iter().any(|e| matches!(e, LinkEvent::Loadcells(_))));
+    }
+
+    #[test]
+    fn clearing_the_queue_drops_unsent_commands_only() {
+        let (mut m, world) = manager();
+        run(&mut m, 1.5);
+        let mut ev = Vec::new();
+        for c in ["igv open", "omv open", "kaboom start"] {
+            m.send(Role::Actuation, c.into(), &mut ev);
+        }
+        assert_eq!(m.clear_actuation_queue(), vec!["igv open", "omv open", "kaboom start"]);
+        m.send(Role::Actuation, "kaboom end".into(), &mut ev);
+        let ev = run(&mut m, 1.0);
+        let sent: Vec<&str> = ev
+            .iter()
+            .filter_map(|e| match e {
+                LinkEvent::Sent(Role::Actuation, c) => Some(c.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, vec!["kaboom end"]);
+        let w = world.lock().unwrap();
+        assert!(!w.omv_open && !w.igv_open && !w.kaboom);
+        drop(w);
+        assert!(m.actuation_ok(), "a dropped probe must not count as a lost board");
     }
 
     #[test]

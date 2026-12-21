@@ -50,7 +50,7 @@ the same code that flies.
 | `SetPhase(Hover \| Descent)` | Ascent, Hover or Descent. Any other target is rejected. |
 | `SetFlightParams`, `SetMpcWeights` | always (values are range-checked) |
 | `SetControlMode(Jog)` | Standby only. Any phase change forces Auto. |
-| `Jog` | control mode Jog. Clamped to gimbal ±15°, thrust 0–1200 N. Setpoint expires after 0.5 s without refresh. |
+| `Jog` | control mode Jog. Clamped to gimbal ±15°, thrust 0 to `max_thrust_n` (1000 N). Setpoint expires after 0.5 s without refresh. |
 | `SetValve` | Standby only |
 
 `Abort` cuts thrust. In flight that means the vehicle falls; "land now" is `SetPhase(Descent)`.
@@ -91,7 +91,8 @@ The Arduino serial protocol has no acks, so a valve's reported state is the comm
 - Nothing clears `terminated` or leaves `Landed`: restart the flight software between runs.
 - A guidance solve that fails can block the flight loop for seconds. From the ground that looks
   like a link dropout (`link_age_s` and last-rx age both spike).
-- No authentication. Keep the link on an isolated network.
+- No authentication. Keep the link on an isolated network. The WebSocket upgrade returns 403 when a
+  browser page from another host asks for it (`Origin` must match `Host` or be loopback).
 
 ## WebSocket API (`ws://<bridge>:8080/ws`)
 

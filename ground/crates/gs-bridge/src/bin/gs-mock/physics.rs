@@ -7,9 +7,10 @@ use gs_protocol::TrajectoryMsg;
 pub type Vec3 = [f64; 3];
 
 pub const G: f64 = 9.81;
-pub const WET_MASS_KG: f64 = 78.0;
-pub const DRY_MASS_KG: f64 = 58.0;
-pub const MAX_THRUST_N: f64 = 1200.0;
+// Masses and thrust as in vehicles/monarch/vehicle.toml.
+pub const WET_MASS_KG: f64 = 79.9;
+pub const DRY_MASS_KG: f64 = 55.88;
+pub const MAX_THRUST_N: f64 = 1000.0;
 pub const MAX_GIMBAL_RAD: f64 = 15.0 * std::f64::consts::PI / 180.0;
 
 /// Effective exhaust velocity of a monopropellant engine (Isp ~160 s).

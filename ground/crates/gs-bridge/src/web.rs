@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
+use axum::http::header::{HeaderMap, HOST, ORIGIN};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -13,7 +15,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, oneshot};
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::hub::Hub;
 use crate::live::LinkRequest;
@@ -60,8 +62,41 @@ async fn static_files(State(state): State<AppState>, request: Request) -> Respon
     }
 }
 
-async fn ws_upgrade(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+async fn ws_upgrade(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let origin = headers.get(ORIGIN).map(|v| v.to_str().unwrap_or(""));
+    let host = headers.get(HOST).and_then(|v| v.to_str().ok());
+    if !origin_allowed(origin, host) {
+        warn!("refused a WebSocket from another site: origin {origin:?}, host {host:?}");
+        return (StatusCode::FORBIDDEN, "cross-site WebSocket refused\n").into_response();
+    }
     upgrade.on_upgrade(move |socket| client_session(socket, state))
+}
+
+/// Whether a WebSocket handshake may proceed. Browsers do not apply the same-origin policy to
+/// WebSockets, so without this any page open on the operator's laptop could send commands.
+///
+/// Allowed: no `Origin` (scripts, not browsers), a page served by this bridge (origin and `Host`
+/// name the same host and port), and a page served from this computer (the Vite dev server).
+fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    let Some(authority) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if host.is_some_and(|host| host.eq_ignore_ascii_case(authority)) {
+        return true;
+    }
+    let name = match authority.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => authority,
+    };
+    name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "[::1]"
 }
 
 async fn client_session(mut socket: WebSocket, state: AppState) {
@@ -130,6 +165,42 @@ async fn handle_client_text(text: &str, state: &AppState) -> Result<(), String> 
                 .await
                 .map_err(|_| LINK_DOWN.to_string())?;
             answer.await.map_err(|_| LINK_DOWN.to_string())?
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin_allowed;
+
+    #[test]
+    fn pages_served_by_the_bridge_and_non_browsers_may_connect() {
+        assert!(origin_allowed(None, Some("127.0.0.1:8080")));
+        assert!(origin_allowed(Some("http://localhost:8080"), Some("localhost:8080")));
+        assert!(origin_allowed(Some("http://192.168.1.20:8080"), Some("192.168.1.20:8080")));
+        assert!(origin_allowed(Some("http://GS-Laptop.local:8080"), Some("gs-laptop.local:8080")));
+    }
+
+    #[test]
+    fn the_dev_server_on_this_computer_may_connect() {
+        // Vite proxies /ws with the bridge's own address as Host.
+        assert!(origin_allowed(Some("http://localhost:5173"), Some("127.0.0.1:8080")));
+        assert!(origin_allowed(Some("http://127.0.0.1:5173"), Some("127.0.0.1:8080")));
+        assert!(origin_allowed(Some("http://[::1]:5173"), Some("127.0.0.1:8080")));
+    }
+
+    #[test]
+    fn other_sites_may_not_connect() {
+        for origin in [
+            "https://example.com",
+            "http://example.com:8080",
+            "http://localhost.example.com",
+            "http://127.0.0.1.example.com:8080",
+            "http://192.168.1.20:9000",
+            "null",
+            "",
+        ] {
+            assert!(!origin_allowed(Some(origin), Some("192.168.1.20:8080")), "{origin}");
         }
     }
 }
