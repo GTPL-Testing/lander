@@ -223,7 +223,7 @@ impl MPC {
         self.last_status = info.status;
         match info.status {
             // An accepted step, or (line search failed) the bound-projected warm start, which is
-            // the previous plan shifted by one step: both are flyable.
+            // the previous plan advanced to now: both are flyable.
             mpc_crate::MpcStatus::Converged
             | mpc_crate::MpcStatus::MaxIterations
             | mpc_crate::MpcStatus::LineSearchFailed => {}
@@ -306,50 +306,19 @@ impl Controller for MPC {
                         1000.0, 1000.0, 1000.0
                     ]));
                 }
-                FlightPhase::Hover => {
-                    self.q = Array2::<f64>::from_diag(&Array1::from(vec![
+                // Scaled so each term is of order one at the error we accept: position to 0.1 m,
+                // attitude to a few degrees, velocity to 0.05 m/s. Weighting attitude far above
+                // position keeps the vehicle upright but lets it drift off the pad.
+                FlightPhase::Hover | FlightPhase::Descent => {
+                    let q = Array1::from(vec![
                         200.0, 200.0, 800.0,
-                        60000.0, 60000.0, 0.0, 0.0,
-                        100.0, 100.0, 250.0,
-                        500.0, 500.0, 500.0
-                    ]));
-                    self.r = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, 1.0]));
-                    self.qn = Array2::<f64>::from_diag(&Array1::from(vec![
-                        200.0, 200.0, 1000.0,
-                        100000.0, 100000.0, 0.0, 0.0,
-                        100.0, 100.0, 300.0,
-                        1000.0, 1000.0, 1000.0
-                    ]));
-                }
-                // FlightPhase::Descent => {
-                //     self.q = Array2::<f64>::from_diag(&Array1::from(vec![
-                //         300.0, 300.0, 800.0,
-                //         100000.0, 100000.0, 0.0, 0.0,
-                //         100.0, 100.0, 6000.0,
-                //         500.0, 500.0, 500.0
-                //     ]));
-                //     self.r = Array2::<f64>::from_diag(&Array1::from(vec![50.0, 50.0, 0.005]));
-                //     self.qn = Array2::<f64>::from_diag(&Array1::from(vec![
-                //         150.0, 150.0, 50000.0,
-                //         120000.0, 120000.0, 0.0, 0.0,
-                //         100.0, 100.0, 200.0,
-                //         1000.0, 1000.0, 1000.0
-                //     ]));
-                // }
-                FlightPhase::Descent => {
-                    self.q = Array2::<f64>::from_diag(&Array1::from(vec![
-                        63.50988949825596, 63.50988949825596, 946.260417689045,
-                        742900.8388804018, 742900.8388804018, 0.0, 0.0,
-                        603.5557178399907, 603.5557178399907, 29000.196886678063,
-                        11491.26826743796, 11491.26826743796, 622.1444989888226
-                    ]));
-                    self.r = Array2::<f64>::from_diag(&Array1::from(vec![36.07731488312801, 36.07731488312801, 0.01225425568348351]));
-                    self.qn = Array2::<f64>::from_diag(&Array1::from(vec![
-                        37.098008383796135, 37.098008383796135, 2900.6586839033803,
-                        2146796.4902601726, 2146796.4902601726, 0.0, 0.0,
-                        266.4773620259802, 266.4773620259802, 21339.235884421676,
-                        10928.714433495239, 10928.714433495239, 16158.617448578461
-                    ]));
+                        4000.0, 4000.0, 0.0, 0.0,
+                        300.0, 300.0, 800.0,
+                        200.0, 200.0, 200.0
+                    ]);
+                    self.q = Array2::<f64>::from_diag(&q);
+                    self.qn = Array2::<f64>::from_diag(&(q * 10.0));
+                    self.r = Array2::<f64>::from_diag(&Array1::from(vec![2000.0, 2000.0, 0.0025]));
                 }
                 _ => {}
             }
