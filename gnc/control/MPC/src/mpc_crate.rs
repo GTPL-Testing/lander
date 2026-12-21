@@ -17,7 +17,7 @@
 //! Gauss-Newton model of `J / 2`: `H = Su' Qbar Su + Rbar`, `g = Su' Qbar r + Rbar (U - Uref)`.
 //!
 //! Entry points:
-//! - [`mpc_main`] / [`mpc_step`]: SQP with a projected-gradient QP (used by `vehicles/monarch/flight-software`).
+//! - [`mpc_main`] / [`mpc_step`]: SQP with a projected-Newton QP (used by `vehicles/monarch/flight-software`).
 //! - [`OpEnSolve`] / [`OpEnSolveWithPrev`] / [`OpEnSolveWithPlant`]: one SQP step solved with
 //!   OpEn PANOC plus input smoothing (used by `sim`).
 //!
@@ -70,7 +70,7 @@ impl MpcStatus {
 
 #[derive(Debug, Clone, Default)]
 pub struct MPCDebugInfo {
-    /// Inner QP iterations of the last solve (PANOC or PGD).
+    /// Inner QP iterations of the last solve (PANOC or projected Newton).
     pub iterations: usize,
     pub status: MpcStatus,
     /// Nonlinear merit at the warm start and at the returned sequence.
@@ -476,45 +476,85 @@ fn assemble_qp(xs: &[Array1<f64>], U: &[Array1<f64>], uref: &[Array1<f64>], xref
     QpModel { H, g, Su }
 }
 
-/// Box-constrained QP `min 0.5 dU' H dU + g' dU` by Jacobi-preconditioned projected gradient
-/// with backtracking. Returns the solution and the number of iterations used.
-fn solve_qp_pgd(H: &Array2<f64>, g: &Array1<f64>, dU_min: &Array1<f64>, dU_max: &Array1<f64>, dU_init: &Array1<f64>, max_iters: usize) -> (Array1<f64>, usize) {
-    let n = dU_init.len();
-    let project = |v: &mut Array1<f64>| {
-        for i in 0..n {
-            v[i] = v[i].max(dU_min[i]).min(dU_max[i]);
-        }
-    };
-    let mut dU = dU_init.clone();
-    project(&mut dU);
-    let h_diag = H.diag().mapv(|v| v.max(1e-8));
-
-    let mut iters = 0;
-    for _ in 0..max_iters {
-        iters += 1;
-        let grad = H.dot(&dU) + g;
-        if grad.norm() < 1e-6 {
-            break;
-        }
-        let cost_old = QP_cost(H, g, &dU);
-        // With the Jacobi scaling the natural step is 1; halve until the cost decreases.
-        let mut alpha = 1.0;
-        let mut accepted = None;
-        while alpha > 1e-20 {
-            let mut cand = &dU - &(alpha * &grad / &h_diag);
-            project(&mut cand);
-            if QP_cost(H, g, &cand) < cost_old {
-                accepted = Some(cand);
-                break;
+/// Solve `H_ff d = -grad_f` over the free variables by Cholesky. None if `H_ff` is not positive
+/// definite.
+fn free_newton_step(H: &Array2<f64>, grad: &Array1<f64>, free: &[usize]) -> Option<Vec<f64>> {
+    let k = free.len();
+    let mut l = Array2::<f64>::zeros((k, k));
+    for r in 0..k {
+        for c in 0..=r {
+            let mut v = H[(free[r], free[c])];
+            for j in 0..c {
+                v -= l[(r, j)] * l[(c, j)];
             }
-            alpha *= 0.5;
-        }
-        match accepted {
-            Some(c) => dU = c,
-            None => break,
+            if r == c {
+                if !(v > 0.0) {
+                    return None;
+                }
+                l[(r, r)] = v.sqrt();
+            } else {
+                l[(r, c)] = v / l[(c, c)];
+            }
         }
     }
-    (dU, iters)
+    let mut d: Vec<f64> = free.iter().map(|&i| -grad[i]).collect();
+    for r in 0..k {
+        for j in 0..r {
+            d[r] -= l[(r, j)] * d[j];
+        }
+        d[r] /= l[(r, r)];
+    }
+    for r in (0..k).rev() {
+        for j in r + 1..k {
+            d[r] -= l[(j, r)] * d[j];
+        }
+        d[r] /= l[(r, r)];
+    }
+    Some(d)
+}
+
+/// Box-constrained strictly convex QP `min 0.5 dU' H dU + g' dU` by projected Newton (Bertsekas
+/// 1982): a Newton step on the variables not held at a bound, projected back onto the box, with
+/// backtracking. Returns the solution and the number of iterations used.
+///
+/// The attitude and velocity weights make H badly conditioned, so a first-order method stops far
+/// from the optimum at any iteration count that fits in the control period. This reaches it in a
+/// handful of small factorizations.
+fn solve_box_qp(H: &Array2<f64>, g: &Array1<f64>, dU_min: &Array1<f64>, dU_max: &Array1<f64>, dU_init: &Array1<f64>, max_iters: usize) -> (Array1<f64>, usize) {
+    let n = dU_init.len();
+    let project = |v: &Array1<f64>| Array1::from_shape_fn(n, |i| v[i].max(dU_min[i]).min(dU_max[i]));
+    let mut dU = project(dU_init);
+    for iter in 0..max_iters {
+        let grad = H.dot(&dU) + g;
+        let free: Vec<usize> = (0..n)
+            .filter(|&i| !((dU[i] <= dU_min[i] && grad[i] > 0.0) || (dU[i] >= dU_max[i] && grad[i] < 0.0)))
+            .collect();
+        let Some(step) = free_newton_step(H, &grad, &free) else { return (dU, iter) };
+        let mut d = Array1::<f64>::zeros(n);
+        for (&i, s) in free.iter().zip(step) {
+            d[i] = s;
+        }
+        let cost = QP_cost(H, g, &dU);
+        if -d.dot(&grad) <= 1e-10 * (1.0 + cost.abs()) {
+            return (dU, iter);
+        }
+        let mut alpha = 1.0;
+        let accepted = loop {
+            let candidate = project(&(&dU + &(alpha * &d)));
+            if QP_cost(H, g, &candidate) < cost {
+                break Some(candidate);
+            }
+            alpha *= 0.5;
+            if alpha < 1e-10 {
+                break None;
+            }
+        };
+        match accepted {
+            Some(candidate) => dU = candidate,
+            None => return (dU, iter),
+        }
+    }
+    (dU, max_iters)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -562,7 +602,7 @@ fn project_controls(U: &[Array1<f64>], u_min: &Array1<f64>, u_max: &Array1<f64>)
 }
 
 // ---------------------------------------------------------------------------------------------
-// SQP with projected gradient (vehicles/monarch/flight-software)
+// SQP with a projected-Newton QP (vehicles/monarch/flight-software)
 // ---------------------------------------------------------------------------------------------
 
 /// Sequential QP from the warm start `U_init`. Returns the control sequence, the predicted
@@ -608,7 +648,7 @@ fn nmpc_step(x0: &Array1<f64>, U_init: &[Array1<f64>], xref_traj: &[Array1<f64>]
                 hi[k * m + i] = u_max[i] - Uflat[k * m + i];
             }
         }
-        let (dU, qp_iters) = solve_qp_pgd(&qp.H, &qp.g, &lo, &hi, &Array1::zeros(m * N), 20);
+        let (dU, qp_iters) = solve_box_qp(&qp.H, &qp.g, &lo, &hi, &Array1::zeros(m * N), 50);
         info.iterations = qp_iters;
 
         // Already at the QP solution: another outer iteration would rebuild the same problem.
@@ -683,9 +723,8 @@ pub fn mpc_step(x: &Array1<f64>, U_warm: &mut Vec<Array1<f64>>, xref_traj: &Vec<
 /// [`PlantModel::full_scale`]`(mass, moi)` and without the diagnostics.
 ///
 /// Returns the next warm start sequence, the predicted next state (not used in flight; the
-/// navigator provides it) and the control to apply. `_alpha_pgd` is ignored: the QP solver uses
-/// Jacobi-scaled steps with backtracking, whose natural step size is 1. It is kept so existing
-/// callers compile.
+/// navigator provides it) and the control to apply. `_alpha_pgd` is ignored (the QP solver
+/// has no step size to tune); it is kept so existing callers compile.
 pub fn mpc_main(x: &Array1<f64>, U_warm: &mut Vec<Array1<f64>>, xref_traj: &Vec<Array1<f64>>, Q: &Array2<f64>, R: &Array2<f64>, QN: &Array2<f64>, u_min: &Array1<f64>, u_max: &Array1<f64>, sqp_iters: usize, _alpha_pgd: f64, mass: f64, moi: &Array2<f64>, dt: f64) -> (Vec<Array1<f64>>, Array1<f64>, Array1<f64>) {
     let plant = PlantModel::full_scale(mass, moi);
     let (U, x_new, u_apply, _info) = mpc_step(x, U_warm, xref_traj, Q, R, QN, u_min, u_max, sqp_iters, &plant, dt);
@@ -981,17 +1020,41 @@ mod constraint_tests {
     use super::*;
 
     #[test]
-    fn pgd_projects_initial_and_final_delta() {
+    fn qp_projects_initial_and_final_delta() {
         let h = Array2::eye(3);
         let g = Array1::from(vec![-100.0, 100.0, 0.0]);
         let lo = Array1::from(vec![-0.2, -0.2, -1.0]);
         let hi = -&lo;
         for iters in [0, 20] {
-            let (u, _) = solve_qp_pgd(&h, &g, &lo, &hi, &Array1::from(vec![9.0, -9.0, 8.0]), iters);
+            let (u, _) = solve_box_qp(&h, &g, &lo, &hi, &Array1::from(vec![9.0, -9.0, 8.0]), iters);
             for i in 0..3 {
                 assert!(u[i] >= lo[i] && u[i] <= hi[i]);
             }
         }
+    }
+
+    #[test]
+    fn box_qp_reaches_the_optimum_of_an_ill_conditioned_problem() {
+        // H = L L' with row scales spanning 1e3 (condition number about 1e8), some bounds active.
+        let n = 12;
+        let l = Array2::from_shape_fn((n, n), |(r, c)| {
+            let scale = 10f64.powf(3.0 * r as f64 / (n - 1) as f64);
+            if r == c { scale } else if c < r { 0.6 * scale * ((3 * r + 5 * c) as f64).sin() } else { 0.0 }
+        });
+        let h = l.dot(&l.t());
+        let g = Array1::from_shape_fn(n, |i| 50.0 * (i as f64 + 1.0).cos());
+        let (lo, hi) = (Array1::from_elem(n, -0.5), Array1::from_elem(n, 0.5));
+        let (u, iters) = solve_box_qp(&h, &g, &lo, &hi, &Array1::zeros(n), 50);
+        assert!(iters < 50, "did not converge");
+        // Optimality for a box: a projected, diagonally scaled gradient step does not move.
+        let grad = h.dot(&u) + &g;
+        let mut active = 0;
+        for i in 0..n {
+            let step = (u[i] - grad[i] / h[(i, i)]).max(lo[i]).min(hi[i]) - u[i];
+            assert!(step.abs() < 1e-6, "variable {i} is not optimal: {step}");
+            active += (u[i] == lo[i] || u[i] == hi[i]) as usize;
+        }
+        assert!(active > 0 && active < n, "{active} of {n} bounds active");
     }
 
     #[test]

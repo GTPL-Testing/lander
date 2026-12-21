@@ -6,7 +6,7 @@ Control algorithms for GT Propulsive Landers.
 
 | Path | Status |
 |------|--------|
-| `MPC/` (crate `MPC`) | **Canonical.** Nonlinear MPC for the TVC lander. Used by `vehicles/monarch/flight-software` (`mpc_main`, SQP with a projected-gradient QP) and by `sim` (`OpEnSolve`, one SQP step solved with OpEn PANOC). |
+| `MPC/` (crate `MPC`) | **Canonical.** Nonlinear MPC for the TVC lander. Used by `vehicles/monarch/flight-software` (`mpc_main`, SQP with a projected-Newton QP) and by `sim` (`OpEnSolve`, one SQP step solved with OpEn PANOC). |
 | `LQR/` | MATLAB LQR design scripts (symbolic Jacobians, `dlqr`). Reference only; MATLAB is needed to run them and they are not in CI. `calculateLQRNum_test.m` is stale (see its header). |
 
 RCS: the canonical RCS controller is `vehicles/monarch/flight-software/src/algorithms/rcs.rs`. The old stand-alone
@@ -35,7 +35,7 @@ quaternion. Control `u` (3): `[gimbal_theta, gimbal_phi, thrust]`.
   `LineSearchFailed`, `SolverFailed`, `InvalidInput`. `status.is_optimized()` is true for the
   first two. On the others the returned sequence is the bound-projected warm start (zeros for an
   empty horizon). Nothing in the solve path prints or panics on bad numerics.
-- **Entry points with diagnostics:** `mpc_step(.., &PlantModel, dt)` (PGD/SQP) and
+- **Entry points with diagnostics:** `mpc_step(.., &PlantModel, dt)` (SQP) and
   `OpEnSolveWithPlant(.., &PlantModel, ..)` (PANOC).
 - **Horizon.** With the full-scale inertia a 1 s horizon is too short to stabilise the lateral
   (tilt, then translate) mode; 2 s works (see the closed-loop test). `vehicles/monarch/flight-software` uses
