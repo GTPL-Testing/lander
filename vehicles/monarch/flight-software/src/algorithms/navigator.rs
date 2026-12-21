@@ -608,7 +608,11 @@ mod tests {
         let truth = UnitQuaternion::from_euler_angles(0.0, 0.0, 20f64.to_radians());
         let mag = truth.inverse() * field;
         let accel = truth.inverse() * Vector3::new(0.0, 0.0, 9.81);
-        n.filter.p = initial_covariance(0.5) * 10.0;
+        // Heading unknown to 20 degrees; level to 1 degree, as after an alignment on the pad.
+        n.filter.p = initial_covariance(0.5);
+        n.filter.p[(6, 6)] = 1f64.to_radians().powi(2);
+        n.filter.p[(7, 7)] = 1f64.to_radians().powi(2);
+        n.filter.p[(8, 8)] = 20f64.to_radians().powi(2);
         for k in 1..=2000 {
             let t = k as f64 * 0.002;
             let mut sample = ImuSample::new(t, [accel.x, accel.y, accel.z], [0.0; 3]);
