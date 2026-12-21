@@ -5,16 +5,6 @@
 # were computed from that plant with the TVC at neutral.
 #
 # Units: SI (kg, m, N, s, rad unless a key says _deg). Body frame: z up along the thrust axis.
-#
-# Known disagreements with consumers (not rewired yet; fix when each one reads this file):
-#   wet mass:   Lander state/control/autopilot 80.0, guidance main.rs 50+30 = 80.0
-#   dry mass:   Lander state/navigator/autopilot 50.0; Lander guidance.rs 61.0;
-#               rust_lossless main.rs 50.0
-#   thrust:     Lander control.rs 300..1200 N, Lander autopilot.rs max 1000 N, Lander guidance.rs
-#               300..1000 N, rust_lossless main.rs 400..1000 N
-#   inertia:    Lander control.rs uses the frame-only 6.65 / 6.65 / 2.3; MPC demo plant 50 / 50 / 3
-#   lever arm:  MPC mpc_crate.rs hard-codes 0.286 m; the plant gives 0.54 (dry) to 0.58 (wet)
-#   Isp:        guidance and Lander use alpha = 1 / (g * 180 s); the plant realizes about 216 s
 
 name = "full-scale"
 description = "Full-scale hybrid lander, about 80 kg wet"

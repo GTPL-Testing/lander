@@ -53,7 +53,8 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 |---|---|---|---|
 | P1 | Write the Jetson hardware drivers (IMU, GPS, TVC servos, valves). | The Lander binary runs only against the sim today. | `vehicles/monarch/flight-software` |
 | P1 | Measure the height of the centre of mass above the pad with Monarch standing on its legs. | The descent target and the Landed check both use `PAD_COM_HEIGHT_M` (1.5 m, the simulator's value). | `vehicles/monarch/flight-software/src/state.rs` |
-| P2 | Find why about 1 in 4 full-scale sim runs ends in a tilt termination during Hover. | Seen in 4-run checks before and after the review fixes; random sensor noise. | `sim/`, `gnc/control/MPC` |
+| P1 | Align the navigator on the pad before arming (level from the accelerometer, heading from the magnetometer, gyro bias from standing still). | The flight binary starts from level, facing east, at the origin. If the vehicle really faces more than about 20 degrees away from that, the filter rejects every magnetometer reading. `Estimation::align` exists but nothing calls it. | `vehicles/monarch/flight-software/src/algorithms/navigator.rs` |
+| P2 | Run the landing Monte Carlo with wind and gusts. | All 200 seeded flights land, but with wind off. | `sim/` |
 
 ## Design questions from the code review (need a decision before changing)
 

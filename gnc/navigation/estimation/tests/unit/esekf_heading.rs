@@ -13,31 +13,49 @@ fn heading_prediction(x: &Nominal, m_body: &V3) -> f64 {
 }
 
 pub fn run() {
-    test("H matches finite differences for a yaw error about navigation +z", || {
+    test("H matches finite differences for every attitude error axis", || {
         let f = filter(quat_exp(&V3::new(0.1, -0.2, 0.7)));
         let m_body = f.x.q.inverse() * mag_field_enu();
-        let h = heading_jacobian(&f.x);
+        let h = heading_jacobian(&f.x, &mag_field_enu());
         for j in (0..6).chain(9..15) {
             assert_close(h[(0, j)], 0.0, 0.0, "only attitude columns are nonzero");
         }
-        // A yaw error delta about navigation z is the body-axes error R^T e_z delta.
-        let axis = f.x.q.inverse() * V3::z();
-        let eps = 1e-6;
-        let mut d = Vector::<15>::zeros();
-        d.fixed_rows_mut::<3>(6).copy_from(&(axis * eps));
         // The measurement is the heading of R_true m_body as seen through the estimate: a true-state
         // error +delta makes the estimate's rotation of the same reading turn by -delta.
-        let plus = heading_prediction(&inject(&f.x, &(-d)), &m_body);
-        let minus = heading_prediction(&inject(&f.x, &d), &m_body);
-        let num = wrap_angle(plus - minus) / (2.0 * eps);
-        let model = (h.fixed_view::<1, 3>(0, 6) * axis)[(0, 0)];
-        assert_close(model, num, 1e-6, "dh/d(yaw error)");
-        assert_close(model, -1.0, 1e-12, "a yaw error maps one to one onto heading");
+        let eps = 1e-6;
+        for axis in [V3::x(), V3::y(), V3::z()] {
+            let body = f.x.q.inverse() * axis;
+            let mut d = Vector::<15>::zeros();
+            d.fixed_rows_mut::<3>(6).copy_from(&(body * eps));
+            let plus = heading_prediction(&inject(&f.x, &(-d)), &m_body);
+            let minus = heading_prediction(&inject(&f.x, &d), &m_body);
+            let num = wrap_angle(plus - minus) / (2.0 * eps);
+            let model = (h.fixed_view::<1, 3>(0, 6) * body)[(0, 0)];
+            assert_close(model, num, 1e-6, "dh/d(attitude error)");
+        }
+        let yaw = (h.fixed_view::<1, 3>(0, 6) * (f.x.q.inverse() * V3::z()))[(0, 0)];
+        assert_close(yaw, -1.0, 1e-12, "a yaw error maps one to one onto heading");
+    });
+    test("a tilt error does not become false heading confidence", || {
+        // Level in truth; the estimate is tilted 3 degrees about north, which reads as about
+        // 6 degrees of heading. However many samples arrive, that is one error, not many.
+        let m_body = mag_field_enu();
+        let mut f = filter(quat_exp(&V3::new(0.0, 3f64.to_radians(), 0.0)));
+        for _ in 0..500 {
+            f.update_mag_heading(&m_body, &mag_field_enu(), 0.02);
+        }
+        let yaw_error = heading_prediction(&f.x, &V3::x()).abs();
+        let up = f.x.q.inverse() * V3::z();
+        let yaw_sigma = (up.transpose() * f.p.fixed_view::<3, 3>(6, 6) * up)[(0, 0)].sqrt();
+        assert!(yaw_error < 3.0 * yaw_sigma, "heading error {yaw_error} rad but the filter claims {yaw_sigma} rad");
     });
     test("a 10 degree yaw error is corrected; roll and pitch are left alone", || {
         let truth = quat_exp(&V3::new(0.05, -0.03, 0.4));
         let m_body = truth.inverse() * mag_field_enu();
         let mut f = filter(quat_exp(&V3::new(0.0, 0.0, 10f64.to_radians())) * truth);
+        // Tilt known to 0.06 degrees, heading to 6 degrees.
+        let r = quat_to_rot(&f.x.q);
+        set_block3(&mut f.p, 6, 6, &(r.transpose() * M3::from_diagonal(&V3::new(1e-6, 1e-6, 0.01)) * r));
         let before_tilt = (f.x.q * V3::z()).z;
         for _ in 0..20 {
             assert!(f.update_mag_heading(&m_body, &mag_field_enu(), 0.01));

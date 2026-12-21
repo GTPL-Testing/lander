@@ -39,11 +39,12 @@ cargo run --release -- --plant monoprop    # Monoprop electric test vehicle
 | Flag | Effect |
 |---|---|
 | `--headless` | No Rerun viewer and no per-tick debug dump. Ends with one `Outcome:` line. Use this in scripts and CI. |
-| `--hover` | Start in Hover at 49 m instead of Ascent from the pad (see the status notes below). |
+| `--hover` | Start in Hover at 49 m instead of Ascent from the pad. |
 | `--duration <s>` | Stop after this much sim time (default 60). |
 | `--no-sensor-noise` | Zero every sensor noise sigma. |
 | `--mcap <file>` | Name of the MCAP recording (default `flight_log.mcap`). |
 | `--ground-station [--port N] [--loop] [--rerun]` | Real time, on the pad in Standby, commanded from the ground-station GUI over UDP (default port 8888). `--loop` goes back to Standby after each flight. `--rerun` also draws to a running viewer. |
+| `--monte-carlo <n>` | Fly n headless flights from the pad with sensor-noise seeds 0 to n-1, in parallel. Writes `monte_carlo.csv` and prints a summary. |
 | `--tune` | Run the MPC descent-weight genetic algorithm (`mpc_tuning.rs`) instead of a flight. Slow. |
 
 For the live 3D view, start the Rerun viewer first (it must be 0.28 to match the crate), then run
@@ -136,17 +137,12 @@ The flight software's own parameters (masses, thrust limits, the MPC's lever arm
 Where the sim itself stands in for the flight side (the held command before the first FSM output,
 the Monoprop controller's model), it reads `vehicle/*.toml`.
 
-## Status (2026-12-20)
+## Status (2026-12-21)
 
-- The hybrid sim does not land yet. From the pad it climbs to about 50 m, but in Hover the MPC
-  commands minimum thrust and the vehicle drops about 40 m before recovering, then the FSM
-  terminates in Descent on "tilt angle > 30 deg" at about t = 19 s. This happened before the
-  physics fixes too (t = 24 s, same reason). The navigator tracks truth to within a meter or two,
-  so the trouble is on the control side.
-- `--hover` fails within 6 s: the navigator starts at the origin while the vehicle is at 49 m. The
-  sim cannot seed it, because `Navigator::inject_state` is a no-op through `dyn Navigator` (the EKF
-  navigator in `vehicles/monarch/flight-software` does not forward its own `inject_state`). The same no-op affects the
-  warm start in `--tune`.
+- The hybrid lander flies from the pad to a 50 m hover and lands. With sensor-noise seeds 0 to 199,
+  all 200 flights end in a soft landing, typically 0.3 m from the pad after 27 s. Reproduce with
+  `--monte-carlo 200` (about 6 minutes on a laptop). Wind is off by default, and the flight computer
+  starts from the true state, so this does not cover gusts or a bad alignment on the pad.
 - Monoprop hovers within 2 cm, but lands at about 2 m/s, which the grader calls a hard touchdown.
   The land command steps the target from 1 m to 0.07 m, and the MPC descends fast. The real
   ground-control loop does the same thing.
@@ -167,6 +163,7 @@ the Monoprop controller's model), it reads `vehicle/*.toml`.
 | `noise.rs` | Seeded, time-keyed sensor noise |
 | `contact.rs` | Ground-contact events and why a run stopped |
 | `ground_station.rs` | `--ground-station` mode |
+| `monte_carlo.rs` | `--monte-carlo` seeded flights and the landing regression test |
 | `mpc_tuning.rs` | `--tune` genetic algorithm |
 | `monoprop*.rs`, `batch.rs` | Monoprop plant, controller, viewer and batch grading |
 | `*_tests.rs` | Contact, noise and closed-loop evidence tests (`cargo test -p rust_rocket_sim`) |

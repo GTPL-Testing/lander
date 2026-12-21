@@ -133,9 +133,16 @@ impl Simulation {
         self.rocket.gps.last_reading.position = self.rocket.position;
         self.rocket.uwb.last_reading.position = self.rocket.position;
         
-        self.fsm.initialize();
-        self.fsm.get_state_mut().mass = self.rocket.get_mass();
-        self.fsm.get_state_mut().vehicle_state.dry_mass = self.rocket.get_dry_mass();
+        // The flight computer starts from the true state, as after an alignment on the pad.
+        let start = Lander::state::VehicleState {
+            position: self.rocket.position,
+            velocity: self.rocket.velocity,
+            attitude: self.rocket.attitude,
+            angular_velocity: self.rocket.ang_vel,
+            mass: self.rocket.get_mass(),
+            dry_mass: self.rocket.get_dry_mass(),
+        };
+        self.fsm.initialize_with_state(start, 0.0);
 
         match self.start_state.as_str() {
             "ascent" => {
@@ -162,16 +169,8 @@ impl Simulation {
     }
 
     /// A start in the air: the throttle valve is already at the hover angle.
-    ///
-    /// The flight computer's navigator still starts at the origin. `Navigator::inject_state` is
-    /// a no-op through `dyn Navigator` (vehicles/monarch/flight-software's EKF navigator does not forward its own
-    /// `inject_state` to the trait), so neither this nor mpc_tuning can seed it from here.
     fn start_in_air(&mut self) {
         self.rocket.preset_hover_throttle(self.dt);
-        let state = self.fsm.get_state_mut();
-        state.vehicle_state.position = self.rocket.position;
-        state.vehicle_state.velocity = self.rocket.velocity;
-        state.vehicle_state.attitude = self.rocket.attitude;
     }
 
     /// What the flight computer sees this tick (also used for ground-station telemetry)

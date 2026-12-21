@@ -35,7 +35,7 @@ impl FlightStateMachine {
             actuator_controller: ActuatorController::new(),
             scheduler: Scheduler::new(500.0, 1.0, 50.0),
             state: ControlLoopState::default(),
-            goal: [0.0, 0.0, 50.0], // The ascent target. The descent targets the origin [0.0, 0.0, 0.0] as the landing pad.
+            goal: [0.0, 0.0, 50.0], // The ascent target. The descent targets the pad at the origin, CoM at PAD_COM_HEIGHT_M.
             limits: FlightLimits::default(),
             vehicle: Vehicle::default(),
             use_vehicle_masses: false,
