@@ -4,87 +4,130 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GTPL flight simulations</title>
-<meta name="claude:search" content="3D replays of rocket lander simulations by Propulsive Landers at Georgia Tech. Pick a flight, play or scrub through it, orbit the camera, and read height, speed, tilt and thrust. Dusk launch-pad scene with detailed vehicle models, flight paths and charts.">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap">
+<meta name="claude:search" content="3D replays of rocket lander simulations by Propulsive Landers at Georgia Tech. Pick a flight, play or scrub through it, orbit the camera, and read height, speed, tilt and thrust. Launch pad under an overcast sky, detailed vehicle models, and a dark mission-control layout with live charts.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wdth,wght@75..100,400..700&display=swap">
 <style>
-:root{color-scheme:dark;--bg:#0a1526;--panel:#0f1c33;--line:#27395a;--ink:#f3f6fb;--soft:#b3c0d6;--gold:#ffd600;--a:#3987e5;--b:#d95926;--ghost:#9aa8bf}
+:root{color-scheme:dark;--bg:#131211;--panel:#1b1a19;--raised:#282624;--line:#36332f;--ink:#f6f3ee;--soft:#b5aea5;--a:#ef5b3c;--b:#35a892;--ghost:#a8a5a0}
 *{box-sizing:border-box;min-width:0}
-html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Montserrat,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Saira,system-ui,sans-serif;font-variant-numeric:tabular-nums}
 button,select,input{font:inherit;color:inherit}
-:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
-#app{display:grid;height:100dvh;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 340px;grid-template-areas:"nav nav" "stage side" "bar side"}
-nav{grid-area:nav;display:flex;gap:24px;align-items:center;padding:8px 20px;border-bottom:1px solid var(--line);overflow-x:auto}
-h1{font-size:16px;font-weight:700;margin:0;flex:none}
-.group{display:flex;gap:4px;align-items:center;flex:none}
-.group span{color:var(--soft);font-size:13px;margin-right:6px}
-nav button{background:none;border:0;border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer;font-weight:500;color:var(--soft)}
-nav button:hover{color:var(--ink)}
-nav button[aria-current=true]{background:var(--gold);color:#0a1526;font-weight:600}
-#stage{grid-area:stage;position:relative;overflow:hidden;background:#1c2d4d}
+button{cursor:pointer;background:none;border:0}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+h1,h2,h3,p,dl,dd{margin:0}
+i.key{width:10px;height:10px;border-radius:50%;flex:none;background:var(--c);display:inline-block}
+#app{display:grid;height:100dvh;grid-template:minmax(0,1fr) auto/236px minmax(0,1fr) 316px;grid-template-areas:"nav stage side" "nav deck deck"}
+
+nav{grid-area:nav;background:var(--panel);border-right:1px solid var(--line);padding:20px 12px;overflow-y:auto}
+h1{font-size:19px;line-height:1.2;font-weight:600;padding:0 8px 4px}
+.group{margin-top:20px}
+.group h2{font-size:13px;font-weight:500;color:var(--soft);padding:0 8px 6px}
+.group button{display:grid;grid-template-columns:44px 1fr;gap:12px;align-items:center;width:100%;text-align:left;padding:6px 8px;border-radius:10px;line-height:1.25;font-weight:500;color:var(--soft)}
+.group button:hover{color:var(--ink);background:#232120}
+.group button[aria-current=true]{background:var(--raised);color:var(--ink)}
+.group svg{width:44px;height:44px;background:var(--bg);border-radius:7px;opacity:.65}
+.group [aria-current=true] svg{opacity:1}
+
+#stage{grid-area:stage;position:relative;overflow:hidden;background:#8d8785}
 #stage canvas{display:block;position:absolute;inset:0;touch-action:none}
-#head{position:absolute;left:20px;top:16px;max-width:min(460px,calc(100% - 40px));pointer-events:none;text-shadow:0 1px 8px #0a1526}
-#head h2{font-size:32px;line-height:1.1;margin:0 0 6px;font-weight:700}
-#phase{font-weight:600;font-size:15px}
 #tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}
-#tags div{position:absolute;left:0;top:0;white-space:nowrap;font-size:13px;font-weight:600;background:#0a1526d9;border-radius:6px;padding:2px 8px;display:flex;gap:6px;align-items:center}
-i.key{width:10px;height:10px;border-radius:50%;flex:none;background:var(--c)}
-#cams{position:absolute;right:16px;top:12px;display:flex;background:#0a1526d9;border-radius:10px;padding:2px}
-#cams button{background:none;border:0;min-height:40px;padding:0 12px;border-radius:8px;cursor:pointer;color:var(--soft)}
-#cams button[aria-pressed=true]{color:var(--ink);background:#2c4b7a}
-#wait{position:absolute;inset:0;display:grid;place-items:center;color:var(--soft);padding:24px;text-align:center}
-#bar{grid-area:bar;display:flex;gap:14px;align-items:center;padding:10px 20px;border-top:1px solid var(--line)}
-#play{width:48px;height:48px;border-radius:50%;border:0;background:var(--gold);color:#0a1526;cursor:pointer;flex:none;display:grid;place-items:center}
-#play svg{width:20px;height:20px;fill:currentColor}
-#scrub{flex:1;position:relative}
-#seek{width:100%;margin:0;height:30px;accent-color:var(--gold);display:block}
-#marks{position:relative;height:18px;font-size:13px;color:var(--soft);margin:0 8px}
-#marks span{position:absolute;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:6px}
-#clock{flex:none;width:112px;text-align:right}
-#rate{background:var(--panel);border:1px solid var(--line);border-radius:8px;height:44px;padding:0 8px}
-aside{grid-area:side;border-left:1px solid var(--line);background:var(--panel);overflow-y:auto;padding:16px 20px 24px}
-aside p{margin:0 0 14px}
-.result{border-top:1px solid var(--line);padding:10px 0}
-.result b{display:flex;gap:8px;align-items:center;font-weight:600}
-.result div{color:var(--soft);font-size:14px}
-.chart{margin-top:14px}
-.chart header{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:14px;align-items:baseline}
-.chart header strong{font-weight:600;margin-right:auto}
-.chart header span{display:inline-flex;gap:5px;align-items:center}
-.chart svg{display:block;width:100%;height:78px;cursor:ew-resize;touch-action:pan-y;overflow:visible}
-.chart text{font-size:12px;fill:var(--soft)}
-#notes{font-size:14px;color:var(--soft);padding-left:18px;margin:16px 0 0}
-#notes li{margin-bottom:8px}
-#source{font-size:13px;color:var(--soft);overflow-wrap:anywhere;margin-top:14px}
-@media(max-width:860px){
- #app{height:auto;min-height:100dvh;grid-template:auto 58dvh auto auto/minmax(0,1fr);grid-template-areas:"nav" "stage" "bar" "side"}
- nav{padding:6px 12px;gap:14px}
+#tags div{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;font-weight:500;background:#131211e0;border-radius:6px;padding:2px 9px;display:flex;gap:7px;align-items:center}
+#cams{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;background:#131211e0;border-radius:12px;padding:4px;white-space:nowrap}
+#cams button{min-height:40px;padding:0 14px;border-radius:9px;color:var(--soft)}
+#cams button:hover{color:var(--ink)}
+#cams button[aria-pressed=true]{color:var(--bg);background:var(--ink);font-weight:500}
+#phase{position:absolute;left:16px;top:16px;background:#131211e0;border-radius:8px;padding:4px 12px;font-weight:500}
+#full{position:absolute;right:16px;top:16px;width:44px;height:44px;background:#131211e0;border-radius:10px;display:grid;place-items:center}
+#full svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#wait{position:absolute;inset:0;display:grid;place-items:center;color:#131211;padding:24px;text-align:center}
+
+aside{grid-area:side;background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:20px}
+aside>h2{font-size:32px;line-height:1.05;font-weight:600;font-stretch:88%;margin-bottom:10px;text-wrap:balance}
+#text{color:#dcd6cd}
+#results{margin-top:20px}
+.verdict{padding:12px 0;border-top:1px solid var(--line)}
+.verdict h3{font-size:15px;font-weight:600;display:flex;gap:8px;align-items:center}
+.verdict p{color:var(--soft);font-size:14px;line-height:1.4}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
+.facts dt{font-size:13px;color:var(--soft)}
+.facts dd{font-size:25px;line-height:1.15;font-weight:500;font-stretch:80%}
+small{font-size:14px;color:var(--soft);font-weight:400;font-stretch:100%;margin-left:3px}
+#notes{font-size:14px;line-height:1.45;color:var(--soft);border-top:1px solid var(--line);padding-top:12px}
+#notes p+p{margin-top:10px}
+details{font-size:13px;color:var(--soft);margin-top:14px}
+summary{cursor:pointer;min-height:32px}
+#source{overflow-wrap:anywhere}
+
+#deck{grid-area:deck;background:var(--bg);border-top:1px solid var(--line);padding:14px 20px 16px}
+#bar{display:flex;gap:16px;align-items:center}
+#play{width:48px;height:48px;border-radius:50%;background:var(--ink);color:var(--bg);flex:none;display:grid;place-items:center;transition:transform .12s}
+#play:active{transform:scale(.95)}
+#play svg{width:19px;height:19px;fill:currentColor}
+#clock{flex:none;width:104px;font-size:30px;line-height:1;font-weight:500;font-stretch:80%}
+#scrub{flex:1;position:relative;height:48px}
+#marks{position:absolute;inset:0;display:flex;gap:3px;pointer-events:none}
+#marks div{flex:var(--w) 1 0;overflow:hidden;color:var(--soft);font-size:13px;white-space:nowrap}
+#marks div.now{color:var(--ink)}
+#marks span{display:block;height:20px;padding-left:1px;overflow:hidden;text-overflow:ellipsis}
+#marks b{display:block;height:8px;border-radius:3px;margin-top:4px;background:linear-gradient(var(--ink),var(--ink)) no-repeat 0/calc(var(--f)*100%) 100% var(--line)}
+#seek{position:absolute;inset:12px 0 0;width:100%;margin:0;height:32px;appearance:none;background:none;cursor:pointer}
+#seek::-webkit-slider-thumb{appearance:none;width:5px;height:24px;border-radius:3px;background:var(--ink);box-shadow:0 0 0 3px var(--bg)}
+#seek::-moz-range-thumb{width:5px;height:24px;border:0;border-radius:3px;background:var(--ink);box-shadow:0 0 0 3px var(--bg)}
+#rate{background:var(--panel);border:1px solid var(--line);border-radius:9px;height:44px;padding:0 8px}
+#charts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:12px}
+.chart{background:var(--panel);border-radius:12px;padding:10px 14px 8px}
+.chart header{display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--soft)}
+.chart header em{font-style:normal;font-size:13px}
+.values{display:flex;gap:4px 16px;height:36px;align-items:center;white-space:nowrap}
+.values span{display:inline-flex;gap:6px;align-items:baseline;font-size:29px;line-height:1.2;font-weight:500;font-stretch:78%}
+.values i.key{align-self:center}
+.values.three span{font-size:20px}.values.three{gap:4px 10px}.values.three small{display:none}
+.chart svg{display:block;width:100%;height:58px;cursor:ew-resize;touch-action:pan-y;overflow:visible}
+#app.full{grid-template:minmax(0,1fr) auto/minmax(0,1fr);grid-template-areas:"stage" "deck"}
+#app.full nav,#app.full aside,#app.full #charts{display:none}
+
+@media(max-width:1080px){
+ #app{height:auto;min-height:100dvh;grid-template:auto 56dvh auto auto/minmax(0,1fr);grid-template-areas:"nav" "stage" "deck" "side"}
+ #app.full{height:100dvh}
+ nav{display:flex;gap:20px;padding:8px 12px;border:0;border-bottom:1px solid var(--line);overflow-x:auto}
  h1{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
- #head{left:14px;top:62px}#head h2{font-size:24px}
- #cams{left:8px;right:auto;top:8px}
+ .group{margin:0;display:flex;gap:4px;align-items:center;flex:none}.group h2{padding:0 4px}
+ .group button{width:auto;grid-template-columns:32px auto;gap:8px;white-space:nowrap}.group svg{width:32px;height:32px}
  aside{border:0;border-top:1px solid var(--line);overflow:visible}
- #bar{padding:8px 12px;gap:10px;position:sticky;bottom:0;background:var(--bg);z-index:2}
- #clock{width:auto;font-size:13px}#rate{width:58px;padding:0 4px}#marks{margin:0 6px}
+ #charts{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+@media(max-width:600px){
+ #deck{padding:10px 12px 12px}
+ #bar{gap:12px;position:relative;flex-wrap:wrap}
+ #scrub{order:3;flex:1 0 100%}#clock{flex:1}
+ .chart{padding:8px 10px 6px}.chart header em{display:none}.values span{font-size:24px}.values{gap:4px 10px}
+ .values.two small{display:none}
+ aside{padding:18px 16px 28px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 </head>
 <body>
 <div id="app">
- <nav aria-label="Simulations"><h1>GTPL flight simulations</h1></nav>
+ <nav aria-label="Flights"><h1>GTPL flight simulations</h1></nav>
  <section id="stage" aria-label="3D view">
   <div id="wait">Loading the 3D view</div>
   <div id="tags"></div>
-  <div id="head"><h2></h2><div id="phase"></div></div>
+  <div id="phase"></div>
+  <button id="full" aria-label="Hide the panels" aria-pressed="false"><svg viewBox="0 0 18 18"><path d="M2 6.500V2h4.500M11.500 2H16v4.500M16 11.500V16h-4.500M6.500 16H2v-4.500"/></svg></button>
   <div id="cams" role="group" aria-label="Camera"><button data-cam="follow">Follow</button><button data-cam="wide">Whole flight</button><button data-cam="pad">From the pad</button></div>
  </section>
- <div id="bar">
-  <button id="play" aria-label="Play"></button>
-  <div id="scrub"><input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Time in the flight"><div id="marks"></div></div>
-  <div id="clock"></div>
-  <select id="rate" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
- </div>
- <aside><p id="text"></p><div id="results"></div><div id="charts"></div><ul id="notes"></ul><div id="source"></div></aside>
+ <aside><h2 id="name"></h2><p id="text"></p><div id="results"></div><div id="notes"></div><details><summary>How this flight was made</summary><div id="source"></div></details></aside>
+ <section id="deck" aria-label="Playback and readings">
+  <div id="bar">
+   <button id="play" aria-label="Play"></button>
+   <div id="clock"></div>
+   <div id="scrub"><div id="marks"></div><input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Time in the flight"></div>
+   <select id="rate" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+  </div>
+  <div id="charts"></div>
+ </section>
 </div>
 <script>const FLIGHTS = /*FLIGHTS*/[];</script>
 <script type="module">
@@ -119,22 +162,22 @@ orbit.enableDamping = true;
 orbit.maxPolarAngle = Math.PI / 2 - 0.01;
 scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment()).texture;
 scene.environmentIntensity = 0.45;
-scene.fog = new THREE.Fog('#c98f6b', 150, 900);
+scene.fog = new THREE.Fog('#c9beb6', 150, 900);
 
 const sky = new THREE.Mesh(new THREE.SphereGeometry(1500, 32, 24), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
   vertexShader: 'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
   fragmentShader: `varying vec3 d;void main(){float h=clamp(d.z,0.,1.);
-    vec3 low=vec3(.93,.60,.38),mid=vec3(.36,.42,.60),top=vec3(.05,.10,.21);
+    vec3 low=vec3(.80,.74,.70),mid=vec3(.50,.49,.50),top=vec3(.17,.17,.18);
     vec3 c=mix(mix(low,mid,smoothstep(0.,.20,h)),top,smoothstep(.12,.75,h));
-    float s=max(dot(normalize(d),normalize(vec3(-.9,-.42,.09))),0.);c+=vec3(1.,.72,.4)*(pow(s,2500.)*2.+pow(s,14.)*.22);
+    float s=max(dot(normalize(d),normalize(vec3(-.9,-.42,.09))),0.);c+=vec3(1.,.88,.76)*(pow(s,2500.)*2.+pow(s,14.)*.22);
     gl_FragColor=vec4(c,1.);}`}));
 scene.add(sky);
-const sun = new THREE.DirectionalLight('#ffd9b0', 3.2);
+const sun = new THREE.DirectionalLight('#ffeedd', 3.2);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.bias = -0.0004;
-scene.add(sun, sun.target, new THREE.HemisphereLight('#9db6e6', '#5b4a40', 1.1));
+scene.add(sun, sun.target, new THREE.HemisphereLight('#d6d4d2', '#5b524b', 1.1));
 
 function groundTexture() {
   const c = el('canvas', {width: 512, height: 512}), g = c.getContext('2d');
@@ -143,7 +186,7 @@ function groundTexture() {
   for (let i = 0; i < 9000; i++) { g.fillStyle = `rgba(${rnd() > .5 ? '120,118,100' : '40,46,42'},${.05 + rnd() * .12})`; g.fillRect(rnd() * 512, rnd() * 512, 1 + rnd() * 5, 1 + rnd() * 5); }
   const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(90, 90); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16; return t;
 }
-const grid = new THREE.GridHelper(600, 60, '#d8c9a8', '#d8c9a8');   // 10 m squares
+const grid = new THREE.GridHelper(600, 60, '#d9d4cd', '#d9d4cd');   // 10 m squares
 grid.rotation.x = Math.PI / 2; grid.material.transparent = true; grid.material.opacity = .2; grid.material.depthWrite = false;
 scene.add(grid);
 const ground = new THREE.Mesh(new THREE.CircleGeometry(1400, 64), new THREE.MeshStandardMaterial({map: groundTexture(), roughness: 1, envMapIntensity: .3}));
@@ -158,8 +201,8 @@ function padTexture() {
   for (let i = 0; i < 14000; i++) { g.fillStyle = `rgba(${rnd() > .5 ? 255 : 0},${rnd() > .5 ? 255 : 0},${rnd() > .5 ? 255 : 0},.035)`; g.fillRect(rnd() * 1024, rnd() * 1024, 2 + rnd() * 6, 2 + rnd() * 6); }
   g.strokeStyle = '#6d7177'; g.lineWidth = 4;
   for (const v of [256, 512, 768]) { g.beginPath(); g.moveTo(v, 0); g.lineTo(v, 1024); g.moveTo(0, v); g.lineTo(1024, v); g.stroke(); }
-  g.lineWidth = 26; g.strokeStyle = '#1e3a5f'; g.beginPath(); g.arc(512, 512, 400, 0, 7); g.stroke();
-  g.lineWidth = 18; g.strokeStyle = '#e6c100'; g.beginPath(); g.arc(512, 512, 240, 0, 7); g.stroke();
+  g.lineWidth = 26; g.strokeStyle = '#2a2826'; g.beginPath(); g.arc(512, 512, 400, 0, 7); g.stroke();
+  g.lineWidth = 18; g.strokeStyle = '#ef5b3c'; g.beginPath(); g.arc(512, 512, 240, 0, 7); g.stroke();
   g.lineWidth = 12; g.beginPath(); g.moveTo(512, 440); g.lineTo(512, 584); g.moveTo(440, 512); g.lineTo(584, 512); g.stroke();
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16; return t;
 }
@@ -199,7 +242,7 @@ function plume(length, width) {
 }
 
 function monarch() {
-  const body = new THREE.Group(), steel = metal('#8fa0bd', .4, .7), alu = metal('#dfe3e8', .28, .9), carbon = paint('#23272e', .38), dark = metal('#4a5160', .45, .8);
+  const body = new THREE.Group(), steel = metal('#a9a8a6', .4, .7), alu = metal('#dfe3e8', .28, .9), carbon = paint('#23272e', .38), dark = metal('#54514e', .45, .8);
   const add = (...m) => body.add(...m);
   const zs = [.77, 1.165, 1.587, 2.0, 2.59], rings = zs.map(z => ring(.177, z));
   for (let i = 0; i < 4; i++) {
@@ -215,7 +258,7 @@ function monarch() {
     add(rod(V(p.x, p.y, 1.87), V(p.x * .1, p.y * .1, 2.2), .006, alu));
   });
   const box = new THREE.Mesh(new THREE.BoxGeometry(.23, .23, .20), carbon); box.position.z = 2.47;
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(.234, .234, .022), paint('#ffd600')); stripe.position.z = 2.53;
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(.234, .234, .022), paint('#ef5b3c')); stripe.position.z = 2.53;
   add(box, stripe, tube(.004, 2.57, 2.84, dark, .002, .08, .08), tube(.03, 2.57, 2.60, paint('#e9edf2'), .03, -.05, -.05));
   const hips = ring(.13, 1.09), feet = ring(.67, .02), knees = ring(.61, .13);
   for (let i = 0; i < 4; i++) {
@@ -297,14 +340,14 @@ function open(s) {
     const model = make(), holder = new THREE.Group(), css3 = new THREE.Color(color);
     model.body.position.z = -f.com_height; holder.add(model.body);
     model.body.traverse(o => { if (o.isMesh && !o.material.isShaderMaterial && o !== model.blur) { o.castShadow = !ghost; o.receiveShadow = !ghost; } });
-    if (ghost) { const gm = new THREE.MeshStandardMaterial({color: '#cfd9ea', transparent: true, opacity: .28, depthWrite: false}); model.body.traverse(o => { if (o.isMesh && !o.material.isShaderMaterial && o !== model.blur) o.material = gm; }); }
+    if (ghost) { const gm = new THREE.MeshStandardMaterial({color: '#e6e3de', transparent: true, opacity: .28, depthWrite: false}); model.body.traverse(o => { if (o.isMesh && !o.material.isShaderMaterial && o !== model.blur) o.material = gm; }); }
     const lamp = new THREE.PointLight('#ff9a4d', 0, 14, 1.6); if (model.fire && !ghost && i < 2) { lamp.position.z = -.7; model.engine.add(lamp); }
     world.add(holder);
     const pad = [f.target[0] + ox, f.target[1] + oy], where = pad.map(v => v.toFixed(2)).join();
     if (!pads.has(where)) { pads.add(where); const m = new THREE.Mesh(new THREE.BoxGeometry(model.pad, model.pad, .3), padMaterial); m.position.set(...pad, -.15 + .0005 * pads.size); m.receiveShadow = true; world.add(m); }
     const path = []; for (let k = 0; k < tr.t.length; k++) path.push(tr.p[3 * k] + ox, tr.p[3 * k + 1] + oy, tr.p[3 * k + 2]);
     const trail = line(path, css3, ghost ? 2 : 3.5, ghost ? .8 : .95, false); world.add(trail);
-    const plan = line([0, 0, 0, 0, 0, 1], '#ffffff', 2, .75, true); plan.material.dashScale = 1; plan.material.dashSize = .35 * model.height / 2.6; plan.material.gapSize = .3 * model.height / 2.6; plan.visible = false; world.add(plan);
+    const plan = line([0, 0, 0, 0, 0, 1], '#ffffff', 2, .9, true); plan.material.dashScale = 1; plan.material.dashSize = .35 * model.height / 2.6; plan.material.gapSize = .3 * model.height / 2.6; plan.visible = false; world.add(plan);
     const tag = el('div', {}, el('i', {className: 'key'}), tr.name); tag.firstChild.style.setProperty('--c', color);
     tag.hidden = f.tracks.length < 2; if (tag.hidden) tag.style.display = 'none'; $('tags').append(tag);
     return {tr, model, holder, trail, plan, planIndex: -1, tag, lamp, color, ghost, ox, oy, spin: 0};
@@ -315,54 +358,69 @@ function open(s) {
   end = Math.max(...f.tracks.map(t => t.t.at(-1))); time = 0; extra = 0;
 
   document.querySelectorAll('nav button').forEach(b => { b.setAttribute('aria-current', b.dataset.id === s.id); if (b.dataset.id === s.id) b.scrollIntoView({block: 'nearest', inline: 'center'}); });
-  document.querySelector('#head h2').textContent = s.name;
+  $('name').textContent = s.name;
   $('text').textContent = s.text;
-  $('notes').replaceChildren(...(s.notes ?? []).map(n => el('li', {textContent: n})));
-  $('source').textContent = `Made with: ${f.source}`;
-  $('results').replaceChildren(...resultRows(crafts));
+  $('notes').replaceChildren(...(s.notes ?? []).map(n => el('p', {textContent: n})));
+  $('source').textContent = f.source;
+  $('results').replaceChildren(...verdicts(crafts));
   $('seek').max = end;
-  const phases = f.tracks[0].phases;
-  $('marks').replaceChildren(...phases.map(([t0, name], i) => { const t1 = phases[i + 1]?.[0] ?? end, e = el('span', {textContent: name, title: name}); if ((t1 - t0) / end < .06) e.hidden = true; e.style.left = `${t0 / end * 100}%`; e.style.width = `${(t1 - t0) / end * 100}%`; return e; }));
+  const phases = f.tracks[0].phases.length ? f.tracks[0].phases : [[0, '']];
+  $('marks').replaceChildren(...phases.map(([t0, name], i) => {
+    const t1 = phases[i + 1]?.[0] ?? end, from = i ? t0 : 0, e = el('div', {title: name}, el('span', {textContent: (t1 - from) / end < .08 ? '' : name}), el('b'));
+    e.style.setProperty('--w', (t1 - from) / end); e.from = from; e.to = t1; return e;
+  }));
   drawCharts(); setCamera(cam); setPlaying(!still); tick(0);
 }
 
-function resultRows(crafts) {
-  const rows = [], seen = new Map();
-  for (const c of crafts) { const r = c.tr.result, k = r.text + c.color; if (seen.has(k)) { seen.get(k).names++; continue; } const o = {c, r, names: 1}; seen.set(k, o); rows.push(o); }
-  return rows.map(({c, r, names}) => {
-    const key = el('i', {className: 'key'}); key.style.setProperty('--c', c.color);
-    const head = names > 1 ? `${names} landings` : c.tr.name, text = r.text[0].toUpperCase() + r.text.slice(1) + '.';
-    const nums = c.ghost || names > 1 || view_ideal(c) ? '' : ` ${r.speed_mps.toFixed(2)} m/s at contact, ${r.miss_m < 1 ? (r.miss_m * 100).toFixed(r.miss_m < .1 ? 1 : 0) + ' cm' : r.miss_m.toFixed(1) + ' m'} from the center, tilted ${r.tilt_deg.toFixed(1)}°.`;
-    return el('div', {className: 'result'}, el('b', {}, key, head), el('div', {textContent: text + nums}));
+function verdicts(crafts) {
+  const rows = [];
+  for (const c of crafts) { const o = rows.find(o => o.c.color === c.color && o.c.tr.result.text === c.tr.result.text); o ? o.n++ : rows.push({c, n: 1}); }
+  return rows.map(({c, n}) => {
+    const r = c.tr.result, key = el('i', {className: 'key'}), box = el('div', {className: 'verdict'});
+    key.style.setProperty('--c', c.color);
+    box.append(el('h3', {}, ...(crafts.length > 1 ? [key] : []), crafts.length === 1 ? 'Touchdown' : n > 1 ? `${n} landings` : c.tr.name), el('p', {textContent: r.text[0].toUpperCase() + r.text.slice(1)}));
+    const ideal = r.speed_mps === 0 && r.miss_m === 0;          // the proof's flights have no touchdown errors to show
+    if (!c.ghost && n === 1 && !ideal) {
+      const facts = [['Speed', r.speed_mps.toFixed(2), 'm/s'], ['Off center', (r.miss_m * 100).toFixed(r.miss_m < .1 ? 1 : 0), 'cm'], ['Tilt', r.tilt_deg.toFixed(1), '°']];
+      box.append(el('dl', {className: 'facts'}, ...facts.map(([k, v, u]) => el('div', {}, el('dt', {textContent: k}), el('dd', {}, v, u === '°' ? u : el('small', {textContent: u}))))));
+    }
+    return box;
   });
 }
-const view_ideal = c => c.tr.result.speed_mps === 0 && c.tr.result.miss_m === 0;
+
+// a small side view of the paths, for the list of flights
+function glyph(s) {
+  const f = s.flight, g = svg('svg', {viewBox: '0 0 44 44', 'aria-hidden': 'true'}), all = [];
+  const paths = f.tracks.map((tr, i) => { const [ox, oy] = s.lanes?.[i] ?? [0, 0], pts = []; for (let k = 0; k < tr.t.length; k += 3) { const q = [tr.p[3 * k] + ox + .5 * (tr.p[3 * k + 1] + oy), tr.p[3 * k + 2]]; pts.push(q); all.push(q); } return pts; });
+  const xs = all.map(q => q[0]), zs = all.map(q => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), z1 = Math.max(...zs), k = 26 / Math.max(x1 - x0, z1 * .2, .01);
+  g.append(svg('line', {x1: 7, x2: 37, y1: 37, y2: 37, stroke: '#6b6660'}));
+  paths.forEach((pts, i) => { const c = s.ghosts?.includes(i) ? GHOST : COLORS[(s.colors?.[i] ?? i) % 2]; g.append(svg('path', {d: 'M' + pts.map(q => `${(22 + (q[0] - (x0 + x1) / 2) * k).toFixed(1)},${(36 - q[1] / z1 * 28).toFixed(1)}`).join('L'), fill: 'none', stroke: c, 'stroke-width': 1.8, 'stroke-linejoin': 'round'})); });
+  return g;
+}
 
 // ---------------------------------------------------------------- charts
 let charts = [];
 function drawCharts() {
-  const {f, crafts} = view, W = Math.max($('charts').clientWidth, 200), H = 78, top = 6, bottom = 60;
+  const {f, crafts} = view, columns = matchMedia('(max-width:1080px)').matches ? 2 : 4, W = Math.max(($('charts').clientWidth - 12 * (columns - 1)) / columns - 28, 110), H = 58, top = 5, bottom = 53;
   const shown = crafts.filter((c, i) => crafts.findIndex(o => o.color === c.color) === i);
   const X = t => t / end * W;
   charts = MEASURES.map(m => {
     const series = shown.map(c => c.tr.t.map((_, i) => m.get(c.tr, [i, 0], f)));
     let hi = Math.max(...series.flat(), m.limits ? f.thrust_max : 0) * 1.05 || 1;
     const Y = v => bottom - v / hi * (bottom - top);
-    const s = svg('svg', {viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${m.name} over the flight`});
-    s.append(svg('line', {x1: 0, x2: W, y1: bottom, y2: bottom, stroke: '#3b5079'}));
+    const s = svg('svg', {viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': `${m.name} over the flight`});
+    s.append(svg('line', {x1: 0, x2: W, y1: bottom, y2: bottom, stroke: '#4a4641'}));
     if (m.limits) for (const v of [f.thrust_min, f.thrust_max]) if (v > 0) {
-      s.append(svg('line', {x1: 0, x2: W, y1: Y(v), y2: Y(v), stroke: '#7486a6', 'stroke-dasharray': '3 4'}));
+      s.append(svg('line', {x1: 0, x2: W, y1: Y(v), y2: Y(v), stroke: '#8b847b', 'stroke-dasharray': '3 4'}));
     }
     shown.forEach((c, i) => s.append(svg('path', {d: 'M' + c.tr.t.map((t, k) => `${X(t).toFixed(1)},${Y(series[i][k]).toFixed(1)}`).join('L'), fill: 'none', stroke: c.color, 'stroke-width': 2, 'stroke-linejoin': 'round'})));
-    for (const [t, a] of [[0, 'start'], [end, 'end']]) { const e = svg('text', {x: X(t), y: 75, 'text-anchor': a}); e.textContent = `${t ? t.toFixed(t < 10 ? 1 : 0) : 0} s`; s.append(e); }
-    if (m.limits) { const e = svg('text', {x: W / 2, y: 75, 'text-anchor': 'middle'}); e.textContent = f.thrust_min ? `dashed: ${Math.round(f.thrust_min)} and ${Math.round(f.thrust_max)} N limits` : `dashed: ${Math.round(f.thrust_max)} N limit`; s.append(e); }
     const cursor = svg('line', {y1: top - 4, y2: bottom, stroke: '#fff', 'stroke-width': 1}); s.append(cursor);
-    const dots = shown.map(c => { const d = svg('circle', {r: 4, fill: c.color, stroke: '#0f1c33', 'stroke-width': 2}); s.append(d); return d; });
-    const values = shown.map(c => { const key = el('i', {className: 'key'}), v = el('span'); key.style.setProperty('--c', c.color); const t = document.createTextNode(''); if (shown.length > 1) v.append(key); v.append(t); return {v, t}; });
+    const dots = shown.map(c => { const d = svg('circle', {r: 4, fill: c.color, stroke: '#1b1a19', 'stroke-width': 2}); s.append(d); return d; });
+    const values = shown.map(c => { const v = el('span'), t = document.createTextNode(''); if (shown.length > 1) { const key = el('i', {className: 'key', title: c.tr.name}); key.style.setProperty('--c', c.color); v.append(key); } v.append(t, m.unit === '°' ? '°' : el('small', {textContent: m.unit})); return {v, t}; });
     const move = e => { const r = s.getBoundingClientRect(); setPlaying(false); seek((e.clientX - r.left) / r.width * end); };
     s.onpointerdown = e => { s.setPointerCapture(e.pointerId); move(e); };
     s.onpointermove = e => { if (e.buttons) move(e); };
-    return {m, s, X, Y, cursor, dots, values, shown, node: el('div', {className: 'chart'}, el('header', {}, el('strong', {textContent: m.name}), ...values.map(v => v.v)), s)};
+    return {m, s, X, Y, cursor, dots, values, shown, node: el('div', {className: 'chart'}, el('header', {}, m.name, m.limits ? el('em', {textContent: `limit${f.thrust_min ? 's ' + Math.round(f.thrust_min) + ' to' : ''} ${Math.round(f.thrust_max)} N`}) : ''), el('div', {className: 'values ' + ['', 'one', 'two', 'three'][shown.length]}, ...values.map(v => v.v)), s)};
   });
   $('charts').replaceChildren(...charts.map(c => c.node));
 }
@@ -405,12 +463,14 @@ function show() {
   }
   if (real) focus.divideScalar(real);
   $('seek').value = time; $('seek').ariaValueText = `${time.toFixed(1)} seconds`;
-  $('clock').textContent = `${time.toFixed(1)} / ${end.toFixed(1)} s`;
+  $('clock').replaceChildren(time.toFixed(1), el('small', {textContent: `/ ${end.toFixed(1)} s`}));
+  for (const e of $('marks').children) { e.style.setProperty('--f', Math.min(Math.max((time - e.from) / (e.to - e.from), 0), 1)); e.className = time >= e.from && time < e.to ? 'now' : ''; }
   const tr = crafts[0].tr, s = at(tr, time), w = Math.hypot(mix(tr.wind, 2, s, 0), mix(tr.wind, 2, s, 1));
-  $('phase').textContent = [phaseAt(tr), w > .05 ? `wind ${w.toFixed(1)} m/s` : ''].filter(Boolean).join(', ');
+  $('phase').textContent = [phaseAt(tr), w > .05 ? `wind ${w.toFixed(1)} m/s` : ''].filter(Boolean).join(', ').replace(/^w/, 'W');
+  $('phase').hidden = !$('phase').textContent;
   for (const c of charts) {
     const x = c.X(time); c.cursor.setAttribute('x1', x); c.cursor.setAttribute('x2', x);
-    c.shown.forEach((o, i) => { const v = c.m.get(o.tr, at(o.tr, time), f); c.dots[i].setAttribute('cx', c.X(Math.min(time, o.tr.t.at(-1)))); c.dots[i].setAttribute('cy', c.Y(v)); c.values[i].t.data = `${Math.max(v, 0).toFixed(c.m.digits)}${c.m.unit === '°' ? '' : ' '}${c.m.unit}`; });
+    c.shown.forEach((o, i) => { const v = c.m.get(o.tr, at(o.tr, time), f); c.dots[i].setAttribute('cx', c.X(Math.min(time, o.tr.t.at(-1)))); c.dots[i].setAttribute('cy', c.Y(v)); c.values[i].t.data = `${Math.max(v, 0).toFixed(c.m.digits)}`; });
   }
 }
 const phaseAt = tr => { let name = ''; for (const [t0, n] of tr.phases) if (t0 <= time) name = n; return name; };
@@ -431,6 +491,8 @@ function setCamera(kind) {
   was.copy(focus); orbit.update();
 }
 document.querySelectorAll('#cams button').forEach(b => b.onclick = () => setCamera(b.dataset.cam));
+
+$('full').onclick = () => { const on = $('app').classList.toggle('full'); $('full').ariaPressed = on; $('full').ariaLabel = on ? 'Show the panels' : 'Hide the panels'; };
 
 function place() {
   const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
@@ -465,8 +527,8 @@ renderer.setAnimationLoop(now => { const dt = Math.min((now - clock) / 1000, .1)
 
 // ---------------------------------------------------------------- start
 for (const g of FLIGHTS) {
-  const box = el('div', {className: 'group'}, el('span', {textContent: g.title}));
-  for (const s of g.scenes) { const b = el('button', {textContent: s.name}); b.dataset.id = s.id; b.onclick = () => { location.hash = s.id; }; box.append(b); }
+  const box = el('div', {className: 'group'}, el('h2', {textContent: g.title}));
+  for (const s of g.scenes) { const b = el('button', {}, glyph(s), s.name); b.dataset.id = s.id; b.onclick = () => { location.hash = s.id; }; box.append(b); }
   document.querySelector('nav').append(box);
 }
 const route = () => { const s = scenes.find(s => s.id === location.hash.slice(1)) ?? scenes[0]; if (s && s !== view?.s) open(s); };

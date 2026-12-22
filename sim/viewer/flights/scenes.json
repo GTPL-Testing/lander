@@ -3,8 +3,8 @@
   "scenes": [
     {"file": "monarch.json", "id": "monarch", "name": "Monarch",
      "text": "A 50 m hop in wind and gusts, flown by the real flight software: ascent, hover, then a guided descent. The engine cuts just above the pad and the vehicle drops the last few centimeters.",
-     "notes": ["Of 100 windy flights with different sensor noise and gusts, all land. The middle one touches down at 1.1 m/s and the hardest at 1.8 m/s.",
-               "Fuel use is pessimistic. The simulator's engine tables come from a chemistry run with the wrong oxidizer energy (217 s of specific impulse against about 248 s ideal)."]},
+     "notes": ["Of 100 windy flights with different sensor noise and gusts, 99 land softly. The middle one touches down at 1.0 m/s. The hardest, at 2.07 m/s, is just over the 2 m/s limit.",
+               "Fuel use assumes the engine reaches 85% of its ideal efficiency, about 210 s of specific impulse at hover. That is an estimate until a hotfire measures it."]},
     {"file": "monoprop.json", "id": "monoprop", "name": "Monoprop",
      "text": "A 1 m hover and landing in wind, flown by the real firmware and the real ground-control code, with the radio delay between them.",
      "notes": ["Height is taken as measured. On the real vehicle the lidar is switched off, so this mission cannot launch yet.",

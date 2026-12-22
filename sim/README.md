@@ -147,16 +147,15 @@ The flight software's own parameters (masses, thrust limits, the MPC's lever arm
 Where the sim itself stands in for the flight side (the held command before the first FSM output),
 it reads `vehicles/*/vehicle.toml`.
 
-## Status (2026-12-21)
+## Status (2026-12-22)
 
 - The hybrid lander flies from the pad to a 50 m hover and lands. With seeds 0 to 99,
-  all 100 flights end in a soft landing, with and without `--wind`: typically 0.3 m from the pad after
-  27 s, 2 m at worst. Reproduce with `--monte-carlo 100` (about a minute on a laptop). The flight
+  all 100 flights end in a soft landing without wind and 99 with `--wind`: typically 0.3 m from the pad
+  after 27 s, 1 m at worst. Reproduce with `--monte-carlo 100` (about a minute on a laptop). The flight
   computer starts from the true state, so this does not cover a bad alignment on the pad.
-- The flight computer cuts the engine up to 0.15 m above the pad, so touchdown is a short drop: 1.1 m/s
-  in the middle flight and 1.8 m/s in the hardest.
-- Fuel use is pessimistic: the engine's Isp curve comes from a CEA run with the wrong oxidizer energy
-  (see `ACTION_ITEMS.md`).
+- The flight computer cuts the engine up to 0.15 m above the pad, so touchdown is a short drop: 1.0 to
+  1.2 m/s in the middle flight, and 2.07 m/s in the one windy flight over the 2 m/s limit.
+- Fuel use depends on `combustion_efficiency`, 0.85 until a hotfire measures it (see `ACTION_ITEMS.md`).
 - Monoprop launches, hovers 2 cm below its 1 m target and lands at 0.4 m/s. If it is 0.7 m to 1 m or
   more to the side of its target, the MPC tilts it past 30 deg and the firmware cuts the motors.
 - Contact is a rigid, high-friction pad. There are no legs, bounce or tip-over.
