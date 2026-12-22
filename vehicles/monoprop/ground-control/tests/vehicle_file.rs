@@ -28,4 +28,7 @@ fn firmware_config_matches_the_vehicle_file() {
     };
     assert_eq!(get("mass_kg"), v.mass.wet_kg, "mass_kg");
     assert_eq!(get("dry_mass_kg"), v.mass.dry_kg, "dry_mass_kg");
+    let rate = fw["actuator"]["max_thrust_rate_per_s"].as_float().expect("max_thrust_rate_per_s");
+    let ground = ground_control::config::Config::load(&dir().join("ground.toml")).expect("ground.toml").vehicle;
+    assert_eq!(ground.max_throttle_rate_per_s, rate, "throttle slew limit");
 }

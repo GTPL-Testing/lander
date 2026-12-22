@@ -19,6 +19,7 @@ pub struct Mpc {
     vehicle: Vehicle,
     warm: [f64; N * 3],
     last_us: Option<u64>,
+    throttle: Option<f64>,
     cache: PANOCCache,
 }
 
@@ -40,8 +41,15 @@ impl Mpc {
             vehicle,
             warm,
             last_us: None,
+            throttle: None,
             cache: PANOCCache::new(N * 3, 1e-4, 10),
         }
+    }
+
+    /// The throttle the vehicle is applying now, from telemetry. The prediction starts from it and
+    /// moves no faster than the firmware's slew limit; without it the first step is unlimited.
+    pub fn set_throttle(&mut self, throttle: Option<f64>) {
+        self.throttle = throttle.filter(|t| t.is_finite()).map(|t| t.clamp(0.0, 1.0));
     }
 
     pub fn solve(
@@ -72,7 +80,8 @@ impl Mpc {
             }
         }
         let vehicle = &self.vehicle;
-        let objective = |u: &[f64]| cost(vehicle, x, u, refs, force_refs);
+        let throttle = self.throttle;
+        let objective = |u: &[f64]| cost(vehicle, x, throttle, u, refs, force_refs);
         let initial_cost = objective(&self.warm);
         ensure!(initial_cost.is_finite(), "non-finite warm-start prediction");
         let best = RefCell::new((initial_cost, self.warm));
@@ -181,14 +190,33 @@ pub fn setpoint(target: [f64; 3]) -> References {
     [x; N + 1]
 }
 
-fn cost(v: &Vehicle, initial: &State, u: &[f64], refs: &References, force_refs: &[f64; N]) -> f64 {
+/// The firmware moves the throttle toward its command at a limited rate. Returns the average over one
+/// prediction step and the value at its end.
+fn slewed_throttle(v: &Vehicle, from: f64, command: f64) -> (f64, f64) {
+    let reach = v.max_throttle_rate_per_s * DT;
+    let change = (command - from).clamp(-reach, reach);
+    let end = from + change;
+    (end - change * change.abs() / (2.0 * reach), end)
+}
+
+fn cost(
+    v: &Vehicle,
+    initial: &State,
+    throttle: Option<f64>,
+    u: &[f64],
+    refs: &References,
+    force_refs: &[f64; N],
+) -> f64 {
     let weights = [
         20.0, 20.0, 80.0, 200.0, 200.0, 20.0, 0.0, 5.0, 5.0, 20.0, 3.0, 3.0, 0.5,
     ];
     let mut x = *initial;
     let mut value = 0.0;
+    let mut applied = throttle.unwrap_or(u[2]);
     for k in 0..N {
-        x = dynamics(v, &x, &[u[k * 3], u[k * 3 + 1], u[k * 3 + 2]], DT);
+        let (average, end) = slewed_throttle(v, applied, u[k * 3 + 2]);
+        applied = end;
+        x = dynamics(v, &x, &[u[k * 3], u[k * 3 + 1], average], DT);
         // Quaternion q and -q represent the same attitude.
         let sign = if (3..7).map(|j| x[j] * refs[k + 1][j]).sum::<f64>() < 0.0 {
             -1.0
