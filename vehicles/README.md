@@ -17,7 +17,7 @@ Shared pieces each vehicle uses, and where they are:
 |---|---|---|
 | Estimator | `gnc/navigation/estimation` (compiled into the Teensy firmware) | `gnc/navigation/estimation` (inside `flight-software`) |
 | Controller | `monoprop/ground-control/src/mpc_crate.rs` (runs on the laptop) | `gnc/control/MPC` |
-| Guidance | short hover/land profiles in `monoprop/ground-control` | `gnc/guidance` (LCvx today, `planner_f` next) |
+| Guidance | short hover/land profiles in `monoprop/ground-control` | `gnc/guidance` (`planner_f` for descents, LCvx for ascent) |
 | Simulator plant | `sim/RocketSimulation/rust_rocket_sim/src/monoprop*.rs` | `sim/RocketSimulation/rust_rocket_sim` (default plant) |
 | Ground station | `monoprop/ground-control` | `ground/` (GUI, bridge) |
 | Test stand | none | `ground/stand` (config, sequences, Arduino sketch), `ground/crates/gs-stand` |

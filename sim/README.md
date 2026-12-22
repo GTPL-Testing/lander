@@ -150,11 +150,14 @@ it reads `vehicles/*/vehicle.toml`.
 ## Status (2026-12-22)
 
 - The hybrid lander flies from the pad to a 50 m hover and lands. With seeds 0 to 99,
-  all 100 flights end in a soft landing without wind and 99 with `--wind`: typically 0.3 m from the pad
-  after 27 s, 1 m at worst. Reproduce with `--monte-carlo 100` (about a minute on a laptop). The flight
+  99 of 100 flights end in a soft landing without wind and 98 with `--wind`: typically 0.4 m from the pad
+  after 28 s, 1.4 m at worst. Reproduce with `--monte-carlo 100` (about a minute on a laptop). The flight
   computer starts from the true state, so this does not cover a bad alignment on the pad.
-- The flight computer cuts the engine up to 0.15 m above the pad, so touchdown is a short drop: 1.0 to
-  1.2 m/s in the middle flight, and 2.07 m/s in the one windy flight over the 2 m/s limit.
+- In about half the flights the flight computer cuts the engine just above the pad, so touchdown is a
+  short drop. The middle flight touches down at 0.7 to 0.8 m/s. Seed 62 drops at 2.05 m/s, just over the
+  2 m/s limit, with and without wind. The other failure, seed 81 with wind, slides sideways at 1.2 m/s.
+- Guidance takes simulated time (`guidance_delay.rs`): 0.8 s for the landing planner's search and 0.2 s
+  for each plan. Those are guesses for the Jetson.
 - Fuel use depends on `combustion_efficiency`, 0.85 until a hotfire measures it (see `ACTION_ITEMS.md`).
 - Monoprop launches, hovers 2 cm below its 1 m target and lands at 0.4 m/s. If it is 0.7 m to 1 m or
   more to the side of its target, the MPC tilts it past 30 deg and the firmware cuts the motors.
@@ -166,6 +169,7 @@ it reads `vehicles/*/vehicle.toml`.
 |---|---|
 | `main.rs` | CLI, plant selection, the hybrid and Monoprop flight loops |
 | `simulation.rs` | Hybrid sim: sensors into `Lander::fsm::FlightStateMachine`, its command into `Rocket::step`, logging |
+| `guidance_delay.rs` | Simulated solve time for guidance |
 | `rocket_dynamics.rs` | The hybrid plant |
 | `mass_properties.rs` | Rigid-body assembly: mass, CoM and inertia from components |
 | `device_sim.rs` | IMU, GPS, UWB, pressure transducers, valves, throttle valve, gimbal, RCS |

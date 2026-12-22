@@ -5,15 +5,15 @@ Vehicle-agnostic guidance and trajectory optimization for GT Propulsive Landers.
 ## What is live
 
 **Planner F** (the landing algorithm, [`python/LANDING-ALGORITHM.md`](python/LANDING-ALGORITHM.md))
-is the intended flight guidance algorithm, ported to Rust in [`planner_f`](planner_f). Lossless
+(CoP-SOCP in the paper), ported to Rust in [`planner_f`](planner_f), flies Monarch's descents. Lossless
 convexification cannot be exact for this pure-TVC vehicle (the set of flyable landings is not
-convex), so `rust_lossless` is **interim** flight guidance until `vehicles/monarch/flight-software` and the sim switch
-to `planner_f` (see [Integrating planner F](#integrating-planner-f-into-lander)).
+convex), but planner F only plans landings, so `rust_lossless` still flies the ascent and is the
+backup when planner F finds no landing.
 
 | Path | Status |
 |------|--------|
-| [`LosslessConvexification/rust_lossless`](LosslessConvexification/rust_lossless) | **Interim flight guidance, in use.** 3DOF lossless-convexification powered-descent solver (Clarabel SOCP). `vehicles/monarch/flight-software` (`algorithms/guidance.rs`) and `sim/RocketSimulation/rust_rocket_sim` call `rust_lossless::LosslessSolver`. The canonical Rust guidance crate today. |
-| [`planner_f`](planner_f) | **Planner F in Rust** (`LandingGuidance`): one Clarabel SOCP per replan, closed-form reference, per-plan limit check. Reproduces the Python reference to solver tolerance. Not wired into flight or sim yet. |
+| [`LosslessConvexification/rust_lossless`](LosslessConvexification/rust_lossless) | **Flies the ascent; backup for descents.** 3DOF lossless-convexification powered-descent solver (Clarabel SOCP). `vehicles/monarch/flight-software` (`algorithms/guidance.rs`) and `sim/RocketSimulation/rust_rocket_sim` call `rust_lossless::LosslessSolver`. |
+| [`planner_f`](planner_f) | **Planner F in Rust** (`LandingGuidance`): one Clarabel SOCP per replan, closed-form reference, per-plan limit check. Reproduces the Python reference to solver tolerance. **Flies Monarch's descents** (`algorithms/landing.rs`). |
 | [`python/gtpl_guidance`](python) | **Python reference implementations**, copied from `aiaa-research/lossless-navigation` (formerly the `lossless-navigation-paper` repo): planner F (`landing.py`, the oracle for `planner_f`), planner B, the 6DOF SCvx baseline, certificates and a 6DOF simulator. |
 | [`LosslessConvexification/lossless_compare`](LosslessConvexification/lossless_compare) | Research. ZOH vs Chebyshev pseudospectral (CGL) comparison study, with its plotting scripts and truth fixtures. Not used by flight code. |
 | [`LosslessConvexification/python_imp`](LosslessConvexification/python_imp) | Original cvxpy prototype of the lossless solver. Kept for reference. |
@@ -44,32 +44,21 @@ cd gnc/guidance/python && OMP_NUM_THREADS=1 python3 -m pytest -q
   angle, off by default). `solve()` reports an explicit `SolveStatus` and honours `timeout`.
 - Its 3DOF plans still assume the thrust can point anywhere inside the gimbal cone instantly, which
   the vehicle cannot do; planner F models the coupled attitude and gimbal dynamics exactly.
-- Planner F is ported ([`planner_f`](planner_f)); switching `vehicles/monarch/flight-software` and the sim to it is
-  follow-up work, below.
 
-## Integrating planner F into Lander
+## Planner F in Lander
 
-Not done in the port's PR (Lander is changing on another branch). What the integration needs:
+`vehicles/monarch/flight-software/src/algorithms/landing.rs` runs planner F for `Descent`, with these
+choices on top of the paper's (each is a constant there, with its reason):
 
-- **Inputs, every replan.** `LandingGuidance::update(t, &state, Some(actuators))` with the
-  navigation state (position, velocity, body-to-world quaternion scalar first, body rate, mass; SI,
-  world +z up) and the current gimbal angles and thrust, so each plan starts from where the gimbal
-  is. Use the same absolute clock for `update` and `reference`.
-- **Rate.** Replan at up to 10 Hz (one SOCP, about 25 ms of Clarabel time on a desktop, worst
-  case 8 SOCPs when every fallback runs), in its own thread, and hand the new plan to the tracker
-  when it is ready. Set `fallback_budget_s` to the replan period. The first call also chooses the
-  time of flight (about 11 SOCPs): do it during the hover before descent. `update` stops replanning
-  by itself in the last 0.6 s.
-- **Outputs, every control tick.** `reference(t)` is closed form (about 1 us), so the controller
-  can ask for its own instants instead of interpolating a table. Feed the tracker the **full
-  reference**: position and velocity, body axis and its rate and acceleration (attitude and body
-  rate feed-forward; the plan has zero roll), axial thrust and gimbal angle feed-forward, and mass.
-  The current MPC tracks thrust magnitude only and uses an attitude reference of identity; that
-  must change.
-- **Errors.** `KeptPrevious` means keep flying the current plan. `Err` means there is no plan to
-  fly (abort or hold).
-- **Parameters.** `PlannerConfig::default()` reads `vehicles/monarch/vehicle.toml`. Set
-  `eps_override` once eps is measured.
+- The first call only searches for the time of flight; the next call plans from the state at that
+  moment. A plan made from the state the search started at would begin about 0.8 s in the past.
+- The first plan may tilt 10 deg, replans 20 deg, and the time of flight gets 0.75 s of margin. If the
+  hover leans too far for that, the first plan gets the full 20 deg.
+- It replans at 2 Hz and stops 0.8 s before touchdown or 1 m above the target height.
+- Plans start from a centred gimbal, and keep to the FSM's speed limit.
+
+The MPC tracks the planned position, velocity, attitude and body rate. It does not use the planned
+thrust and gimbal as feed-forward yet.
 
 Before planner F flies (from the upstream `HANDOFF.md`):
 
@@ -79,14 +68,14 @@ Before planner F flies (from the upstream `HANDOFF.md`):
 2. Check the real gimbal slew rate. The limit check assumes 100 deg/s; the sim plant's actuator
    gives about 86 deg/s (1.5 rad/s). If the real gimbal is slower than the plans need, turn on
    `slew` and re-run the Monte Carlo. Add gimbal and throttle slew limits to the vehicle files.
-3. Make the tracker follow the full reference (attitude, rate and gimbal feed-forward), and fix the
-   flight MPC's vehicle model: its frame-only inertia 6.65 kg m^2 and lever arm 0.286 m overstate
+3. Give the tracker the planned gimbal and thrust as feed-forward, and fix the optional
+   `monarch()` profile's vehicle model: its frame-only inertia 6.65 kg m^2 and lever arm 0.286 m overstate
    angular authority (L / J_t) about 1.9 times against the vehicle file (25.1 kg m^2, 0.58 m),
    4.6 times against the research's pre-fix 63.6 kg m^2.
 4. Decide the guidance Isp: the vehicle file has 209.5 s (what the plant realises), the research
    used 180 s.
-5. Run the Monte Carlo (upstream `scripts/run_mc_flat.py`) in `rust_rocket_sim` with the real MPC,
-   and choose the planning margins (440/920 N, 10 deg, +0.25 s) against measured tracking.
+5. Time the solves on the Jetson. The Monte Carlo in `rust_rocket_sim` flies the real MPC with assumed
+   solve times (0.8 s for the search, 0.2 s per plan).
 
 ## Sibling libraries
 

@@ -54,12 +54,12 @@ The flight software is structured into four distinct, modular components designe
 ### 2. Scheduler
 *   **Rate Management**: Tracks monotonic mission time and decides when tasks are due to run:
     *   **Navigation Updates (500 Hz)**: Triggers sensor estimation updates.
-    *   **Guidance Planner (1 Hz)**: Triggers trajectory re-generation.
+    *   **Guidance Planner (1 Hz, 2 Hz in Descent)**: Triggers trajectory re-generation. While a solve is running, its result is checked for at the MPC rate.
     *   **MPC Tracking Control (50 Hz)**: Triggers optimization controller updates.
 
 ### 3. Autopilot
 *   **Navigator (ES-EKF)**: `gnc/navigation/estimation`'s error-state Kalman filter (15-state error, 16-state nominal: position, velocity, attitude quaternion, accelerometer and gyro biases). It predicts only when a new IMU sample arrives (process noise scaled by the sample interval), fuses GPS and UWB only when a reading arrives (once per fix, by acquisition time), re-opens its position uncertainty if five fixes in a row fail the innovation gate, and uses the magnetometer for heading only (it cannot tilt the attitude). The world magnetic field, magnetometer noise and IMU noise densities are in `NavigatorConfig`. With no IMU sample for more than 50 ms the navigator reports itself degraded; the FSM flags it in the state and refuses to arm.
-*   **Guidance (Lossless)**: Plans fuel-optimal reference trajectories with lossless convexification (`rust_lossless`), with the vehicle's thrust range, dry mass, Isp and gimbal limit. The flight binary runs it on its own thread (`AsyncGuidance`), so a slow solve cannot stall the control loop; a trajectory starts at the time of the state it was planned from. The MPC attitude reference points the vehicle along the guidance thrust direction.
+*   **Guidance**: `FlightGuidance` picks the planner by phase. Descents fly CoP-SOCP (`planner_f`, in `algorithms/landing.rs`), which plans the attitude, body rate and gimbal of a vehicle that steers only with its gimbal. The ascent flies lossless convexification (`rust_lossless`), which also takes over a descent if CoP-SOCP finds no plan, with a warning in the diagnostics. Both use the vehicle's mass, thrust range, Isp and gimbal limit. The flight binary runs guidance on its own thread (`AsyncGuidance`), so a slow solve cannot stall the control loop; a trajectory starts at the time of the state it was planned from. The MPC attitude reference is CoP-SOCP's planned attitude, or the thrust direction of an LCvx plan. When a CoP-SOCP plan ends above the pad, the reference sinks at 0.3 m/s until touchdown.
 *   **MPC Controller**: Tracks the reference trajectory with a nonlinear MPC (`mpc_step` from the `MPC` crate). Its prediction model (`PlantModel`) gets the current mass, dry mass, inertia and gimbal lever arm (interpolated by remaining propellant) and mass flow from the vehicle parameters. A solve that reports `InvalidInput` or `SolverFailed` is not flown: the last command is held.
 
 ### 4. Actuator Controller
@@ -76,7 +76,7 @@ The Lander transitions through the following discrete flight phases:
 2.  **`Armed`**: Awaiting the operator's launch command, which re-runs the preflight checks. If a preflight check fails while Armed, the vehicle disarms back to Standby.
 3.  **`Ascent`**: Thrust is active. The vehicle climbs to the target altitude (50m) tracking the lossless convex trajectory.
 4.  **`Hover`**: Holds target hover position for 20 seconds.
-5.  **`Descent`**: Triggers a guided descent trajectory to perform a controlled decelerating landing back at the pad.
+5.  **`Descent`**: Flies the CoP-SOCP landing trajectory back to the pad.
 6.  **`Landed`**: Touchdown detected (altitude z <= 0.1m and estimated speed ||v|| < 0.2m/s). Thrust is disabled, controls zeroed, and logging is finalized.
 
 ---
