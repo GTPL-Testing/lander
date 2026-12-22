@@ -219,3 +219,28 @@ fn bad_inputs_are_errors_not_panics() {
         Err(GuidanceError::NoTimeOfFlight)
     ));
 }
+
+/// A fall from 150 m passes 20 m/s without a limit; with one, the plan keeps to it and still lands.
+#[test]
+fn speed_limit_is_respected() {
+    let x = VehicleState {
+        position: Vector3::new(5.0, -5.0, 150.0),
+        velocity: Vector3::zeros(),
+        attitude: [1.0, 0.0, 0.0, 0.0],
+        body_rate: Vector3::zeros(),
+        mass: 72.0,
+    };
+    let top_speed = |max_speed| {
+        let mut config = PlannerConfig::default();
+        config.limits.max_speed = max_speed;
+        let mut guide = LandingGuidance::new(Vector3::new(0.0, 0.0, 1.5), config);
+        guide.update(0.0, &x, None).expect("a landing exists");
+        let tf = guide.tf_abs().unwrap();
+        (0..=400)
+            .map(|i| guide.reference(tf * i as f64 / 400.0).unwrap().velocity.norm())
+            .fold(0.0, f64::max)
+    };
+    assert!(top_speed(None) > 20.0);
+    let limited = top_speed(Some(15.0));
+    assert!(limited > 13.0 && limited <= 15.0, "{limited}");
+}

@@ -204,6 +204,10 @@ pub struct PlanningLimits {
     pub tilt_max: f64,
     /// Minimum elevation angle seen from the target, rad. `None` disables it.
     pub glide_slope: Option<f64>,
+    /// Speed limit, m/s (not in the Python reference). Sampled rows on the centre of percussion's
+    /// velocity, 3% inside the limit, then checked on the CG in `check_limits`. It only removes
+    /// plans, so what is accepted is still flyable. `None` (the default) disables it.
+    pub max_speed: Option<f64>,
 }
 
 impl Default for PlanningLimits {
@@ -217,6 +221,7 @@ impl Default for PlanningLimits {
             thrust_rate_plan: 1500.0,
             tilt_max: 20f64.to_radians(),
             glide_slope: Some(10f64.to_radians()),
+            max_speed: None,
         }
     }
 }
@@ -310,6 +315,8 @@ impl PlannerConfig {
         PlanningLimits {
             t_min_plan: self.limits.t_min_plan - self.replan_margin_n.0,
             t_max_plan: self.limits.t_max_plan + self.replan_margin_n.1,
+            // Tracking overshoot at the limit must not make every replan infeasible.
+            max_speed: self.limits.max_speed.map(|v| 1.05 * v),
             ..self.limits.clone()
         }
     }

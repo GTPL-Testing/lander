@@ -541,6 +541,14 @@ impl Fcg {
             }
         }
 
+        // ---- optional speed limit, sampled
+        if let Some(v_max) = lim.max_speed {
+            for j in 0..nsamp {
+                let [vx, vy, vz] = design((j + 1) as f64 / nsamp as f64, 1);
+                bld.soc(&[Lin::constant(0.97 * v_max), vx, vy, vz]);
+            }
+        }
+
         // ---- objective
         let mut cost = vec![0.0; nv];
         for i in 0..ns {

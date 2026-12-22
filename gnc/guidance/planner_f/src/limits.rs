@@ -20,6 +20,8 @@ pub struct Checks {
     pub gimbal_rate: bool,
     pub thrust_rate: bool,
     pub tilt: bool,
+    /// CG speed within `PlanningLimits::max_speed` (true when there is no limit).
+    pub speed: bool,
     pub state: bool,
     pub boundary: bool,
     pub terminal: bool,
@@ -33,6 +35,7 @@ impl Checks {
             && self.gimbal_rate
             && self.thrust_rate
             && self.tilt
+            && self.speed
             && self.state
             && self.boundary
             && self.terminal
@@ -48,6 +51,7 @@ pub struct LimitReport {
     pub gimbal_rate_max_dps: f64,
     pub thrust_rate_max: f64,
     pub tilt_max_deg: f64,
+    pub speed_max: f64,
     pub body_rate_max: f64,
     pub glide_violation: f64,
     pub bc_r0: f64,
@@ -110,6 +114,10 @@ pub fn check_limits(
         let tilt = e.jet.b.z.clamp(-1.0, 1.0).acos();
         tilt_max = tilt_max.max(tilt);
         w2_max = w2_max.max(e.jet.w2);
+        // the start is given, not planned
+        if k >= 1 {
+            r.speed_max = r.speed_max.max(e.v.norm());
+        }
         let rz = e.r.z - target.z;
         rz_min = rz_min.min(rz);
         if k >= 1 {
@@ -154,6 +162,7 @@ pub fn check_limits(
         gimbal_rate: r.gimbal_rate_max_dps <= veh.gimbal_rate_max_rad_s.to_degrees() + tol,
         thrust_rate: r.thrust_rate_max <= veh.thrust_rate_max_n_s + tol,
         tilt: r.tilt_max_deg <= lim.tilt_max.to_degrees() + tol,
+        speed: lim.max_speed.is_none_or(|v| r.speed_max <= v + tol),
         state: r.glide_violation <= 0.02,
         boundary: r.bc_r0.max(r.bc_v0).max(r.bc_b0).max(r.bc_w0) <= tol,
         terminal: r.defect_r <= tol
