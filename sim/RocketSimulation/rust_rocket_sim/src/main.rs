@@ -323,7 +323,7 @@ fn hybrid_row(sim: &Simulation) -> replay::Row {
 /// Graded like `outcome_summary`: at the last contact, before the pad stops the vehicle.
 fn hybrid_result(sim: &Simulation) -> replay::Outcome {
     let summary = sim.outcome_summary();
-    let mut result = replay::Outcome { text: summary.trim_start_matches("Outcome: ").into(), ..Default::default() };
+    let mut result = replay::Outcome { text: summary.trim_start_matches("Outcome: ").split([':', '(']).next().unwrap_or_default().split(" at t").next().unwrap_or_default().trim().into(), ..Default::default() };
     if let Some(event) = sim.rocket.contact_events().last() {
         let state = &event.pre_clamp_state;
         let [vx, vy, vz] = state.velocity_world_mps;

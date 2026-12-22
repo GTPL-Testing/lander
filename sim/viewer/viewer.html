@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GTPL flight simulations</title>
+<meta name="claude:search" content="3D replays of rocket lander simulations by Propulsive Landers at Georgia Tech. Pick a flight, play or scrub through it, orbit the camera, and read height, speed, tilt and thrust. Dusk launch-pad scene with detailed vehicle models, flight paths and charts.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#0a1526;--panel:#0f1c33;--line:#27395a;--ink:#f3f6fb;--soft:#b3c0d6;--gold:#ffd600;--a:#3987e5;--b:#d95926;--ghost:#9aa8bf}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Montserrat,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+#app{display:grid;height:100dvh;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 340px;grid-template-areas:"nav nav" "stage side" "bar side"}
+nav{grid-area:nav;display:flex;gap:24px;align-items:center;padding:8px 20px;border-bottom:1px solid var(--line);overflow-x:auto}
+h1{font-size:16px;font-weight:700;margin:0;flex:none}
+.group{display:flex;gap:4px;align-items:center;flex:none}
+.group span{color:var(--soft);font-size:13px;margin-right:6px}
+nav button{background:none;border:0;border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer;font-weight:500;color:var(--soft)}
+nav button:hover{color:var(--ink)}
+nav button[aria-current=true]{background:var(--gold);color:#0a1526;font-weight:600}
+#stage{grid-area:stage;position:relative;overflow:hidden;background:#1c2d4d}
+#stage canvas{display:block;position:absolute;inset:0;touch-action:none}
+#head{position:absolute;left:20px;top:16px;max-width:min(460px,calc(100% - 40px));pointer-events:none;text-shadow:0 1px 8px #0a1526}
+#head h2{font-size:32px;line-height:1.1;margin:0 0 6px;font-weight:700}
+#phase{font-weight:600;font-size:15px}
+#tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+#tags div{position:absolute;left:0;top:0;white-space:nowrap;font-size:13px;font-weight:600;background:#0a1526d9;border-radius:6px;padding:2px 8px;display:flex;gap:6px;align-items:center}
+i.key{width:10px;height:10px;border-radius:50%;flex:none;background:var(--c)}
+#cams{position:absolute;right:16px;top:12px;display:flex;background:#0a1526d9;border-radius:10px;padding:2px}
+#cams button{background:none;border:0;min-height:40px;padding:0 12px;border-radius:8px;cursor:pointer;color:var(--soft)}
+#cams button[aria-pressed=true]{color:var(--ink);background:#2c4b7a}
+#wait{position:absolute;inset:0;display:grid;place-items:center;color:var(--soft);padding:24px;text-align:center}
+#bar{grid-area:bar;display:flex;gap:14px;align-items:center;padding:10px 20px;border-top:1px solid var(--line)}
+#play{width:48px;height:48px;border-radius:50%;border:0;background:var(--gold);color:#0a1526;cursor:pointer;flex:none;display:grid;place-items:center}
+#play svg{width:20px;height:20px;fill:currentColor}
+#scrub{flex:1;position:relative}
+#seek{width:100%;margin:0;height:30px;accent-color:var(--gold);display:block}
+#marks{position:relative;height:18px;font-size:13px;color:var(--soft);margin:0 8px}
+#marks span{position:absolute;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:6px}
+#clock{flex:none;width:112px;text-align:right}
+#rate{background:var(--panel);border:1px solid var(--line);border-radius:8px;height:44px;padding:0 8px}
+aside{grid-area:side;border-left:1px solid var(--line);background:var(--panel);overflow-y:auto;padding:16px 20px 24px}
+aside p{margin:0 0 14px}
+.result{border-top:1px solid var(--line);padding:10px 0}
+.result b{display:flex;gap:8px;align-items:center;font-weight:600}
+.result div{color:var(--soft);font-size:14px}
+.chart{margin-top:14px}
+.chart header{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:14px;align-items:baseline}
+.chart header strong{font-weight:600;margin-right:auto}
+.chart header span{display:inline-flex;gap:5px;align-items:center}
+.chart svg{display:block;width:100%;height:78px;cursor:ew-resize;touch-action:pan-y;overflow:visible}
+.chart text{font-size:12px;fill:var(--soft)}
+#notes{font-size:14px;color:var(--soft);padding-left:18px;margin:16px 0 0}
+#notes li{margin-bottom:8px}
+#source{font-size:13px;color:var(--soft);overflow-wrap:anywhere;margin-top:14px}
+@media(max-width:860px){
+ #app{height:auto;min-height:100dvh;grid-template:auto 58dvh auto auto/minmax(0,1fr);grid-template-areas:"nav" "stage" "bar" "side"}
+ nav{padding:6px 12px;gap:14px}
+ h1{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #head{left:14px;top:62px}#head h2{font-size:24px}
+ #cams{left:8px;right:auto;top:8px}
+ aside{border:0;border-top:1px solid var(--line);overflow:visible}
+ #bar{padding:8px 12px;gap:10px;position:sticky;bottom:0;background:var(--bg);z-index:2}
+ #clock{width:auto;font-size:13px}#rate{width:58px;padding:0 4px}#marks{margin:0 6px}
+}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="app">
+ <nav aria-label="Simulations"><h1>GTPL flight simulations</h1></nav>
+ <section id="stage" aria-label="3D view">
+  <div id="wait">Loading the 3D view</div>
+  <div id="tags"></div>
+  <div id="head"><h2></h2><div id="phase"></div></div>
+  <div id="cams" role="group" aria-label="Camera"><button data-cam="follow">Follow</button><button data-cam="wide">Whole flight</button><button data-cam="pad">From the pad</button></div>
+ </section>
+ <div id="bar">
+  <button id="play" aria-label="Play"></button>
+  <div id="scrub"><input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Time in the flight"><div id="marks"></div></div>
+  <div id="clock"></div>
+  <select id="rate" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+ </div>
+ <aside><p id="text"></p><div id="results"></div><div id="charts"></div><ul id="notes"></ul><div id="source"></div></aside>
+</div>
+<script>const FLIGHTS = /*FLIGHTS*/[];</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {Line2} from 'three/addons/lines/Line2.js';
+import {LineMaterial} from 'three/addons/lines/LineMaterial.js';
+import {LineGeometry} from 'three/addons/lines/LineGeometry.js';
+
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const svg = (tag, attrs) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const COLORS = ['--a', '--b'].map(css), GHOST = css('--ghost');
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);          // same axes as the simulators: z up, meters
+
+// ---------------------------------------------------------------- stage
+const stage = $('stage');
+const renderer = new THREE.WebGLRenderer({antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+stage.prepend(renderer.domElement);
+$('wait').remove();
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, 1, 0.02, 3000);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enableDamping = true;
+orbit.maxPolarAngle = Math.PI / 2 - 0.01;
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment()).texture;
+scene.environmentIntensity = 0.45;
+scene.fog = new THREE.Fog('#c98f6b', 150, 900);
+
+const sky = new THREE.Mesh(new THREE.SphereGeometry(1500, 32, 24), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  vertexShader: 'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `varying vec3 d;void main(){float h=clamp(d.z,0.,1.);
+    vec3 low=vec3(.93,.60,.38),mid=vec3(.36,.42,.60),top=vec3(.05,.10,.21);
+    vec3 c=mix(mix(low,mid,smoothstep(0.,.20,h)),top,smoothstep(.12,.75,h));
+    float s=max(dot(normalize(d),normalize(vec3(-.9,-.42,.09))),0.);c+=vec3(1.,.72,.4)*(pow(s,2500.)*2.+pow(s,14.)*.22);
+    gl_FragColor=vec4(c,1.);}`}));
+scene.add(sky);
+const sun = new THREE.DirectionalLight('#ffd9b0', 3.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0004;
+scene.add(sun, sun.target, new THREE.HemisphereLight('#9db6e6', '#5b4a40', 1.1));
+
+function groundTexture() {
+  const c = el('canvas', {width: 512, height: 512}), g = c.getContext('2d');
+  g.fillStyle = '#5a5f58'; g.fillRect(0, 0, 512, 512);
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 9000; i++) { g.fillStyle = `rgba(${rnd() > .5 ? '120,118,100' : '40,46,42'},${.05 + rnd() * .12})`; g.fillRect(rnd() * 512, rnd() * 512, 1 + rnd() * 5, 1 + rnd() * 5); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(90, 90); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16; return t;
+}
+const grid = new THREE.GridHelper(600, 60, '#d8c9a8', '#d8c9a8');   // 10 m squares
+grid.rotation.x = Math.PI / 2; grid.material.transparent = true; grid.material.opacity = .2; grid.material.depthWrite = false;
+scene.add(grid);
+const ground = new THREE.Mesh(new THREE.CircleGeometry(1400, 64), new THREE.MeshStandardMaterial({map: groundTexture(), roughness: 1, envMapIntensity: .3}));
+ground.receiveShadow = true;
+ground.position.z = -0.004;
+scene.add(ground);
+
+function padTexture() {
+  const c = el('canvas', {width: 1024, height: 1024}), g = c.getContext('2d');
+  g.fillStyle = '#8b8f94'; g.fillRect(0, 0, 1024, 1024);
+  let seed = 3; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 14000; i++) { g.fillStyle = `rgba(${rnd() > .5 ? 255 : 0},${rnd() > .5 ? 255 : 0},${rnd() > .5 ? 255 : 0},.035)`; g.fillRect(rnd() * 1024, rnd() * 1024, 2 + rnd() * 6, 2 + rnd() * 6); }
+  g.strokeStyle = '#6d7177'; g.lineWidth = 4;
+  for (const v of [256, 512, 768]) { g.beginPath(); g.moveTo(v, 0); g.lineTo(v, 1024); g.moveTo(0, v); g.lineTo(1024, v); g.stroke(); }
+  g.lineWidth = 26; g.strokeStyle = '#1e3a5f'; g.beginPath(); g.arc(512, 512, 400, 0, 7); g.stroke();
+  g.lineWidth = 18; g.strokeStyle = '#e6c100'; g.beginPath(); g.arc(512, 512, 240, 0, 7); g.stroke();
+  g.lineWidth = 12; g.beginPath(); g.moveTo(512, 440); g.lineTo(512, 584); g.moveTo(440, 512); g.lineTo(584, 512); g.stroke();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16; return t;
+}
+const padMaterial = new THREE.MeshStandardMaterial({map: padTexture(), roughness: .9, envMapIntensity: .4});
+
+// ---------------------------------------------------------------- vehicle models, z up, feet at z = 0
+const metal = (color, roughness = .35, metalness = .85) => new THREE.MeshStandardMaterial({color, roughness, metalness});
+const paint = (color, roughness = .5) => new THREE.MeshStandardMaterial({color, roughness, metalness: .05});
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const ring = (r, z, first = 45, n = 4) => Array.from({length: n}, (_, i) => { const a = (first + i * 360 / n) * Math.PI / 180; return V(r * Math.cos(a), r * Math.sin(a), z); });
+function rod(a, b, r, mat, r2 = r) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r2, r, a.distanceTo(b), 14), mat);
+  m.position.copy(a).lerp(b, .5);
+  m.quaternion.setFromUnitVectors(V(0, 1, 0), b.clone().sub(a).normalize());
+  return m;
+}
+const tube = (r, z0, z1, mat, r2 = r, x = 0, y = 0) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r2, r, z1 - z0, 40), mat); m.rotation.x = Math.PI / 2; m.position.set(x, y, (z0 + z1) / 2); return m; };
+const capsule = (r, z0, z1, mat, x = 0, y = 0) => { const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, z1 - z0 - 2 * r, 12, 32), mat); m.rotation.x = Math.PI / 2; m.position.set(x, y, (z0 + z1) / 2); return m; };
+
+function plume(length, width) {
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    uniforms: {level: {value: 0}, time: {value: 0}},
+    vertexShader: 'varying vec2 u;varying vec3 n,e;void main(){u=uv;vec4 p=modelViewMatrix*vec4(position,1.);n=normalize(normalMatrix*normal);e=normalize(-p.xyz);gl_Position=projectionMatrix*p;}',
+    fragmentShader: `uniform float level,time;varying vec2 u;varying vec3 n,e;void main(){float s=1.-u.y;
+      float edge=pow(abs(dot(n,e)),1.6);float f=.88+.12*sin(s*38.-time*46.)*sin(time*31.+u.x*12.);
+      vec3 c=mix(vec3(1.,.93,.78),vec3(1.,.42,.10),smoothstep(.0,.55,s));
+      gl_FragColor=vec4(c,edge*pow(1.-s,1.5)*f*level);}`});
+  const g = new THREE.Group();
+  for (const [k, w] of [[1, 1], [.55, .55]]) {
+    const geo = new THREE.CylinderGeometry(width * w, width * 2.1 * w, length * k, 28, 20, true);
+    geo.rotateX(Math.PI / 2); geo.translate(0, 0, -length * k / 2);
+    g.add(new THREE.Mesh(geo, mat));
+  }
+  g.userData.mat = mat;
+  return g;
+}
+
+function monarch() {
+  const body = new THREE.Group(), steel = metal('#8fa0bd', .4, .7), alu = metal('#dfe3e8', .28, .9), carbon = paint('#23272e', .38), dark = metal('#4a5160', .45, .8);
+  const add = (...m) => body.add(...m);
+  const zs = [.77, 1.165, 1.587, 2.0, 2.59], rings = zs.map(z => ring(.177, z));
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    add(rod(rings[0][i], rings[4][i], .0125, steel));
+    rings.forEach(r => add(rod(r[i], r[j], .010, steel)));
+    for (let k = 0; k < 4; k++) if (k !== 1 && k !== 2) add(rod(rings[k][(k + i) % 2 ? i : j], rings[k + 1][(k + i) % 2 ? j : i], .007, steel));
+  }
+  add(capsule(.127, 1.10, 2.04, alu), tube(.13, 1.20, 1.225, dark), tube(.13, 1.915, 1.94, dark), tube(.018, 2.04, 2.32, alu), tube(.02, .77, 1.12, alu));
+  ring(.265, 0, 0).forEach(p => {                                              // nitrogen bottles
+    add(capsule(.078, 1.27, 1.81, carbon, p.x, p.y), tube(.022, 1.80, 1.87, alu, .016, p.x, p.y));
+    for (const z of [1.40, 1.67]) add(tube(.0805, z, z + .022, alu, .0805, p.x, p.y));
+    add(rod(V(p.x, p.y, 1.87), V(p.x * .1, p.y * .1, 2.2), .006, alu));
+  });
+  const box = new THREE.Mesh(new THREE.BoxGeometry(.23, .23, .20), carbon); box.position.z = 2.47;
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(.234, .234, .022), paint('#ffd600')); stripe.position.z = 2.53;
+  add(box, stripe, tube(.004, 2.57, 2.84, dark, .002, .08, .08), tube(.03, 2.57, 2.60, paint('#e9edf2'), .03, -.05, -.05));
+  const hips = ring(.13, 1.09), feet = ring(.67, .02), knees = ring(.61, .13);
+  for (let i = 0; i < 4; i++) {
+    add(rod(hips[i], feet[i], .017, steel), rod(rings[0][(i + 1) % 4], knees[i], .009, steel), rod(rings[0][(i + 3) % 4], knees[i], .009, steel), rod(rings[1][i], V(feet[i].x * .55, feet[i].y * .55, .50), .008, dark));
+    add(tube(.055, 0, .022, dark, .04, feet[i].x, feet[i].y));
+  }
+  const engine = new THREE.Group(); engine.position.z = .745;
+  engine.add(tube(.097, -.34, -.135, alu), tube(.116, -.145, -.125, dark), tube(.116, -.35, -.33, dark), tube(.05, -.125, -.02, dark, .03), tube(.05, -.39, -.35, dark, .08), tube(.062, -.43, -.39, metal('#3a3230', .5, .6), .036));
+  ring(.105, 0, 0, 12).forEach(p => engine.add(tube(.007, -.357, -.115, steel, .007, p.x, p.y)));
+  engine.add(new THREE.Mesh(new THREE.SphereGeometry(.035, 20, 14), dark));
+  const fire = plume(1.35, .05); fire.position.z = -.43; engine.add(fire);
+  for (const [x, y] of [[1, 0], [0, 1]]) engine.add(rod(V(.10 * x, .10 * y, -.13), V(.16 * x, .16 * y, .06), .014, metal('#c9a14a', .4, .8)));
+  body.add(engine);
+  return {body, engine, fire, height: 2.6, radius: .75, pad: 5, nozzle: .315};
+}
+
+function monoprop() {
+  const body = new THREE.Group(), yellow = paint('#f0be00', .42), white = paint('#f1f1f1', .45), black = paint('#1b1c1f', .5), red = metal('#c81e1e', .35, .5);
+  const r = .0762, z0 = .22, h = .5715, add = (...m) => body.add(...m);
+  for (const p of ring(r, 0, 0, 3)) add(rod(V(p.x, p.y, z0), V(p.x, p.y, z0 + h), .006, yellow));
+  for (const [k, mat] of [[1, yellow], [.75, white], [.35, yellow]]) {
+    const t = new THREE.Mesh(new THREE.TorusGeometry(r, .008, 14, 56), mat); t.position.z = z0 + k * h; add(t);
+    const spokes = ring(r, z0 + k * h, 0, 3); spokes.forEach(p => add(rod(p, V(0, 0, p.z), .003, mat)));
+  }
+  add(tube(r * 1.1, z0 - .01, z0 + .01, black), tube(.03, z0 + .01, z0 + .035, black));
+  const board = new THREE.Mesh(new THREE.BoxGeometry(.075, .05, .004), paint('#14613a')); board.position.z = z0 + .35 * h + .016;
+  const chip = new THREE.Mesh(new THREE.BoxGeometry(.018, .018, .005), black); chip.position.z = board.position.z + .004;
+  const battery = new THREE.Mesh(new THREE.BoxGeometry(.036, .034, .11), paint('#27518c')); battery.position.z = z0 + .16 * h + .012;
+  add(board, chip, battery, tube(.0015, z0 + h, z0 + h + .07, black, .0015, .076, 0));
+  const hips = ring(r, z0, 60, 3), feet = ring(.30, .006, 60, 3);
+  feet.forEach((f, i) => { add(rod(hips[i], f, .006, black)); const s = new THREE.Mesh(new THREE.SphereGeometry(.011, 16, 12), yellow); s.position.copy(f); s.position.z = .011; add(s); });
+  const engine = new THREE.Group(); engine.position.z = .30 - .1358;
+  engine.add(tube(.02, -.065, .005, red), tube(.021, -.02, -.012, black), tube(.006, -.09, -.06, metal('#cfd3d8')));
+  const gimbal = new THREE.Mesh(new THREE.TorusGeometry(.033, .004, 10, 40), black); engine.add(gimbal);
+  const prop = new THREE.Group(); prop.position.z = -.08;
+  for (const s of [1, -1]) { const b = new THREE.Mesh(new THREE.BoxGeometry(.082, .016, .002), black); b.position.x = s * .046; b.rotation.x = s * .28; prop.add(b); }
+  const blur = new THREE.Mesh(new THREE.CircleGeometry(.088, 48), new THREE.MeshBasicMaterial({color: '#dfe6f0', transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false}));
+  blur.position.z = -.08;
+  engine.add(prop, blur); body.add(engine);
+  return {body, engine, prop, blur, height: .8, radius: .3, pad: 1.5, nozzle: .08};
+}
+
+// ---------------------------------------------------------------- flights
+const at = (tr, time) => {                    // row index and fraction
+  const t = tr.t; let lo = 0, hi = t.length - 1;
+  if (time <= t[0]) return [0, 0];
+  if (time >= t[hi]) return [hi, 0];
+  while (hi - lo > 1) { const mid = lo + hi >> 1; t[mid] <= time ? lo = mid : hi = mid; }
+  return [lo, (time - t[lo]) / (t[hi] - t[lo])];
+};
+const mix = (a, n, [i, k], c) => k ? a[i * n + c] * (1 - k) + a[(i + 1) * n + c] * k : a[i * n + c];
+const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
+const attitude = (tr, [i, k]) => { qa.fromArray(tr.q, i * 4); return k ? qa.slerp(qb.fromArray(tr.q, i * 4 + 4), k) : qa; };
+const norm3 = (a, s, c = [0, 1, 2]) => Math.hypot(...c.map(j => mix(a, 3, s, j)));
+const MEASURES = [
+  {name: 'Height above the pad', unit: 'm', digits: 1, get: (tr, s, f) => mix(tr.p, 3, s, 2) - f.com_height},
+  {name: 'Speed', unit: 'm/s', digits: 1, get: (tr, s) => norm3(tr.v, s)},
+  {name: 'Tilt', unit: '°', digits: 1, get: (tr, s) => { const q = attitude(tr, s); return Math.acos(Math.min(1, 1 - 2 * (q.x * q.x + q.y * q.y))) * 180 / Math.PI; }},
+  {name: 'Thrust', unit: 'N', digits: 0, get: (tr, s) => norm3(tr.f, s), limits: true}];
+
+let view = null, time = 0, end = 1, playing = false, cam = 'follow', world = null, extra = 0;
+const scenes = FLIGHTS.flatMap(g => g.scenes);
+const line = (points, color, width, opacity, dashed) => {
+  const geo = new LineGeometry(); geo.setPositions(points);
+  const mat = new LineMaterial({color, linewidth: width, transparent: true, opacity, dashed, depthWrite: false});
+  const l = new Line2(geo, mat); l.computeLineDistances(); return l;
+};
+
+function open(s) {
+  const f = s.flight;
+  if (world) { scene.remove(world); world.traverse(o => { o.geometry?.dispose(); if (o.material && o.material !== padMaterial) o.material.dispose(); }); }
+  world = new THREE.Group(); scene.add(world);
+  $('tags').replaceChildren();
+  const make = f.vehicle === 'monoprop' ? monoprop : monarch;
+  const lane = i => (s.lanes?.[i]) ?? [0, 0];
+  const pads = new Set();
+  const crafts = f.tracks.map((tr, i) => {
+    const [ox, oy] = lane(i), color = s.ghosts?.includes(i) ? GHOST : COLORS[(s.colors?.[i] ?? i) % 2], ghost = !!s.ghosts?.includes(i);
+    const model = make(), holder = new THREE.Group(), css3 = new THREE.Color(color);
+    model.body.position.z = -f.com_height; holder.add(model.body);
+    model.body.traverse(o => { if (o.isMesh && !o.material.isShaderMaterial && o !== model.blur) { o.castShadow = !ghost; o.receiveShadow = !ghost; } });
+    if (ghost) { const gm = new THREE.MeshStandardMaterial({color: '#cfd9ea', transparent: true, opacity: .28, depthWrite: false}); model.body.traverse(o => { if (o.isMesh && !o.material.isShaderMaterial && o !== model.blur) o.material = gm; }); }
+    const lamp = new THREE.PointLight('#ff9a4d', 0, 14, 1.6); if (model.fire && !ghost && i < 2) { lamp.position.z = -.7; model.engine.add(lamp); }
+    world.add(holder);
+    const pad = [f.target[0] + ox, f.target[1] + oy], where = pad.map(v => v.toFixed(2)).join();
+    if (!pads.has(where)) { pads.add(where); const m = new THREE.Mesh(new THREE.BoxGeometry(model.pad, model.pad, .3), padMaterial); m.position.set(...pad, -.15 + .0005 * pads.size); m.receiveShadow = true; world.add(m); }
+    const path = []; for (let k = 0; k < tr.t.length; k++) path.push(tr.p[3 * k] + ox, tr.p[3 * k + 1] + oy, tr.p[3 * k + 2]);
+    const trail = line(path, css3, ghost ? 2 : 3.5, ghost ? .8 : .95, false); world.add(trail);
+    const plan = line([0, 0, 0, 0, 0, 1], '#ffffff', 2, .75, true); plan.material.dashScale = 1; plan.material.dashSize = .35 * model.height / 2.6; plan.material.gapSize = .3 * model.height / 2.6; plan.visible = false; world.add(plan);
+    const tag = el('div', {}, el('i', {className: 'key'}), tr.name); tag.firstChild.style.setProperty('--c', color);
+    tag.hidden = f.tracks.length < 2; if (tag.hidden) tag.style.display = 'none'; $('tags').append(tag);
+    return {tr, model, holder, trail, plan, planIndex: -1, tag, lamp, color, ghost, ox, oy, spin: 0};
+  });
+  const box = new THREE.Box3();
+  crafts.forEach(c => { for (let k = 0; k < c.tr.t.length; k++) box.expandByPoint(V(c.tr.p[3 * k] + c.ox, c.tr.p[3 * k + 1] + c.oy, c.tr.p[3 * k + 2])); box.expandByPoint(V(f.target[0] + c.ox, f.target[1] + c.oy, 0)); });
+  view = {s, f, crafts, box, size: Math.max(box.max.z, box.max.x - box.min.x, box.max.y - box.min.y, 1.6 * crafts[0].model.height)};
+  end = Math.max(...f.tracks.map(t => t.t.at(-1))); time = 0; extra = 0;
+
+  document.querySelectorAll('nav button').forEach(b => { b.setAttribute('aria-current', b.dataset.id === s.id); if (b.dataset.id === s.id) b.scrollIntoView({block: 'nearest', inline: 'center'}); });
+  document.querySelector('#head h2').textContent = s.name;
+  $('text').textContent = s.text;
+  $('notes').replaceChildren(...(s.notes ?? []).map(n => el('li', {textContent: n})));
+  $('source').textContent = `Made with: ${f.source}`;
+  $('results').replaceChildren(...resultRows(crafts));
+  $('seek').max = end;
+  const phases = f.tracks[0].phases;
+  $('marks').replaceChildren(...phases.map(([t0, name], i) => { const t1 = phases[i + 1]?.[0] ?? end, e = el('span', {textContent: name, title: name}); if ((t1 - t0) / end < .06) e.hidden = true; e.style.left = `${t0 / end * 100}%`; e.style.width = `${(t1 - t0) / end * 100}%`; return e; }));
+  drawCharts(); setCamera(cam); setPlaying(!still); tick(0);
+}
+
+function resultRows(crafts) {
+  const rows = [], seen = new Map();
+  for (const c of crafts) { const r = c.tr.result, k = r.text + c.color; if (seen.has(k)) { seen.get(k).names++; continue; } const o = {c, r, names: 1}; seen.set(k, o); rows.push(o); }
+  return rows.map(({c, r, names}) => {
+    const key = el('i', {className: 'key'}); key.style.setProperty('--c', c.color);
+    const head = names > 1 ? `${names} landings` : c.tr.name, text = r.text[0].toUpperCase() + r.text.slice(1) + '.';
+    const nums = c.ghost || names > 1 || view_ideal(c) ? '' : ` ${r.speed_mps.toFixed(2)} m/s at contact, ${r.miss_m < 1 ? (r.miss_m * 100).toFixed(r.miss_m < .1 ? 1 : 0) + ' cm' : r.miss_m.toFixed(1) + ' m'} from the center, tilted ${r.tilt_deg.toFixed(1)}°.`;
+    return el('div', {className: 'result'}, el('b', {}, key, head), el('div', {textContent: text + nums}));
+  });
+}
+const view_ideal = c => c.tr.result.speed_mps === 0 && c.tr.result.miss_m === 0;
+
+// ---------------------------------------------------------------- charts
+let charts = [];
+function drawCharts() {
+  const {f, crafts} = view, W = Math.max($('charts').clientWidth, 200), H = 78, top = 6, bottom = 60;
+  const shown = crafts.filter((c, i) => crafts.findIndex(o => o.color === c.color) === i);
+  const X = t => t / end * W;
+  charts = MEASURES.map(m => {
+    const series = shown.map(c => c.tr.t.map((_, i) => m.get(c.tr, [i, 0], f)));
+    let hi = Math.max(...series.flat(), m.limits ? f.thrust_max : 0) * 1.05 || 1;
+    const Y = v => bottom - v / hi * (bottom - top);
+    const s = svg('svg', {viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${m.name} over the flight`});
+    s.append(svg('line', {x1: 0, x2: W, y1: bottom, y2: bottom, stroke: '#3b5079'}));
+    if (m.limits) for (const v of [f.thrust_min, f.thrust_max]) if (v > 0) {
+      s.append(svg('line', {x1: 0, x2: W, y1: Y(v), y2: Y(v), stroke: '#7486a6', 'stroke-dasharray': '3 4'}));
+    }
+    shown.forEach((c, i) => s.append(svg('path', {d: 'M' + c.tr.t.map((t, k) => `${X(t).toFixed(1)},${Y(series[i][k]).toFixed(1)}`).join('L'), fill: 'none', stroke: c.color, 'stroke-width': 2, 'stroke-linejoin': 'round'})));
+    for (const [t, a] of [[0, 'start'], [end, 'end']]) { const e = svg('text', {x: X(t), y: 75, 'text-anchor': a}); e.textContent = `${t ? t.toFixed(t < 10 ? 1 : 0) : 0} s`; s.append(e); }
+    if (m.limits) { const e = svg('text', {x: W / 2, y: 75, 'text-anchor': 'middle'}); e.textContent = f.thrust_min ? `dashed: ${Math.round(f.thrust_min)} and ${Math.round(f.thrust_max)} N limits` : `dashed: ${Math.round(f.thrust_max)} N limit`; s.append(e); }
+    const cursor = svg('line', {y1: top - 4, y2: bottom, stroke: '#fff', 'stroke-width': 1}); s.append(cursor);
+    const dots = shown.map(c => { const d = svg('circle', {r: 4, fill: c.color, stroke: '#0f1c33', 'stroke-width': 2}); s.append(d); return d; });
+    const values = shown.map(c => { const key = el('i', {className: 'key'}), v = el('span'); key.style.setProperty('--c', c.color); const t = document.createTextNode(''); if (shown.length > 1) v.append(key); v.append(t); return {v, t}; });
+    const move = e => { const r = s.getBoundingClientRect(); setPlaying(false); seek((e.clientX - r.left) / r.width * end); };
+    s.onpointerdown = e => { s.setPointerCapture(e.pointerId); move(e); };
+    s.onpointermove = e => { if (e.buttons) move(e); };
+    return {m, s, X, Y, cursor, dots, values, shown, node: el('div', {className: 'chart'}, el('header', {}, el('strong', {textContent: m.name}), ...values.map(v => v.v)), s)};
+  });
+  $('charts').replaceChildren(...charts.map(c => c.node));
+}
+let chartWidth = 0;
+const watchCharts = new ResizeObserver(() => { const w = $('charts').clientWidth; if (view && w !== chartWidth) { chartWidth = w; drawCharts(); show(); } });
+
+// ---------------------------------------------------------------- playback
+const ICON = {play: '<svg viewBox="0 0 20 20"><path d="M5 2l13 8-13 8z"/></svg>', pause: '<svg viewBox="0 0 20 20"><path d="M4 2h4v16H4zM12 2h4v16h-4z"/></svg>'};
+function setPlaying(on) { playing = on; $('play').innerHTML = on ? ICON.pause : ICON.play; $('play').ariaLabel = on ? 'Pause' : 'Play'; }
+function seek(t) { time = Math.min(Math.max(t, 0), end); extra = 0; show(); }
+$('play').onclick = () => { if (!playing && time >= end) seek(0); setPlaying(!playing); };
+$('seek').oninput = e => { setPlaying(false); seek(+e.target.value); };
+addEventListener('keydown', e => {
+  if (e.target.matches('select') || (e.target.matches('button') && e.code === 'Space')) return;
+  if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
+  else if (!e.target.matches('input') && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) { setPlaying(false); seek(time + (e.code === 'ArrowLeft' ? -.1 : .1)); }
+});
+
+const p = V(0, 0, 0), focus = V(0, 0, 1), was = V(0, 0, 1), thrust = V(0, 0, 0), up = V(0, 0, 1);
+function show() {
+  const {f, crafts} = view;
+  focus.set(0, 0, 0); let real = 0;
+  for (const c of crafts) {
+    const {tr, model} = c, s = at(tr, time), done = time >= tr.t.at(-1);
+    p.set(mix(tr.p, 3, s, 0) + c.ox, mix(tr.p, 3, s, 1) + c.oy, mix(tr.p, 3, s, 2));
+    c.holder.position.copy(p); c.holder.quaternion.copy(attitude(tr, s));
+    thrust.set(mix(tr.f, 3, s, 0), mix(tr.f, 3, s, 1), mix(tr.f, 3, s, 2));
+    const level = done ? 0 : thrust.length() / f.thrust_max;
+    if (level > .01) model.engine.quaternion.setFromUnitVectors(up, thrust.normalize());
+    if (model.fire) { model.fire.visible = level > .01; model.fire.scale.set(1, 1, .35 + .65 * level); model.fire.userData.mat.uniforms.level.value = (c.ghost ? .35 : 1) * Math.min(1, .4 + level); c.lamp.intensity = level * 14; }
+    if (model.prop) { c.level = level; model.blur.material.opacity = .22 * Math.min(1, level * 1.5); }
+    c.trail.geometry.instanceCount = Math.max(s[0] + (s[1] > .5 ? 1 : 0), 0);
+    let k = -1; tr.plans.forEach(([t0], i) => { if (t0 <= time) k = i; });
+    if (k !== c.planIndex && k >= 0) {
+      const pts = tr.plans[k][1].map((v, i) => v + (i % 3 === 0 ? c.ox : i % 3 === 1 ? c.oy : 0));
+      c.plan.geometry.dispose(); c.plan.geometry = new LineGeometry(); c.plan.geometry.setPositions(pts); c.plan.computeLineDistances(); c.planIndex = k;
+    }
+    c.plan.visible = k >= 0 && !done && phaseAt(tr) !== 'Hover';   // the climb's plan is over by then
+    if (!c.ghost || crafts.length === 1) { focus.add(p); real++; }
+  }
+  if (real) focus.divideScalar(real);
+  $('seek').value = time; $('seek').ariaValueText = `${time.toFixed(1)} seconds`;
+  $('clock').textContent = `${time.toFixed(1)} / ${end.toFixed(1)} s`;
+  const tr = crafts[0].tr, s = at(tr, time), w = Math.hypot(mix(tr.wind, 2, s, 0), mix(tr.wind, 2, s, 1));
+  $('phase').textContent = [phaseAt(tr), w > .05 ? `wind ${w.toFixed(1)} m/s` : ''].filter(Boolean).join(', ');
+  for (const c of charts) {
+    const x = c.X(time); c.cursor.setAttribute('x1', x); c.cursor.setAttribute('x2', x);
+    c.shown.forEach((o, i) => { const v = c.m.get(o.tr, at(o.tr, time), f); c.dots[i].setAttribute('cx', c.X(Math.min(time, o.tr.t.at(-1)))); c.dots[i].setAttribute('cy', c.Y(v)); c.values[i].t.data = `${Math.max(v, 0).toFixed(c.m.digits)}${c.m.unit === '°' ? '' : ' '}${c.m.unit}`; });
+  }
+}
+const phaseAt = tr => { let name = ''; for (const [t0, n] of tr.phases) if (t0 <= time) name = n; return name; };
+
+// ---------------------------------------------------------------- camera
+function setCamera(kind) {
+  cam = kind;
+  document.querySelectorAll('#cams button').forEach(b => b.setAttribute('aria-pressed', b.dataset.cam === kind));
+  show();
+  const {box, crafts} = view, h = crafts[0].model.height, spread = Math.max(0, ...crafts.map(c => Math.hypot(c.ox - crafts[0].ox, c.oy - crafts[0].oy)), view.s.width ?? 0);
+  const narrow = Math.max(1, 1.15 / camera.aspect);
+  orbit.enabled = true;
+  const side = V(...(view.s.look ?? [.55, -.83, .16])).normalize();
+  if (kind === 'follow') { orbit.target.copy(focus); camera.position.copy(focus).addScaledVector(side, (h * 2.7 + spread * 1.35) * narrow); }
+  if (kind === 'wide') { const c = box.getCenter(V(0, 0, 0)); c.z = Math.max(c.z, h * .6); orbit.target.copy(c); camera.position.copy(c).addScaledVector(V(side.x, side.y, .10).normalize(), view.size * 1.75 * narrow); }
+  if (kind === 'pad') { const [x, y] = view.f.target; camera.position.set(x + side.x * h * 4.2, y + side.y * h * 4.2, h * .55); orbit.target.copy(focus); }
+  camera.position.z = Math.max(camera.position.z, .12 * h);
+  was.copy(focus); orbit.update();
+}
+document.querySelectorAll('#cams button').forEach(b => b.onclick = () => setCamera(b.dataset.cam));
+
+function place() {
+  const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+const watchStage = new ResizeObserver(place); watchStage.observe(stage);
+
+let clock = performance.now();
+function tick(dt) {
+  if (playing) { time = Math.min(time + dt * +$('rate').value, end); if (time >= end) setPlaying(false); }
+  show();
+  if (cam === 'follow') { p.copy(focus).sub(was); camera.position.add(p); orbit.target.add(p); camera.position.z = Math.max(camera.position.z, .1); }
+  if (cam === 'pad') orbit.target.copy(focus);
+  was.copy(focus); orbit.update();
+  sky.position.copy(camera.position);
+  const reach = view.crafts[0].model.height * 3.2 + (view.s.width ?? 0) + Math.max(0, ...view.crafts.map(c => Math.hypot(c.ox, c.oy)));
+  sun.target.position.copy(focus); sun.position.copy(focus).add(V(-.9, -.42, .8).multiplyScalar(reach * 3 + focus.z));
+  // the shadow box reaches from the vehicle to the ground under it
+  const sc = sun.shadow.camera, half = reach + focus.z * .8; sc.left = sc.bottom = -half; sc.right = sc.top = half; sc.near = .1; sc.far = reach * 9 + focus.z * 4; sc.updateProjectionMatrix();
+  for (const c of view.crafts) {
+    if (c.model.fire && !still) c.model.fire.userData.mat.uniforms.time.value = time;
+    if (c.model.prop) { if (playing) c.spin += dt * 55 * c.level; c.model.prop.rotation.z = c.spin; }
+    if (view.crafts.length > 1) {
+      p.copy(c.holder.position); p.z += (c.model.height - view.f.com_height) * 1.12; p.project(camera);
+      c.tag.style.display = p.z < 1 && !(view.s.untagged?.includes(c.tr.name)) ? '' : 'none';
+      c.tag.style.transform = `translate(${(p.x + 1) / 2 * stage.clientWidth}px,${(1 - p.y) / 2 * stage.clientHeight}px) translate(-50%,-100%)`;
+    }
+  }
+  renderer.render(scene, camera);
+}
+renderer.setAnimationLoop(now => { const dt = Math.min((now - clock) / 1000, .1); clock = now; if (view) tick(dt); });
+
+// ---------------------------------------------------------------- start
+for (const g of FLIGHTS) {
+  const box = el('div', {className: 'group'}, el('span', {textContent: g.title}));
+  for (const s of g.scenes) { const b = el('button', {textContent: s.name}); b.dataset.id = s.id; b.onclick = () => { location.hash = s.id; }; box.append(b); }
+  document.querySelector('nav').append(box);
+}
+const route = () => { const s = scenes.find(s => s.id === location.hash.slice(1)) ?? scenes[0]; if (s && s !== view?.s) open(s); };
+place(); addEventListener('hashchange', route); route(); watchCharts.observe($('charts'));
+window.viewer = {seek: t => { setPlaying(false); seek(t); }, camera: setCamera};
+</script>
+</body>
+</html>
