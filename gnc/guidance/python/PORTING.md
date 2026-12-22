@@ -102,7 +102,7 @@ CoP-LQR. The CoP-LQR is about 40 lines, has no solver, and has gains computed of
   τ = (−L e₃) × T. Check both against `device_sim.rs` and the real actuator wiring.
 - **RCS roll hold.** B assumes zero roll rate. Check that the RCS deadband keeps |ω_z| small, or include roll in the
   attitude propagation.
-- **Isp and throttle map.** The sim plant realises about 216 s; guidance uses 180 s. Mass mismatch is absorbed by
+- **Isp and throttle map.** The sim plant realises about 210 s; guidance uses 180 s. Mass mismatch is absorbed by
   replans, but fuel numbers shift by about 20 %.
 - **Planning margins.** Choose 440/920 N, 10° gimbal and t_f + 0.5 s against measured tracking performance in
   `rust_rocket_sim` with the real MPC.

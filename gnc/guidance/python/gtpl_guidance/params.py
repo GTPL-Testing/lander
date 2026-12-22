@@ -14,7 +14,7 @@ class Vehicle:
     """Physical vehicle (the 'plant')."""
     m_wet: float = 80.0
     m_dry: float = 55.88            # frame + tanks + TVC module (sim plant)
-    isp: float = 180.0              # guidance value; the sim plant realises ~216 s
+    isp: float = 180.0              # guidance value; the sim plant realises ~210 s
     T_min: float = 400.0            # N  (rho1)
     T_max: float = 1000.0           # N  (rho2)
     gimbal_max: float = np.radians(15.0)       # per-axis box limit

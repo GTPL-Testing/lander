@@ -83,7 +83,7 @@ Before planner F flies (from the upstream `HANDOFF.md`):
    flight MPC's vehicle model: its frame-only inertia 6.65 kg m^2 and lever arm 0.286 m overstate
    angular authority (L / J_t) about 1.9 times against the vehicle file (25.1 kg m^2, 0.58 m),
    4.6 times against the research's pre-fix 63.6 kg m^2.
-4. Decide the guidance Isp: the vehicle file has 216 s (what the plant realises), the research
+4. Decide the guidance Isp: the vehicle file has 209.5 s (what the plant realises), the research
    used 180 s.
 5. Run the Monte Carlo (upstream `scripts/run_mc_flat.py`) in `rust_rocket_sim` with the real MPC,
    and choose the planning margins (440/920 N, 10 deg, +0.25 s) against measured tracking.
