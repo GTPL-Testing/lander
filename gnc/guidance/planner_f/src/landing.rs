@@ -200,6 +200,8 @@ pub struct LandingGuidance {
     programs: HashMap<(usize, bool, bool), Fcg>,
     tf_abs: Option<f64>,
     tf_first: Option<f64>,
+    /// Found by `search_time_of_flight`, not used yet, s.
+    tf_searched: Option<f64>,
     plan: Option<ActivePlan>,
     /// SOCPs used by the time-of-flight search and their total solver time, s.
     pub n_tf_solves: usize,
@@ -216,6 +218,7 @@ impl LandingGuidance {
             programs: HashMap::new(),
             tf_abs: None,
             tf_first: None,
+            tf_searched: None,
             plan: None,
             n_tf_solves: 0,
             tf_search_time_s: 0.0,
@@ -282,14 +285,13 @@ impl LandingGuidance {
         tf.map(|tf| tf + self.config.tof_margin_s)
     }
 
-    /// Plan from `state` at absolute time `t` (call at up to 10 Hz). `actuators`: the gimbal
-    /// deflection and thrust right now; `None` plans from a centred gimbal.
-    pub fn update(
-        &mut self,
+    /// Validated start of a plan: the state, and the lateral thrust of the current gimbal deflection.
+    fn start(
+        &self,
         t: f64,
         state: &VehicleState,
         actuators: Option<Actuators>,
-    ) -> Result<PlanStatus, GuidanceError> {
+    ) -> Result<(InitialState, [f64; 2]), GuidanceError> {
         let q = state.attitude;
         let all = [
             t,
@@ -318,11 +320,6 @@ impl LandingGuidance {
         if qn < 1e-9 {
             return Err(GuidanceError::InvalidState("zero quaternion"));
         }
-        if let (Some(_), Some(tf_abs)) = (&self.plan, self.tf_abs) {
-            if tf_abs - t <= self.config.lock_time_s {
-                return Ok(PlanStatus::Locked);
-            }
-        }
         let rot: Matrix3<f64> =
             UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(q[0], q[1], q[2], q[3]))
                 .to_rotation_matrix()
@@ -350,10 +347,47 @@ impl LandingGuidance {
             }
             _ => [0.0, 0.0],
         };
+        Ok((init, t_lat0))
+    }
 
+    /// Search for the time of flight only (about ten SOCPs) and keep it for the first plan, which is
+    /// then one SOCP from a fresh state. For a caller that keeps flying during the search: a plan made
+    /// from the state the search started at would begin in the past. Does nothing once there is a plan.
+    pub fn search_time_of_flight(
+        &mut self,
+        t: f64,
+        state: &VehicleState,
+        actuators: Option<Actuators>,
+    ) -> Result<(), GuidanceError> {
+        if self.tf_abs.is_some() {
+            return Ok(());
+        }
+        let (init, t_lat0) = self.start(t, state, actuators)?;
+        self.tf_searched = self.time_of_flight(&init, t_lat0);
+        match self.tf_searched {
+            Some(_) => Ok(()),
+            None => Err(GuidanceError::NoTimeOfFlight),
+        }
+    }
+
+    /// Plan from `state` at absolute time `t` (call at up to 10 Hz). `actuators`: the gimbal
+    /// deflection and thrust right now; `None` plans from a centred gimbal.
+    pub fn update(
+        &mut self,
+        t: f64,
+        state: &VehicleState,
+        actuators: Option<Actuators>,
+    ) -> Result<PlanStatus, GuidanceError> {
+        let (init, t_lat0) = self.start(t, state, actuators)?;
+        if let (Some(_), Some(tf_abs)) = (&self.plan, self.tf_abs) {
+            if tf_abs - t <= self.config.lock_time_s {
+                return Ok(PlanStatus::Locked);
+            }
+        }
         let wall0 = Instant::now();
         if self.tf_abs.is_none() {
-            match self.time_of_flight(&init, t_lat0) {
+            let searched = self.tf_searched.take();
+            match searched.or_else(|| self.time_of_flight(&init, t_lat0)) {
                 Some(tf) => self.tf_abs = Some(t + tf),
                 None => return Err(GuidanceError::NoTimeOfFlight),
             }
