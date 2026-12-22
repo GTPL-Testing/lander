@@ -21,7 +21,7 @@ position and attitude are tangled together. That tangle is why 6-DoF landing is 
 **There is one point on the vehicle that the sideways push does not move: the centre of percussion.** It sits on the
 body axis a distance
 
-    ε = J_t / (m L) ≈ 1.35 m
+    ε = J_t / (m L) ≈ 0.54 m
 
 above the centre of mass (J_t transverse inertia, m mass, L distance from the gimbal to the centre of mass). Hit a
 bat at the right spot and the handle does not jerk; this is the same point. If y is the position of that point and b
@@ -108,7 +108,7 @@ altitude and glide-slope constraints, are in `fcg.FCG.solve`.
 
 | symbol | value | meaning |
 |---|---|---|
-| ε | 1.35 m | centre-of-percussion offset, J_t/(mL) = 63.6/(80 × 0.589) |
+| ε | 0.54 m | centre-of-percussion offset, J_t/(mL) = 25.1/(80 × 0.580). Corrected 2026-12-21; the `params.py` in this folder still has the old 63.6 kg m² and 0.589 m (1.35 m), because the Rust port's parity tests are built on it |
 | throttle | 440 to 920 N | planning range, inside the physical 400 to 1000 N |
 | gimbal | 10° | planning limit, inside the physical ±15° |
 | tilt | 20° | maximum body tilt |
@@ -142,13 +142,13 @@ Checked numerically as well:
 
 - **Whole descent envelope of a 50 m hop.** For every hand-over state 40 to 60 m up, up to 20 m off the pad, up to
   3 m/s across and 6 m/s down (upright, at rest in rotation, 80 or 77 kg), the program has a flyable plan, at most 1.1 to
-  2.4 s longer than the shortest landing any guidance could fly. This is a proof over the region, not a sample
+  2.1 s longer than the shortest landing any guidance could fly. This is a proof over the region, not a sample
   (convexity in the initial state plus a certificate at the corners of 128 boxes; `solver/RESULTS-FLAT.md` §10).
 
 **Not covered by the theorem:** gimbal slew rate and throttle slew rate (checked on every plan; a plan that fails is
 not flown), the altitude floor and glide slope between sample points, and everything outside the model: actuator lag,
-wind, sensor error, and the assumption that ε stays constant as propellant burns (in the simulator's mass table it varies by about 1 % over
-the 3 to 4 kg a 50 m hop burns, 2.2 % down to 70 kg and 4 % over the full load; to be confirmed on the real vehicle).
+wind, sensor error, and the assumption that ε stays constant as propellant burns (in the simulator's mass table it rises by 3 to 4 % over
+the 3 to 4 kg a landing burns and by 21 % until the oxidizer is gone; to be confirmed on the real vehicle).
 The theorem is for exactly feasible points; solver tolerance (about 1e-6) is absorbed by the planning margins and every
 plan is checked by `flatcert.check_limits` before it is flown.
 
@@ -161,10 +161,11 @@ landings, and it turns down a thin band of landings that are flyable only by til
 
 | what it costs | how much |
 |---|---|
-| fuel, at the same time of flight | +0.10 % on average, +0.28 % at worst, against the best 6-DoF plan found by planner B and SCvx |
-| fuel, against the true optimum | at most +0.73 % (mean +0.28 %) above a certified lower bound that holds for every flight at that time of flight (`solver/gtpl_guidance/fuelbound.py`, RESULTS-FLAT §1) |
-| shortest possible flight, in-air descents | 0.04 to 0.22 s longer than the true minimum |
-| shortest possible flight, 4 s pad hops | up to 0.4 s longer |
+| fuel, at the same time of flight | +0.08 % on average, +0.21 % at worst, against the best 6-DoF plan found by planner B and SCvx |
+| fuel, against the true optimum | at most +0.50 % (mean +0.19 %) above a certified lower bound that holds for every flight at that time of flight (`solver/gtpl_guidance/fuelbound.py`, RESULTS-FLAT §1) |
+| shortest possible flight, in-air descents | 0.03 to 0.20 s longer than the shortest 6-DoF plan found |
+| shortest possible flight, 4 s pad hops | up to 0.34 s longer |
+| landing error of one plan flown with no feedback | 0.37 m median (SCvx: 0.13 m), because ε is held constant |
 
 When it cannot find a plan it says so. It never returns a plan the vehicle cannot fly.
 
@@ -177,27 +178,27 @@ replans as fast as it can sustain. Median / 95th percentile / worst case.
 | 40 in-air descents | successive convexification | this algorithm |
 |---|---|---|
 | landed within limits | 40/40 | 40/40 |
-| lateral error at touchdown | 5.9 / 15.7 / 18.3 cm | **0.2 / 0.8 / 1.1 cm** |
-| touchdown speed | 0.23 / 0.46 / 0.58 m/s | **0.19 / 0.28 / 0.29 m/s** |
-| tilt at touchdown | 0.21 / 0.70 / 1.23° | **0.11 / 0.30 / 0.63°** |
-| fuel | 3.58 kg | **3.52 kg** |
-| convex programs per plan | 20 | **1.4** |
-| solver time per replan, mean / worst | 1.05 / 4.9 s | **0.031 / 0.39 s** |
-| gimbal travel over the flight | 156° | **45°** |
-| throttle travel over the flight | 2800 N | **1130 N** |
+| lateral error at touchdown | 11.5 / 22.4 / 27.6 cm | **0.4 / 2.2 / 4.1 cm** |
+| touchdown speed | 0.16 / 0.33 / 0.44 m/s | **0.13 / 0.21 / 0.28 m/s** |
+| tilt at touchdown | 0.51 / 3.23 / 4.53° | **0.46 / 0.98 / 2.04°** |
+| fuel | 3.71 kg | **3.46 kg** |
+| convex programs per plan | 21 | **1.0** |
+| solver time per replan, mean / worst | 0.72 / 3.0 s | **0.015 / 0.22 s** |
+| gimbal travel over the flight | 157° | **25°** |
+| throttle travel over the flight | 3080 N | **1040 N** |
 
 | 30 pad hops | successive convexification | this algorithm |
 |---|---|---|
-| landed within limits | 30/30 | 30/30 |
-| lateral error at touchdown | 3.9 / 7.6 / 8.2 cm | **0.4 / 1.4 / 2.0 cm** |
-| touchdown speed | 0.54 / 0.81 / 0.88 m/s | **0.14 / 0.22 / 0.23 m/s** |
-| tilt at touchdown | 0.96 / 2.46 / 2.54° | **0.20 / 0.62 / 0.87°** |
-| fuel | **1.46 kg** | 1.54 kg (+5 %) |
-| solver time per replan, mean / worst | 0.35 / 2.4 s | **0.017 / 0.052 s** |
+| landed within limits | 29/30 | 30/30 |
+| lateral error at touchdown | 4.6 / 9.6 / 15.9 cm | **0.5 / 1.5 / 3.2 cm** |
+| touchdown speed | 0.53 / 0.82 / 1.13 m/s | **0.17 / 0.25 / 0.27 m/s** |
+| tilt at touchdown | 2.24 / 4.89 / 6.86° | **0.51 / 1.25 / 1.80°** |
+| fuel | **1.39 kg** | 1.42 kg (+2 %) |
+| solver time per replan, mean / worst | 0.19 / 0.80 s | **0.010 / 0.11 s** |
 
-Where it does not win: hops cost 5 % more fuel. It flies them about 0.1 s longer on average and had to extend the
+Where it does not win: hops cost 2 % more fuel. It flies them slightly longer on average and had to extend the
 flight time during replans in 6 of the 30 runs. If every planner is given
-zero computation time and the same 1 Hz replan rate, lateral accuracy is a tie (3.1 cm each), so the accuracy gain
+zero computation time and the same 1 Hz replan rate, the median lateral errors are close (6.8 cm for SCvx, 6.9 cm for this algorithm) and SCvx has the smaller worst case, so the accuracy gain
 comes from being fast enough to replan ten times a second. Full tables, ablations and a four-times-slower computer
 are in [`solver/RESULTS-FLAT.md`](https://github.com/Propulsive-Landers-GT/aiaa-research/blob/main/lossless-navigation/solver/RESULTS-FLAT.md).
 
