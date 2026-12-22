@@ -81,8 +81,8 @@ an in-process fake of both boards for practising or checking a new sequence with
 The sim runs the real `Lander` flight state machine, so this is the closest thing to flying.
 
 ```sh
-# in a checkout of Propulsive-Landers-GT/simulations
-cd RocketSimulation/rust_rocket_sim
+# from the repo root
+cd sim/RocketSimulation/rust_rocket_sim
 cargo run --release -- --ground-station      # add --loop to return to Standby after each flight
 ```
 

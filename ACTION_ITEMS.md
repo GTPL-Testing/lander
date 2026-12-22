@@ -57,7 +57,8 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P1 | Write the Jetson hardware drivers (IMU, GPS, TVC servos, valves). | The Lander binary runs only against the sim today. | `vehicles/monarch/flight-software` |
 | P1 | Measure the height of the centre of mass above the pad with Monarch standing on its legs. | The descent target and the Landed check both use `PAD_COM_HEIGHT_M` (1.5 m, the simulator's value). | `vehicles/monarch/flight-software/src/state.rs` |
 | P1 | Align the navigator on the pad before arming (level from the accelerometer, heading from the magnetometer, gyro bias from standing still). | The flight binary starts from level, facing east, at the origin. If the vehicle really faces more than about 20 degrees away from that, the filter rejects every magnetometer reading. `Estimation::align` exists but nothing calls it. | `vehicles/monarch/flight-software/src/algorithms/navigator.rs` |
-| P2 | Run the landing Monte Carlo with wind and gusts. | All 200 seeded flights land, but with wind off. | `sim/` |
+| P1 | Cut Monarch's engine at contact, not at "within 0.1 m of the pad and slower than 0.2 m/s". | The vehicle falls the rest. In the sim that makes the middle touchdown 1.1 m/s and the hardest 1.8 m/s, against a soft limit of 2 m/s, with up to 9 deg of tilt. | `vehicles/monarch/flight-software/src/fsm/mod.rs` |
+| P2 | Run the landing Monte Carlo with stronger wind and a bad alignment on the pad. | 100 of 100 flights land in light wind (1 m/s at the ground, 5 m/s at 60 m, plus gusts). | `sim/` |
 
 ## Design questions from the code review (need a decision before changing)
 
