@@ -10,7 +10,7 @@ feature branches and land through PRs that the team reviews.
 | `rust_lossless::LosslessSolver::solve_at_current_time` builds one SOCP: 3DOF, forward Euler, 15° pointing cone about vertical | Keep it **unchanged** as the warm start and t_f bracket. Add a module `aacg.rs` holding B's two SOCP builders and the loop. |
 | `LosslessSolver::solve` scans t_f for the *shortest feasible* 3DOF time, which is physically infeasible because of the lossy min-thrust arc | Pick t_f once, during the 10 s hover: bisection on B's certified status starting from the 3DOF minimum, plus a 0.5 s margin. Then fly a fixed absolute touchdown time and shrink the horizon at each 1 Hz replan. |
 | `autopilot.rs::generate_mpc_reference` keeps only \|T\| and sets the attitude reference to identity, with ω_ref = 0 | Pass B's full reference: r, v, quaternion, ω, and the feed-forward (axial thrust and gimbal angles). The MPC then tracks a dynamically consistent trajectory. |
-| MPC internal model: I = 6.65 kg m², lever arm d = 0.286 m (`control.rs`, `mpc_crate.rs:209`) | **Fix first, whatever guidance is used.** The plant has J_t = 40–64 kg m² and L = 0.54–0.59 m. Use `get_moi_mpc` / the mass table, as B does. The current model overestimates angular authority by about 4.6×. |
+| MPC internal model: I = 6.65 kg m², lever arm d = 0.286 m (`control.rs`, `mpc_crate.rs:209`) | **Fix first, whatever guidance is used.** The plant has J_t = 21–25 kg m² and L = 0.54–0.58 m. Use `get_moi_mpc` / the mass table, as B does. The current model overestimates angular authority by about 1.9×. |
 | No attitude-rate, gimbal-rate or throttle-rate constraints in guidance | B enforces gimbal ≤ 10° (planning), gimbal slew, throttle slew and tilt ≤ 20°. The certificate re-checks the physical limits. |
 
 ## 2. Rust module layout (`rust_lossless/src/aacg.rs`, suggested)
@@ -148,16 +148,16 @@ interpolating a table.
 still infeasible, extend t_f by 0.25, 0.5 or 1.0 s. If still infeasible, or if the dense limit check fails, keep the
 previous plan. There is no iteration budget to tune because there is no iteration.
 
-**Time budget.** Mean 31 ms per replan in the air and 17 ms on hops on this machine (Clarabel's own time). The worst
-replan, 0.39 s, ran the whole fallback chain of 8 programs. In flight, cap the chain by wall-clock time and treat a
+**Time budget.** Mean 15 ms per replan in the air and 10 ms on hops on an Apple M5 (Clarabel's own time). The worst
+replan, 0.22 s, ran the whole fallback chain of 8 programs. In flight, cap the chain by wall-clock time and treat a
 time-out like an infeasible solve. With every solver time multiplied by 4 and replans at 5 Hz, all 70 Monte Carlo
 cases still landed (RESULTS-FLAT.md §4).
 
 **Before flight, in addition to §5:**
 
 - **Assumption CoP.** The algorithm assumes the centre of percussion stays fixed in the body, ε = J_t/(m L). Check it
-  against measured mass properties over the propellant load. The sim-plant table gives 1.35 m within 1 % over a descent.
+  against measured mass properties over the propellant load. The sim-plant table gives 0.54 m when full, rising 3 to 4 % over a descent.
 - **Slew limits** are checked on each plan, not enforced inside the SOCP. If the real gimbal is slower than 100°/s,
   add the surrogate rows (`FCG(slew=True)`) and re-run the Monte Carlo.
-- **Aggressive hops.** The algorithm needs up to about 0.4 s more flight time than the true minimum on 4 s pad hops
+- **Aggressive hops.** The algorithm needs up to about 0.34 s more flight time than the true minimum on 4 s pad hops
   (RESULTS-FLAT.md §3). Choose t_f with its own search, not with the 3-DoF minimum or planner B's.

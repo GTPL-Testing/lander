@@ -8,7 +8,7 @@ after that, read `main`.
 ## What the algorithm is
 
 Planner F is landing guidance for our single-gimbal lander. It plans the path of the **centre of percussion**,
-y = r + ε b, about 1.35 m above the CG on the body axis. That point moves like a point mass whose thrust is locked to the
+y = r + ε b, about 0.54 m above the CG on the body axis. That point moves like a point mass whose thrust is locked to the
 body axis, so the dynamics are linear in y. A quintic spline for y, 16 spans and 63 coefficients, is chosen by **one
 second-order cone program per replan**: no initial guess, no iteration, no trust region. Attitude, body rate, gimbal
 angle and throttle then follow from y by closed-form formulas (the flat map). Every feasible plan is flyable within the
@@ -48,14 +48,15 @@ ref = guide.reference(t)                            # every control tick
   gimbal feed-forward. The current flight MPC tracks thrust magnitude only (`context/vehicle.md`).
 - **Fallbacks.** If a solve is infeasible or fails `check_limits`: drop the arrive-in-hover condition, then add 0.25,
   0.5 or 1.0 s, then keep the previous plan (`guidance.PlannerF`).
-- **Cost.** About 40 ms per SOCP in Python with Clarabel on a desktop CPU; the worst replan, with every fallback tried, took
-  0.39 s. Rust layout and sizes: `solver/PORTING.md` §6.
+- **Cost.** 15 to 25 ms per SOCP in Python with Clarabel on an Apple M5; the worst replan, with every fallback tried, took
+  0.22 s. Rust layout and sizes: `solver/PORTING.md` §6.
 
 ## Vehicle parameters (`params.py`, from `context/vehicle.md`)
 
 80 kg wet, 55.88 kg dry, Isp 180 s (guidance value), thrust 400 to 1000 N physical and **440 to 920 N planning**,
-gimbal ±15° per axis physical and **10° planning**, tilt limit 20°, J_t = 63.6 kg m², L = 0.589 m (gimbal pivot to CG),
-ε = J_t/(m L) = 1.35 m, glide slope 10°. The gaps between planning and physical limits are left for the tracking loop and
+gimbal ±15° per axis physical and **10° planning**, tilt limit 20°, J_t = 25.1 kg m², L = 0.580 m (gimbal pivot to CG),
+ε = J_t/(m L) = 0.54 m, glide slope 10°. (Corrected 2026-12-21. The `params.py` in this folder still has 63.6 kg m² and 0.589 m, because the
+Rust port's parity tests are built on it. The flight configuration reads the corrected values from `vehicles/monarch/vehicle.toml`.) The gaps between planning and physical limits are left for the tracking loop and
 must not be removed.
 
 ## Settings that must stay at their defaults
@@ -74,13 +75,13 @@ The guarantee holds only for the shipped program (independent check, PR 11, `num
 
 - **Per plan (Theorem F).** Starts from the measured state and gimbal deflection, lands at rest, upright, not
   rotating, gimbal centred, with throttle, gimbal and tilt inside the planning limits at every instant, and fuel at most
-  the program's bound. Assumes ε constant: in the sim mass table it varies about 1 % over a 50 m hop, 4 % over the full
-  load. **Measure ε from real mass properties before flight.**
+  the program's bound. Assumes ε constant: in the sim mass table it rises 3 to 4 % over a landing and 21 % until the
+  oxidizer is gone. **Measure ε from real mass properties before flight.**
 - **Over the 50 m hop descent envelope** (`solver/RESULTS-FLAT.md` §10). For every hand-over state 40 to 60 m up, up to
   20 m off the pad, up to 3 m/s across and 6 m/s down (upright, not rotating, at 80 and 77 kg), F has a flyable plan,
-  at most 1.1 to 2.4 s longer than the shortest possible landing. Not covered: masses in between, initial tilt, rate or
+  at most 1.1 to 2.1 s longer than the shortest possible landing. Not covered: masses in between, initial tilt, rate or
   gimbal deflection; re-run `scripts/certify_envelope.py` with the real hand-over window.
-- **Fuel.** Within 0.73 % of a certified lower bound for any flight on the eight benchmark descents (`RESULTS-FLAT.md` §1).
+- **Fuel.** Within 0.50 % of a certified lower bound for any flight on the eight benchmark descents (`RESULTS-FLAT.md` §1).
 - **Not covered at all.** Altitude floor and glide slope between sample points, actuator lag, wind, estimation error,
   aerodynamics, jet damping. These are tested only in the Python Monte Carlo; nothing has run in `rust_rocket_sim` or on
   hardware.
