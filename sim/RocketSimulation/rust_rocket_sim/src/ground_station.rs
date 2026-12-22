@@ -50,7 +50,7 @@ pub fn run(options: Options) {
         }
     };
     println!("Ground-station mode: listening on UDP port {}, waiting for a ground station heartbeat.", options.port);
-    println!("Start the bridge (ground-system repo: cargo run --release --bin gs-bridge), then Arm and Launch from the GUI.");
+    println!("Start the bridge (from ground/: cargo run --release --bin gs-bridge), then Arm and Launch from the GUI.");
 
     loop {
         let mut sim = pad_simulation(options.rerun);
@@ -126,7 +126,7 @@ fn run_flight(sim: &mut Simulation, link: &mut GroundLink) -> Pacer {
             }
             // Hold-down clamps release once the engine carries the vehicle (thrust > weight);
             // the FSM ramps thrust up from zero over the first fraction of a second of Ascent.
-            if phase == FlightPhase::Ascent && sim.rocket.thrust_vector.z > sim.rocket.get_mass() * 9.81 {
+            if phase == FlightPhase::Ascent && sim.rocket.thrust_vector.z > sim.rocket.get_mass() * vehicle::G0 {
                 lifted_off = true;
             }
             if phase == FlightPhase::Standby || phase == FlightPhase::Armed || (phase == FlightPhase::Ascent && !lifted_off) {

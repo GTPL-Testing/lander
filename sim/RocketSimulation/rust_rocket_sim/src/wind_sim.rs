@@ -1,5 +1,5 @@
 use nalgebra::Vector3;
-use rand::rng;
+use rand::{SeedableRng, rngs::StdRng};
 use rand_distr::{Normal, Distribution};
 
 // Mean wind velocity at a given altitude, world frame (x=east, y=north, z=up)
@@ -73,6 +73,7 @@ pub struct GustModel {
     pub gust_start_s: f64,
     pub gust_duration_s: f64,
     state: Vector3<f64>,            // internal Gauss-Markov state
+    rng: StdRng,
 }
 
 impl GustModel {
@@ -90,6 +91,7 @@ impl GustModel {
             gust_start_s,
             gust_duration_s,
             state: Vector3::zeros(),
+            rng: StdRng::seed_from_u64(0),
         }
     }
 
@@ -107,16 +109,14 @@ impl GustModel {
 
     // Steps the gust model and returns stochastic wind velocity [m/s]
     pub fn step(&mut self, dt: f64, system_time: f64) -> Vector3<f64> {
-        let mut rng = rng();
-
         // Exact discrete-time solution to the OU SDE
         let decay = (-dt / self.tau_s).exp();
         let noise_scale = (1.0 - (-2.0 * dt / self.tau_s).exp()).max(0.0).sqrt();
 
         let noise = Vector3::new(
-            Normal::new(0.0, self.sigma_mps.x).unwrap().sample(&mut rng),
-            Normal::new(0.0, self.sigma_mps.y).unwrap().sample(&mut rng),
-            Normal::new(0.0, self.sigma_mps.z).unwrap().sample(&mut rng),
+            Normal::new(0.0, self.sigma_mps.x).unwrap().sample(&mut self.rng),
+            Normal::new(0.0, self.sigma_mps.y).unwrap().sample(&mut self.rng),
+            Normal::new(0.0, self.sigma_mps.z).unwrap().sample(&mut self.rng),
         );
 
         self.state = decay * self.state + noise_scale * noise;
@@ -156,11 +156,33 @@ impl WindModel {
         Self::new(profile, gusts)
     }
 
+    /// The default wind with its own gusts for each seed; the same seed always gives the same wind.
+    pub fn seeded(seed: u64) -> Self {
+        let mut model = Self::default();
+        model.gusts.rng = StdRng::seed_from_u64(seed);
+        model
+    }
+
     // Returns total wind velocity [m/s] in world frame at the given altitude.
     // Subtract from rocket velocity to get velocity relative to the airmass.
     pub fn step(&mut self, altitude_m: f64, dt: f64, system_time: f64) -> Vector3<f64> {
         let mean = self.profile.sample(altitude_m);
         let gust = self.gusts.step(dt, system_time);
         mean + gust
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seed_repeats_its_wind_and_seeds_differ() {
+        let fly = |seed| {
+            let mut wind = WindModel::seeded(seed);
+            (0..500).map(|k| wind.step(20.0, 0.01, k as f64 * 0.01)).collect::<Vec<_>>()
+        };
+        assert_eq!(fly(3), fly(3));
+        assert_ne!(fly(3), fly(4));
     }
 }

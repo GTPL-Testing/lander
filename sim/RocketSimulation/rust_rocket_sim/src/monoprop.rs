@@ -69,6 +69,7 @@ pub struct Monoprop {
     pub thrust: f64,                   // actual (lagged) thrust, N
     pub gimbal: (f64, f64),            // actual (theta, phi), rad
     pub on_ground: bool,
+    pub wind: Vector3<f64>,            // air velocity, world
 }
 
 impl Monoprop {
@@ -88,6 +89,7 @@ impl Monoprop {
             thrust,
             gimbal: (0.0, 0.0),
             on_ground: position.z <= p.com_height,
+            wind: Vector3::zeros(),
         }
     }
 
@@ -121,7 +123,8 @@ impl Monoprop {
 
         // Forces (world) and torques (body)
         let f_body = self.thrust * self.thrust_dir();
-        let drag = -0.5 * 1.225 * p.drag_area * self.velocity.norm() * self.velocity;
+        let airspeed = self.velocity - self.wind;
+        let drag = -0.5 * 1.225 * p.drag_area * airspeed.norm() * airspeed;
         let accel = self.attitude * f_body / p.mass + drag / p.mass - Vector3::new(0.0, 0.0, G);
 
         let r_gimbal = Vector3::new(0.0, 0.0, -p.gimbal_arm);

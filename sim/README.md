@@ -1,11 +1,12 @@
 # sim: closed-loop lander simulation
 
 This directory holds the physics models ("plants") we fly the flight software against before it
-flies for real. There is one live crate:
+flies for real. There is one live crate and a viewer:
 
 | Path | What it is | Status |
 |---|---|---|
 | `RocketSimulation/rust_rocket_sim/` | Rust 6-DOF sim. Flies the full-scale hybrid lander with `vehicles/monarch/flight-software`'s flight state machine in the loop, or the Monoprop electric test vehicle with its own firmware state machine and ground-control MPC. Live 3D view in Rerun, CSV and MCAP logs, a ground-station mode. | Live |
+| `viewer/` | 3D replays in the browser, with a model of each vehicle. See [`viewer/README.md`](viewer/README.md). | Live |
 | `../legacy/sim/DynamicsModel/` | Older Python / MATLAB models (1D fuel sim, the "FHL" 6-DOF + MPC model) | Archived, not built |
 | `../legacy/sim/SampleData/` | Old monocopter CSV runs from the MATLAB model | Archived |
 
@@ -34,6 +35,14 @@ cargo run --release -- --plant monoprop    # Monoprop electric test vehicle
 
 `--vehicle monoprop` is accepted as a synonym for `--plant monoprop`.
 
+### Options for both plants
+
+| Flag | Effect |
+|---|---|
+| `--wind` | Steady wind (1 m/s at the ground, 5 m/s at 60 m) plus gusts. |
+| `--seed <n>` | Repeatable gusts, and sensor noise on the hybrid. Without it the hybrid's noise differs every run. |
+| `--export <file.json>` | Write the flight for the 3D viewer. |
+
 ### Hybrid lander options
 
 | Flag | Effect |
@@ -44,7 +53,7 @@ cargo run --release -- --plant monoprop    # Monoprop electric test vehicle
 | `--no-sensor-noise` | Zero every sensor noise sigma. |
 | `--mcap <file>` | Name of the MCAP recording (default `flight_log.mcap`). |
 | `--ground-station [--port N] [--loop] [--rerun]` | Real time, on the pad in Standby, commanded from the ground-station GUI over UDP (default port 8888). `--loop` goes back to Standby after each flight. `--rerun` also draws to a running viewer. |
-| `--monte-carlo <n>` | Fly n headless flights from the pad with sensor-noise seeds 0 to n-1, in parallel. Writes `monte_carlo.csv` and prints a summary. |
+| `--monte-carlo <n>` | Fly n headless flights from the pad with sensor-noise seeds 0 to n-1, in parallel. Writes `monte_carlo.csv` and prints a summary. Add `--wind` for gusts. |
 | `--tune` | Run the MPC descent-weight genetic algorithm (`mpc_tuning.rs`) instead of a flight. Slow. |
 
 For the live 3D view, start the Rerun viewer first (it must be 0.28 to match the crate), then run
@@ -140,10 +149,14 @@ it reads `vehicles/*/vehicle.toml`.
 
 ## Status (2026-12-21)
 
-- The hybrid lander flies from the pad to a 50 m hover and lands. With sensor-noise seeds 0 to 199,
-  all 200 flights end in a soft landing, typically 0.3 m from the pad after 27 s. Reproduce with
-  `--monte-carlo 200` (about 6 minutes on a laptop). Wind is off by default, and the flight computer
-  starts from the true state, so this does not cover gusts or a bad alignment on the pad.
+- The hybrid lander flies from the pad to a 50 m hover and lands. With seeds 0 to 99,
+  all 100 flights end in a soft landing, with and without `--wind`: typically 0.3 m from the pad after
+  27 s, 2 m at worst. Reproduce with `--monte-carlo 100` (about a minute on a laptop). The flight
+  computer starts from the true state, so this does not cover a bad alignment on the pad.
+- The flight computer cuts the engine up to 0.15 m above the pad, so touchdown is a short drop: 1.1 m/s
+  in the middle flight and 1.8 m/s in the hardest.
+- Fuel use is pessimistic: the engine's Isp curve comes from a CEA run with the wrong oxidizer energy
+  (see `ACTION_ITEMS.md`).
 - Monoprop launches, hovers 2 cm below its 1 m target and lands at 0.4 m/s. If it is 0.7 m to 1 m or
   more to the side of its target, the MPC tilts it past 30 deg and the firmware cuts the motors.
 - Contact is a rigid, high-friction pad. There are no legs, bounce or tip-over.
@@ -160,6 +173,8 @@ it reads `vehicles/*/vehicle.toml`.
 | `fluid_dynamics.rs` | Feed system and engine: flow, regression, tank masses and pressures |
 | `sloshing_sim.rs` | Equivalent-pendulum N2O slosh |
 | `aero_tables.rs`, `wind_sim.rs` | Aerodynamics and wind |
+| `monarch_viz.rs`, `monoprop_viz.rs` | The vehicles in the live Rerun view |
+| `replay.rs` | `--export` |
 | `noise.rs` | Seeded, time-keyed sensor noise |
 | `contact.rs` | Ground-contact events and why a run stopped |
 | `ground_station.rs` | `--ground-station` mode |

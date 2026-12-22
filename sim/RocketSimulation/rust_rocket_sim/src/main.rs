@@ -32,6 +32,8 @@ pub mod monoprop;
 pub mod monoprop_controller;
 pub mod monoprop_sim;
 pub mod monoprop_viz;
+pub mod monarch_viz;
+pub mod replay;
 pub mod batch;
 pub mod monte_carlo;
 
@@ -96,6 +98,11 @@ Plant:
                        ground-control code
                        (--vehicle monoprop is accepted too)
 
+Either plant:
+  --wind               steady wind that grows with height, plus gusts
+  --seed <n>           repeatable sensor noise and gusts (without it the noise differs every run)
+  --export <file.json> write the flight for the 3D viewer in sim/viewer
+
 Hybrid run options:
   --headless           no Rerun viewer and no per-tick debug dump; prints the outcome
   --hover              start in Hover at 49 m instead of Ascent from the pad
@@ -105,7 +112,7 @@ Hybrid run options:
   --ground-station [--port N] [--loop] [--rerun]
                        real-time flight commanded from the ground station GUI
   --monte-carlo <n>    n headless flights from the pad with sensor-noise seeds 0..n, graded into
-                       monte_carlo.csv
+                       monte_carlo.csv (add --wind for gusts)
   --tune               run the MPC descent-weight genetic algorithm instead of a flight
 
 Monoprop run options:
@@ -133,6 +140,30 @@ impl Plant {
     }
 }
 
+fn has(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].as_str())
+}
+
+/// The command that repeats this flight, for the replay file.
+fn command(args: &[String]) -> String {
+    let mut kept = Vec::new();
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--export" | "--mcap" => {
+                rest.next();
+            }
+            "--headless" => {}
+            other => kept.push(other),
+        }
+    }
+    format!("rust_rocket_sim {}", kept.join(" "))
+}
+
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -147,8 +178,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 let file = args.get(i + 1).ok_or("--batch needs a CSV of start positions")?;
                 return batch::run(file);
             }
-            run_monoprop_flight(headless);
-            Ok(())
+            run_monoprop_flight(&args, headless)
         }
         Plant::Hybrid => {
             if args.iter().any(|a| a == "--batch") {
@@ -160,7 +190,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(i) = args.iter().position(|a| a == "--monte-carlo") {
                 let flights = args.get(i + 1).and_then(|n| n.parse().ok()).ok_or("--monte-carlo needs a flight count")?;
-                return monte_carlo::run(flights, 90.0);
+                return monte_carlo::run(flights, 90.0, has(&args, "--wind"));
             }
             if args.iter().any(|a| a == "--tune") {
                 let tuner = MPC_Simulation::new();
@@ -187,6 +217,13 @@ fn run_hybrid_flight(args: &[String], headless: bool) -> std::result::Result<(),
         sim.rocket.m2_pt.noise_sigma = 0.0;
         sim.rocket.o_pt.noise_sigma = 0.0;
         sim.rocket.oa_pt.noise_sigma = 0.0;
+    }
+    let seed = value(args, "--seed").map(|n| n.parse::<u64>()).transpose()?;
+    if seed.is_some() {
+        sim.rocket.set_sensor_noise_seed(seed);
+    }
+    if has(args, "--wind") {
+        sim.rocket.wind_model = Some(WindModel::seeded(seed.unwrap_or(0)));
     }
     if args.iter().any(|arg| arg == "--hover") {
         sim.rocket.position.z = 49.0;
@@ -215,6 +252,9 @@ fn run_hybrid_flight(args: &[String], headless: bool) -> std::result::Result<(),
 
     let mut controller_log = BufWriter::new(File::create("controller.csv")?);
     writeln!(controller_log, "time,x,y,z,mass,thrust,theta,phi")?;
+    let export = value(args, "--export");
+    let mut track = replay::Track::new("Monarch");
+    let mut plan_time = f64::NAN;
     let flight_result = loop {
         if sim.current_time >= duration {
             break Ok(false);
@@ -227,6 +267,13 @@ fn run_hybrid_flight(args: &[String], headless: bool) -> std::result::Result<(),
                     state.vehicle_state.position.y, state.vehicle_state.position.z,
                     state.mass, state.last_thrust, state.last_gimbal_theta,
                     state.last_gimbal_phi)?;
+                if export.is_some() {
+                    track.push(&hybrid_row(&sim), &format!("{:?}", state.flight_phase), false);
+                    if let Some(plan) = &state.trajectory_state && state.trajectory_generation_time != plan_time {
+                        plan_time = state.trajectory_generation_time;
+                        track.push_plan(sim.current_time, &plan.positions);
+                    }
+                }
             }
             other => break other,
         }
@@ -241,12 +288,78 @@ fn run_hybrid_flight(args: &[String], headless: bool) -> std::result::Result<(),
     export_imu_to_csv("flight_data.csv", &sim.rocket.debug_info.times, &sim.rocket.debug_info.imu_readings, &sim.rocket.debug_info.attitudes)?;
     println!("{}", sim.outcome_summary());
     flight_result?;
+    if let Some(path) = export {
+        track.push(&hybrid_row(&sim), &format!("{:?}", sim.fsm.get_state().flight_phase), true);
+        track.result = hybrid_result(&sim);
+        let v = vehicle::full_scale();
+        replay::write(path, &replay::Replay {
+            format: 1,
+            vehicle: "monarch",
+            source: command(args),
+            com_height: -sim.rocket.com_to_ground.z,
+            thrust_min: v.propulsion.min_thrust_n,
+            thrust_max: v.propulsion.max_thrust_n,
+            gimbal_deg: v.tvc.max_gimbal_deg,
+            target: [0.0, 0.0],
+            tracks: vec![track],
+        })?;
+    }
     Ok(())
 }
 
-fn run_monoprop_flight(headless: bool) {
+fn hybrid_row(sim: &Simulation) -> replay::Row {
+    let r = &sim.rocket;
+    replay::Row {
+        t: sim.current_time,
+        position: r.position,
+        velocity: r.velocity,
+        attitude: r.attitude,
+        thrust_body: r.debug_info.thrusts.last().copied().unwrap_or_else(Vector3::zeros),
+        mass: r.get_mass(),
+        wind: r.debug_info.wind_vels.last().copied().unwrap_or_else(Vector3::zeros),
+    }
+}
+
+/// Graded like `outcome_summary`: at the last contact, before the pad stops the vehicle.
+fn hybrid_result(sim: &Simulation) -> replay::Outcome {
+    let summary = sim.outcome_summary();
+    let mut result = replay::Outcome { text: summary.trim_start_matches("Outcome: ").split([':', '(']).next().unwrap_or_default().split(" at t").next().unwrap_or_default().trim().into(), ..Default::default() };
+    if let Some(event) = sim.rocket.contact_events().last() {
+        let state = &event.pre_clamp_state;
+        let [vx, vy, vz] = state.velocity_world_mps;
+        let [x, y, _] = state.position_world_m;
+        let [qx, qy, _, _] = state.orientation_xyzw;
+        result.ok = matches!(sim.stop_reason(), Some(contact::SimulationStopReason::LandedPhase))
+            || summary.starts_with("Outcome: soft");
+        result.miss_m = x.hypot(y);
+        result.speed_mps = Vector3::new(vx, vy, vz).norm();
+        result.tilt_deg = (1.0 - 2.0 * (qx * qx + qy * qy)).clamp(-1.0, 1.0).acos().to_degrees();
+    }
+    result
+}
+
+fn monoprop_row(sim: &monoprop_sim::MonopropSim) -> replay::Row {
+    let b = &sim.body;
+    replay::Row {
+        t: sim.t,
+        position: b.position,
+        velocity: b.velocity,
+        attitude: b.attitude,
+        thrust_body: b.thrust * b.thrust_dir(),
+        mass: b.p.mass,
+        wind: b.wind,
+    }
+}
+
+fn run_monoprop_flight(args: &[String], headless: bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let p = monoprop::MonopropParams::default();
     let mut sim = batch::sim_from(p, Vector3::new(0.0, 0.0, 0.0), Vector3::zeros());
+    if has(args, "--wind") {
+        let seed = value(args, "--seed").map(|n| n.parse::<u64>()).transpose()?;
+        sim.wind_model = Some(WindModel::seeded(seed.unwrap_or(0)));
+    }
+    let export = value(args, "--export");
+    let mut track = replay::Track::new("Monoprop");
     let rec = (!headless).then(|| {
         let rec = rerun::RecordingStreamBuilder::new("monoprop_sim")
             .connect_grpc()
@@ -258,6 +371,9 @@ fn run_monoprop_flight(headless: bool) {
     let mut prop_angle = 0.0;
     let start = std::time::Instant::now();
     while sim.step() {
+        if export.is_some() {
+            track.push(&monoprop_row(&sim), &format!("{:?}", sim.controller.phase()), false);
+        }
         if let Some(rec) = &rec {
             let _ = monoprop_viz::log_state(rec, &sim, &mut prop_angle);
             // Pace to real time so the viewer plays the flight at 1x (batch runs stay full speed)
@@ -277,5 +393,29 @@ fn run_monoprop_flight(headless: bool) {
     if let Some(rec) = &rec {
         let _ = monoprop_viz::log_state(rec, &sim, &mut prop_angle);
     }
-    println!("Outcome: {:?}\n{:#?}", sim.outcome.clone().unwrap(), batch::grade(&sim));
+    let metrics = batch::grade(&sim);
+    println!("Outcome: {:?}\n{metrics:#?}", metrics.outcome);
+    if let Some(path) = export {
+        track.push(&monoprop_row(&sim), &format!("{:?}", sim.controller.phase()), true);
+        let ok = metrics.outcome == monoprop_sim::Outcome::Landed;
+        track.result = replay::Outcome {
+            ok,
+            text: if ok { "landed".into() } else { format!("{:?}", metrics.outcome) },
+            miss_m: metrics.touchdown_xy_err,
+            speed_mps: metrics.touchdown_vz.abs(),
+            tilt_deg: sim.body.tilt().to_degrees(),
+        };
+        replay::write(path, &replay::Replay {
+            format: 1,
+            vehicle: "monoprop",
+            source: command(args),
+            com_height: p.com_height,
+            thrust_min: 0.0,
+            thrust_max: p.thrust_max,
+            gimbal_deg: p.gimbal_limit.to_degrees(),
+            target: [0.0, 0.0],
+            tracks: vec![track],
+        })?;
+    }
+    Ok(())
 }

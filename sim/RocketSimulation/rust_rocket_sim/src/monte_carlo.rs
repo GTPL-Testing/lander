@@ -1,6 +1,6 @@
 //! `--monte-carlo <n>`: many seeded, headless hybrid flights from the pad, in parallel.
 //!
-//! Each run uses its own sensor-noise seed (0..n), so a result can be reproduced by rerunning
+//! Each run uses its own sensor-noise seed (0..n), and with `--wind` its own gusts, so a result can be reproduced by rerunning
 //! with the same count. One CSV row per flight goes to `monte_carlo.csv`; a summary is printed.
 use crate::contact::SimulationStopReason;
 use crate::simulation::Simulation;
@@ -21,9 +21,10 @@ pub struct FlightResult {
     pub miss_m: f64,
 }
 
-pub fn fly(seed: u64, duration_s: f64) -> FlightResult {
+pub fn fly(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
     let mut sim = Simulation::default();
     sim.rocket.set_sensor_noise_seed(Some(seed));
+    sim.rocket.wind_model = wind.then(|| crate::wind_sim::WindModel::seeded(seed));
     sim.init();
     let goal = sim.fsm.goal()[2];
     let (mut max_tilt, mut max_altitude, mut sag) = (0.0_f64, 0.0_f64, 0.0_f64);
@@ -54,8 +55,8 @@ pub fn fly(seed: u64, duration_s: f64) -> FlightResult {
     }
 }
 
-pub fn run(flights: u64, duration_s: f64) -> Result<(), Box<dyn std::error::Error>> {
-    let results: Vec<FlightResult> = (0..flights).into_par_iter().map(|seed| fly(seed, duration_s)).collect();
+pub fn run(flights: u64, duration_s: f64, wind: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let results: Vec<FlightResult> = (0..flights).into_par_iter().map(|seed| fly(seed, duration_s, wind)).collect();
     let mut csv = std::io::BufWriter::new(std::fs::File::create("monte_carlo.csv")?);
     writeln!(csv, "seed,landed_soft,time_s,max_tilt_deg,max_altitude_m,hover_sag_m,miss_m,outcome")?;
     for r in &results {
@@ -74,11 +75,11 @@ pub fn run(flights: u64, duration_s: f64) -> Result<(), Box<dyn std::error::Erro
 mod tests {
     use super::*;
 
-    /// Full flights from the pad with sensor noise: about 10 s each in release, minutes in debug.
+    /// Full flights from the pad with sensor noise, every other one in wind: about 10 s each in release, minutes in debug.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
     fn seeded_flights_land_softly() {
-        let results: Vec<FlightResult> = (0..8u64).into_par_iter().map(|seed| fly(seed, 90.0)).collect();
+        let results: Vec<FlightResult> = (0..8u64).into_par_iter().map(|seed| fly(seed, 90.0, seed % 2 == 1)).collect();
         for r in &results {
             assert!(r.landed_soft && r.miss_m < 2.0, "seed {}: {} (miss {:.2} m)", r.seed, r.outcome, r.miss_m);
         }
