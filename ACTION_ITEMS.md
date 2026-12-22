@@ -34,7 +34,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P | Action | Why | Where |
 |---|---|---|---|
 | P1 | Rerun CEA with **liquid N2O** / paraffin. | The only committed run is liquid oxygen / paraffin (its folder was misnamed "N2O" and is now `CEA OF7.1 PC40 LOXPW`), so Isp, c* and the throat heat flux built on it are off. | `vehicles/monarch/propulsion/` |
-| P1 | Refit the simulator's Isp and c* curves (`isp_coeff`, `cstar_coeff`) from the corrected CEA run, with an explicit combustion efficiency on both. | They match a CEA run where N2O had zero enthalpy (temperature left blank). At O/F 7.1 they give c* 1415 m/s and Isp 217 s; an independent equilibrium check with the real enthalpy gives about 1595 m/s and 248 s ideal. The 0.85 efficiency is applied to chamber pressure only, so simulated chamber pressure is about 11% low and the 216 s in the vehicle file has no loss in it. | `sim/RocketSimulation/rust_rocket_sim/src/fluid_dynamics.rs`, `vehicles/monarch/vehicle.toml` |
+| P1 | Measure Isp and chamber pressure in a hotfire, then set the simulator's `combustion_efficiency` and `isp_s` from them. | The curves now use liquid N2O (ideal c* 1589 m/s and Isp 246 s at O/F 7), but the 0.85 efficiency is an estimate and moves the hover Isp of 209.5 s directly. `mtv-sim` assumes 0.95 on c* and 0.95 on thrust coefficient, which would give about 222 s. The curves also assume 40 bar and ideal expansion, so they are optimistic at low throttle. | `sim/RocketSimulation/rust_rocket_sim/src/fluid_dynamics.rs`, `vehicles/monarch/vehicle.toml` |
 | P1 | Decide frozen vs equilibrium properties for the Bartz heat-flux estimate, and the worst-case tank temperature. | Both change the nozzle thermal margin and the relief sizing. | `vehicles/monarch/propulsion/` |
 | P2 | Run the MATLAB scripts once to confirm they still match. | They were edited but MATLAB was not run. | `vehicles/monarch/propulsion/`, `gnc/control/LQR` |
 
@@ -43,7 +43,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P | Action | Why | Where |
 |---|---|---|---|
 | P1 | Measure eps (the centre-of-percussion offset, J_t / (m L)) at full, half and empty propellant. | The landing guidance depends on it. The new mass properties give about 0.54 m, not the 1.35 m the paper used. | `vehicles/monarch/vehicle.toml`, `gnc/guidance/planner_f` |
-| P1 | Choose the guidance Isp: 180 s (paper) or 216 s (vehicle file). | It changes planned fuel by about 20% (3.65 kg vs 3.08 kg on the example landing). | `vehicles/monarch/vehicle.toml` |
+| P1 | Choose the guidance Isp: 180 s (paper) or 209.5 s (vehicle file). | It changes planned fuel by about 16% (3.65 kg vs 3.16 kg on the example landing). | `vehicles/monarch/vehicle.toml` |
 | P1 | Measure the real gimbal slew rate and add slew limits to the vehicle file. | Guidance assumes 100 deg/s; the sim plant manages about 86 deg/s. | `vehicles/monarch/vehicle.toml` |
 | P1 | Set the magnetic reference field for the test site (World Magnetic Model). | The estimator uses the simulator's field, not the launch site's. | `gnc/navigation/estimation/src/env.rs` |
 | P2 | Fill in Monarch's per-component mass model (frame, N2, nitrous tank, engine) from CAD. | The optional `monarch()` profile still uses the old frame inertia (6.65 kg m2); the vehicle file says 25.1. The default profile reads the vehicle file, so this only matters once the component model is used. | `vehicles/monarch/flight-software/src/vehicle/profiles/monarch.rs` |

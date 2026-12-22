@@ -26,6 +26,7 @@ working directory without installing anything.
 | Module | What it does |
 |--------|--------------|
 | `cea.py` | CEA deck builder, runner (`CEARunner.from_env`) and output parser, O/F sweeps. N2O can be fed as saturated liquid (`"N2O(L)"`, custom reactant with the CoolProp liquid enthalpy) or as the old library gas at 298 K (`"N2O(G)"`). |
+| `equilibrium.py` | Shifting-equilibrium c*, Isp and temperatures for paraffin with N2O or O2, for machines without CEA. Agrees with the committed CEA run to 0.02 % on c* and Isp. |
 | `of_sweep.py` | O/F sweep driver and plots used by `OF Properties/`. |
 | `hre_design.py` | Hybrid engine sizing: regression law, CEA performance table, solver. Modes `optimal_isp`, `fixed_of`, `fixed_config`. |
 | `injector.py` | Orifice flow: SPI `Cd*A*sqrt(2*rho*dP)` helpers, HEM and Dyer two-phase mass flux for N2O. |
@@ -48,6 +49,7 @@ available; **check** works but has an open modelling question noted.
 | `HRE Design Code Optimal Isp.py` | `HybridInputs`: target thrust, regression a/n, grain and nozzle data, efficiencies | Grain length, mdot_ox, burn history (thrust, Pc, O/F, port), throat/exit sizes, plots. O/F = peak CEA Isp. | needs CEA |
 | `HRE Design Code Fixed OF.py` | as above plus `target_avg_of` (7.1) | same, at the fixed O/F | needs CEA |
 | `Engine Design Code Fixed Configuration.py` | grain length, mdot_ox, optional throat diameter | burn history for that hardware; throat sized for mean Pc if not given | needs CEA |
+| `Simulator Engine Curves.py` | N2O enthalpy | c* and Isp against O/F, and the polynomial coefficients the flight simulator uses | OK |
 | `Injector Cd Calculator.py` | measured mdot, dP, flow area, T; optional inlet pressure | Cd (SPI, plus HEM and Dyer if inlet pressure given) | OK |
 | `Showerhead Orifice & SMD Calculator.py` | target mdot, Cd, orifice count, dP, T, `FLOW_MODEL` | orifice diameter, velocity, Sauter mean diameter | OK |
 | `Tank Fill Mass Calculator.py` | tank volume, ullage (15 %), fill T, max expected T | fill mass, liquid fraction at max T, liquid-full temperature, warning | check: with 15 % ullage at 29.5 C the tank goes liquid-full at 33.8 C; `MAX_EXPECTED_TEMPERATURE_C` (35 C) needs confirming |
