@@ -200,7 +200,7 @@ impl Deref for DiagnosticsQueue {
 #[derive(Debug, Clone)]
 pub struct ControlLoopState {
     pub sensor_fusion_state: Option<Array1<f64>>,
-    pub trajectory_state: Option<rust_lossless::TrajectoryResult>,
+    pub trajectory_state: Option<crate::algorithms::Trajectory>,
     pub last_sensor_update: f64,
     pub last_navigation_update: f64,
     pub last_mpc_update: f64,

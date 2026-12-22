@@ -36,11 +36,25 @@ pub struct Simulation {
     pub mcap: Option<Lander::mcap_logger::McapLogger>,
 }
 
+/// The flight binary's algorithms, with guidance's solve time simulated instead of run on a thread.
+fn flight_software() -> Lander::fsm::FlightStateMachine {
+    use crate::guidance_delay::{DelayedGuidance, SEARCH_DELAY_S, PLAN_DELAY_S};
+    Lander::fsm::FlightStateMachine::new_with_algorithms(
+        Box::new(Lander::algorithms::navigator::Navigator::new()),
+        Box::new(DelayedGuidance::new(
+            Lander::algorithms::guidance::FlightGuidance::new(),
+            SEARCH_DELAY_S,
+            PLAN_DELAY_S,
+        )),
+        Box::new(Lander::algorithms::control::MPC::new()),
+    )
+}
+
 impl Default for Simulation {
     fn default() -> Self {
         Self {
             rocket: Rocket::default(),
-            fsm: Lander::fsm::FlightStateMachine::new(),
+            fsm: flight_software(),
             // Before the flight computer's first command: hover thrust for the mass it assumes
             held_control: Vector3::new(0.0, 0.0, vehicle::full_scale().mass.wet_kg * vehicle::G0),
             dt: 0.01,
@@ -328,7 +342,7 @@ impl Simulation {
 
     pub fn plot_trajectory(
         rec: &RecordingStream, 
-        traj: &rust_lossless::TrajectoryResult, 
+        traj: &Lander::algorithms::Trajectory, 
         elapsed_trajectory_time: f64
     ) -> Result<(), Box<dyn std::error::Error>> {
         let num_nodes = traj.positions.len();

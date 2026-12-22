@@ -21,6 +21,8 @@ Estimation.workspace = true
 # Single source of vehicle parameters (vehicle/*.toml).
 vehicle.workspace = true
 rust_lossless.workspace = true
+# CoP-SOCP landing guidance.
+planner_f.workspace = true
 MPC.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true

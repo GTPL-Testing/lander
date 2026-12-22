@@ -40,6 +40,7 @@ dependencies = [
  "ndarray 0.15.6",
  "ndarray-linalg",
  "optimization_engine",
+ "planner_f",
  "rust_lossless",
  "serde",
  "serde_json",

@@ -3,7 +3,8 @@ use crate::state::{JOG_TIMEOUT_S, IMU_TIMEOUT_S, STANDARD_GRAVITY_M_S2};
 use crate::state::{POSITION_TIMEOUT_S, PREFLIGHT_SENSOR_MAX_AGE_S, PRESSURE_TIMEOUT_S};
 use crate::state::PropulsionParameters;
 use crate::vehicle::{Vehicle, VehicleParameters, VehicleModules, MassComponent, MassProperties, EngineModel, FeedThrottle};
-use crate::algorithms::{Navigator, GuidancePlanner, Controller};
+use crate::algorithms::{Navigator, GuidancePlanner, Controller, Planner};
+use crate::algorithms::landing::LANDING_REPLAN_RATE_HZ;
 use crate::mcap_logger::McapLogger;
 use ndarray::{Array1, Array2};
 
@@ -148,9 +149,7 @@ impl FlightStateMachine {
     /// Custom guidance planners must be configured separately. Existing trajectories are retained.
     pub fn set_propulsion_parameters(&mut self, parameters: PropulsionParameters) {
         self.vehicle.set_propulsion_parameters(parameters);
-        if let Some(lossless) = self.autopilot.lossless_mut() {
-            lossless.alpha = self.vehicle.guidance_alpha();
-        }
+        self.autopilot.configure_guidance(self.vehicle.parameters(), self.vehicle.guidance_alpha());
     }
     
     pub fn initialize(&mut self) {
@@ -686,12 +685,19 @@ impl FlightStateMachine {
             self.on_transition(old_phase, new_phase, now);
         }
         
-        // Centralized scheduling for Guidance planner (1 Hz)
+        // Centralized scheduling for Guidance planner (1 Hz, or the landing planner's own rate)
         // While a phase that needs a trajectory has none (just after a phase change, or after a failed
         // solve), poll guidance at the MPC rate so an asynchronous plan is picked up as soon as it lands.
-        let awaiting_plan = self.state.trajectory_state.is_none()
-            && matches!(self.state.flight_phase, FlightPhase::Ascent | FlightPhase::Descent);
-        if self.scheduler.is_navigation_due(self.state.last_navigation_update, now)
+        // The same goes for a replan that is still being solved: the older it gets, the further the
+        // vehicle is from where the plan starts.
+        let awaiting_plan = self.autopilot.is_guidance_pending()
+            || (self.state.trajectory_state.is_none()
+                && matches!(self.state.flight_phase, FlightPhase::Ascent | FlightPhase::Descent));
+        let replan_rate = match &self.state.trajectory_state {
+            Some(t) if t.planner == Planner::CopSocp => Some(LANDING_REPLAN_RATE_HZ),
+            _ => None,
+        };
+        if self.scheduler.is_guidance_due(self.state.last_navigation_update, now, replan_rate)
             || (awaiting_plan && self.scheduler.is_mpc_due(self.state.last_navigation_update, now))
         {
             self.autopilot.update_guidance(&mut self.state, self.goal, now);
