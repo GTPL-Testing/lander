@@ -62,8 +62,15 @@ pub struct ThermoFluidParameters {
     pub throat_diameter: f64,
     pub cd_throat: f64, // throat discharge coefficient
     pub port_d: f64,
+    /// Ideal Isp [m/s] and c* [m/s] of liquid N2O / paraffin at 40 bar, expanded to 1 atm:
+    /// polynomials in O/F, constant term first. From
+    /// `vehicles/monarch/propulsion/scripts/Simulator Engine Curves.py`.
     pub isp_coeff: Array1<f64>,
     pub cstar_coeff: Array1<f64>,
+    /// O/F range the curves were fitted over. Outside it they hold their end values.
+    pub of_curve_range: (f64, f64),
+    /// Realized over ideal c*. Scales chamber pressure and Isp alike. Estimate; replace with hotfire data.
+    pub combustion_efficiency: f64,
     pub flowrate_solver_num_steps: i32,
     pub flowrate_solver_step_size: f64,
     pub nitrogen_iso: IsoData,
@@ -98,8 +105,10 @@ impl ThermoFluidParameters {
             throat_diameter: 14.56 / 1000.0,
             cd_throat: 0.95,
             port_d: 0.05,
-            isp_coeff: array![1040.6, 595.11, -250.95, 60.909, -7.3421, 0.4167, -0.009],
-            cstar_coeff: array![693.7, 383.09, -159.09, 38.88, -4.7368, 0.2715, -0.0059],
+            isp_coeff: array![-1269.24, 2370.53, -691.875, 112.782, -10.3943, 0.500571, -0.00976154],
+            cstar_coeff: array![626.057, 287.087, -3.57198, -7.05511, 0.937117, -0.0480786, 0.000895283],
+            of_curve_range: (3.5, 13.0),
+            combustion_efficiency: 0.85,
             flowrate_solver_num_steps: 560, // 0.001 to 0.560 kg/s
             flowrate_solver_step_size: 0.001,
             nitrogen_iso: IsoData::new("isobaric_nitrogen.csv"),
@@ -128,6 +137,13 @@ impl ThermoFluidParameters {
     /// Inner length of the N2O run tank, from its volume and diameter [m].
     pub fn tank_length(&self) -> f64 {
         self.runtank_vol / (PI * self.tank_radius().powi(2))
+    }
+
+    /// Realized Isp and c* [m/s] at an O/F ratio.
+    pub fn isp_and_cstar(&self, of_ratio: f64) -> (f64, f64) {
+        let of = of_ratio.clamp(self.of_curve_range.0, self.of_curve_range.1);
+        let curve = |coeff: &Array1<f64>| self.combustion_efficiency * coeff.iter().rev().fold(0.0, |acc, &c| acc * of + c);
+        (curve(&self.isp_coeff), curve(&self.cstar_coeff))
     }
 
     /// Fuel grain mass for a given port diameter [kg]. Zero once the port reaches the grain OD.
@@ -239,39 +255,8 @@ impl ThermoFluidSolver {
             let of_rat = mdot_ox / mdot_f;
             let mdot_total = mdot_ox + mdot_f;
 
-            // 6. Isp and C* Polynomials
-            let mut isp = 0.0;
-            for i in 0..self.parameters.isp_coeff.len() {
-                isp += self.parameters.isp_coeff[i] * of_rat.powi(i as i32);
-            }
-
-            // Gemini says this also works, but im keeping the code readable for now:
-            // let isp = self.parameters.isp_coeff.iter().fold(0.0, |acc, &c| acc * of_rat + c);
-
-            // let isp = self.parameters.isp_coeff[6] * of_rat.powi(6)
-            //     + self.parameters.isp_coeff[5] * of_rat.powi(5)
-            //     + self.parameters.isp_coeff[4] * of_rat.powi(4)
-            //     + self.parameters.isp_coeff[3] * of_rat.powi(3)
-            //     + self.parameters.isp_coeff[2] * of_rat.powi(2)
-            //     + self.parameters.isp_coeff[1] * of_rat
-            //     + self.parameters.isp_coeff[0]; // m/s
-
-            
-            let mut cstar = 0.0;
-            for i in 0..self.parameters.cstar_coeff.len() {
-                cstar += self.parameters.cstar_coeff[i] * of_rat.powi(i as i32);
-            }
-            
-            // Gemini says this also works, but im keeping the code readable for now:
-            // let cstar = self.parameters.cstar_coeff.iter().fold(0.0, |acc, &c| acc * of_rat + c);
-
-            // let cstar = self.parameters.cstar_coeff[6] * of_rat.powi(6)
-            //     + self.parameters.cstar_coeff[5] * of_rat.powi(5)
-            //     + self.parameters.cstar_coeff[4] * of_rat.powi(4)
-            //     + self.parameters.cstar_coeff[3] * of_rat.powi(3)
-            //     + self.parameters.cstar_coeff[2] * of_rat.powi(2)
-            //     + self.parameters.cstar_coeff[1] * of_rat
-            //     + self.parameters.cstar_coeff[0]; // m/s
+            // 6. Realized Isp and c*
+            let (isp, cstar) = self.parameters.isp_and_cstar(of_rat);
 
             // 7. Calculate thrust
             let thrust = isp * mdot_total;
@@ -284,7 +269,7 @@ impl ThermoFluidSolver {
                 
                 // Calculate final geometry constraints for this specific flow rate
                 let fuelm = self.parameters.rho_f * (PI / 4.0) * (self.parameters.fuel_od.powi(2) - dp_t.powi(2)) * self.parameters.fuel_length;
-                let pc = (mdot_total * cstar * 0.85 / (a_throat * self.parameters.cd_throat)) / 100_000.0;
+                let pc = (mdot_total * cstar / (a_throat * self.parameters.cd_throat)) / 100_000.0;
 
                 // Save this as the current winning solution
                 best_solution = Some(FlowrateSolution {
@@ -848,5 +833,29 @@ impl NistData {
         }
         
         data
+    }
+}
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+
+    #[test]
+    fn realized_performance_is_the_ideal_curve_times_the_combustion_efficiency() {
+        // Equilibrium values for liquid N2O / paraffin at O/F 7: c* 1589.0 m/s, Isp 2414.5 m/s
+        let params = ThermoFluidParameters::default();
+        let (isp, cstar) = params.isp_and_cstar(7.0);
+        assert!((isp / (2414.5 * params.combustion_efficiency) - 1.0).abs() < 2e-3, "Isp {isp}");
+        assert!((cstar / (1589.0 * params.combustion_efficiency) - 1.0).abs() < 2e-3, "c* {cstar}");
+        // The polynomials diverge outside the fit, so they are held at its ends
+        assert_eq!(params.isp_and_cstar(1.0), params.isp_and_cstar(3.5));
+        assert_eq!(params.isp_and_cstar(20.0), params.isp_and_cstar(13.0));
+    }
+
+    #[test]
+    fn hover_isp_matches_the_vehicle_file() {
+        let mut solver = ThermoFluidSolver::default();
+        let hover = solver.flowrate_solver(783.0, 0.01).unwrap();
+        let isp_s = vehicle::full_scale().propulsion.isp_s.unwrap();
+        assert!((hover.isp_realized / 9.80665 - isp_s).abs() < 1.0, "plant {} s, file {isp_s} s", hover.isp_realized / 9.80665);
     }
 }

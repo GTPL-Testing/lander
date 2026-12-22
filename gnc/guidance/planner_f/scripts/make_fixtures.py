@@ -29,7 +29,7 @@ TGT = np.array([0.0, 0.0, 1.5])
 X0 = np.array([10.0, 20.0, 50.0, 0.0, 0.0, -3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 79.0])
 
 
-def vehicle_crate(isp=216.0):
+def vehicle_crate(isp=209.5):
     """vehicles/monarch/vehicle.toml values (wet/dry inertia and lever arm after the mass-properties fix)."""
     return replace(default_vehicle(), m_wet=79.90, m_dry=55.88, isp=isp, J_t=25.10, L=0.580,
                    mass_table=((55.88, 21.06, 0.543), (79.90, 25.10, 0.580)))

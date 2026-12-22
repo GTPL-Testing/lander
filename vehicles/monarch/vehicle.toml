@@ -25,13 +25,13 @@ inertia_dry_kg_m2 = [21.06, 21.06, 3.63]
 [propulsion]
 kind = "hybrid"
 # The plant has no hard thrust limits of its own; these are the bounds the flight software's MPC
-# uses. The throttle valve wide open gives about 1340 N.
+# uses. The throttle valve wide open gives about 1290 N.
 min_thrust_n = 400.0
 max_thrust_n = 1000.0
-# The plant's Isp is a polynomial in O/F (fluid_dynamics.rs `isp_coeff`). At the hover thrust the
-# plant realizes O/F about 7.0 and an exhaust velocity of 2118 m/s, i.e. 216 s
-# (204 s at 400 N, 218 s at 1000 N).
-isp_s = 216.0
+# The plant's Isp depends on O/F (fluid_dynamics.rs `isp_and_cstar`): ideal N2O / paraffin times a
+# 0.85 combustion efficiency. At the hover thrust it realizes O/F about 7.1 and an exhaust velocity of
+# 2054 m/s, i.e. 209.5 s (204 s at 400 N, 210 s at 1000 N). Replace with hotfire data.
+isp_s = 209.5
 
 [tvc]
 # `tvc_range` in Rocket::default.
