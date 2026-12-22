@@ -219,3 +219,72 @@ fn bad_inputs_are_errors_not_panics() {
         Err(GuidanceError::NoTimeOfFlight)
     ));
 }
+
+/// A fall from 150 m passes 20 m/s without a limit; with one, the plan keeps to it and still lands.
+#[test]
+fn speed_limit_is_respected() {
+    let x = VehicleState {
+        position: Vector3::new(5.0, -5.0, 150.0),
+        velocity: Vector3::zeros(),
+        attitude: [1.0, 0.0, 0.0, 0.0],
+        body_rate: Vector3::zeros(),
+        mass: 72.0,
+    };
+    let top_speed = |max_speed| {
+        let mut config = PlannerConfig::default();
+        config.limits.max_speed = max_speed;
+        let mut guide = LandingGuidance::new(Vector3::new(0.0, 0.0, 1.5), config);
+        guide.update(0.0, &x, None).expect("a landing exists");
+        let tf = guide.tf_abs().unwrap();
+        (0..=400)
+            .map(|i| guide.reference(tf * i as f64 / 400.0).unwrap().velocity.norm())
+            .fold(0.0, f64::max)
+    };
+    assert!(top_speed(None) > 20.0);
+    let limited = top_speed(Some(15.0));
+    assert!(limited > 13.0 && limited <= 15.0, "{limited}");
+}
+
+/// Searching first gives the same touchdown time of flight as doing both at once, counted from the
+/// later plan, whose path starts at the later state.
+#[test]
+fn time_of_flight_can_be_searched_before_the_first_plan() {
+    let mut both = LandingGuidance::new(TGT, PlannerConfig::paper());
+    both.update(0.0, &x0(), None).unwrap();
+    let mut split = LandingGuidance::new(TGT, PlannerConfig::paper());
+    split.search_time_of_flight(0.0, &x0(), None).unwrap();
+    assert!(split.plan().is_none() && split.tf_abs().is_none());
+    let later = VehicleState {
+        position: x0().position + 0.8 * x0().velocity,
+        ..x0()
+    };
+    split.update(0.8, &later, None).unwrap();
+    let (a, b) = (both.tf_abs().unwrap(), split.tf_abs().unwrap());
+    assert!((b - 0.8 - a).abs() < 1e-12, "{a} vs {b}");
+    assert!((split.reference(0.8).unwrap().position - later.position).norm() < 1e-6);
+    // With a plan in hand it changes nothing.
+    split.search_time_of_flight(1.0, &x0(), None).unwrap();
+    assert_eq!(split.tf_abs(), Some(b));
+}
+
+/// Leaning past the first plan's tilt limit must not end replanning.
+#[test]
+fn replans_may_start_beyond_the_first_plans_tilt() {
+    let (s, c) = (0.5 * 14f64.to_radians()).sin_cos();
+    let leaning = VehicleState {
+        position: x0().position + Vector3::new(0.0, 0.0, -3.0),
+        attitude: [c, 0.0, s, 0.0],
+        ..x0()
+    };
+    let replan = |margin_deg: f64| {
+        let mut config = PlannerConfig::paper();
+        config.limits.tilt_max = 10f64.to_radians();
+        config.replan_tilt_margin = margin_deg.to_radians();
+        config.tof_margin_s = 0.75;
+        let mut g = LandingGuidance::new(TGT, config);
+        g.update(0.0, &x0(), None).unwrap();
+        g.update(1.0, &leaning, None).unwrap()
+    };
+    assert!(matches!(replan(0.0), PlanStatus::KeptPrevious(_)));
+    assert!(matches!(replan(10.0), PlanStatus::NewPlan(_)));
+}

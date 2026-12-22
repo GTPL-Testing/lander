@@ -204,6 +204,10 @@ pub struct PlanningLimits {
     pub tilt_max: f64,
     /// Minimum elevation angle seen from the target, rad. `None` disables it.
     pub glide_slope: Option<f64>,
+    /// Speed limit, m/s (not in the Python reference). Sampled rows on the centre of percussion's
+    /// velocity, 3% inside the limit, then checked on the CG in `check_limits`. It only removes
+    /// plans, so what is accepted is still flyable. `None` (the default) disables it.
+    pub max_speed: Option<f64>,
 }
 
 impl Default for PlanningLimits {
@@ -217,6 +221,7 @@ impl Default for PlanningLimits {
             thrust_rate_plan: 1500.0,
             tilt_max: 20f64.to_radians(),
             glide_slope: Some(10f64.to_radians()),
+            max_speed: None,
         }
     }
 }
@@ -262,6 +267,10 @@ pub struct PlannerConfig {
     /// the upper planning limit while braking, so after any tracking lag the same limits are
     /// infeasible. The first plan uses the plain planning limits.
     pub replan_margin_n: (f64, f64),
+    /// Replans may also tilt this much further than the first plan, rad (0 as in the Python reference).
+    /// A replan starts at the attitude the vehicle has, so a first plan near the tilt limit leaves
+    /// replans infeasible as soon as the tracking loop leans past it.
+    pub replan_tilt_margin: f64,
     /// Dense grid points for the per-plan limit check.
     pub check_points: usize,
     /// No replans when less than this time to go remains, s.
@@ -299,6 +308,7 @@ impl PlannerConfig {
             tf_extensions: vec![0.25, 0.5, 1.0],
             tf_cap_s: 20.0,
             replan_margin_n: (20.0, 40.0),
+            replan_tilt_margin: 0.0,
             check_points: 401,
             lock_time_s: 0.6,
             fallback_budget_s: None,
@@ -310,6 +320,9 @@ impl PlannerConfig {
         PlanningLimits {
             t_min_plan: self.limits.t_min_plan - self.replan_margin_n.0,
             t_max_plan: self.limits.t_max_plan + self.replan_margin_n.1,
+            tilt_max: self.limits.tilt_max + self.replan_tilt_margin,
+            // Tracking overshoot at the limit must not make every replan infeasible.
+            max_speed: self.limits.max_speed.map(|v| 1.05 * v),
             ..self.limits.clone()
         }
     }

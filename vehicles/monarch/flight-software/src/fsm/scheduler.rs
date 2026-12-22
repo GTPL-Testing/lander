@@ -26,6 +26,11 @@ impl Scheduler {
         Self::due(last, now, self.navigation_rate)
     }
     
+    /// Guidance replans at the navigation rate, or at `rate` when the planner being flown asks for one.
+    pub fn is_guidance_due(&self, last: f64, now: f64, rate: Option<f64>) -> bool {
+        Self::due(last, now, rate.unwrap_or(self.navigation_rate))
+    }
+
     pub fn is_mpc_due(&self, last: f64, now: f64) -> bool {
         Self::due(last, now, self.mpc_rate)
     }

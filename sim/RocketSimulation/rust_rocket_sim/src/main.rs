@@ -13,6 +13,7 @@ pub mod sloshing_sim;
 pub mod fluid_dynamics;
 pub mod wind_sim;
 pub mod aero_tables;
+pub mod guidance_delay;
 pub mod simulation;
 use crate::rocket_dynamics::*;
 use crate::device_sim::*;

@@ -563,13 +563,10 @@ mod tests {
     #[test]
     fn trajectory_deviation_matches_termination_helper() {
         let mut fsm = FlightStateMachine::new();
-        fsm.get_state_mut().trajectory_state = Some(rust_lossless::TrajectoryResult {
+        fsm.get_state_mut().trajectory_state = Some(crate::algorithms::Trajectory {
             positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]],
-            velocities: Vec::new(),
-            masses: Vec::new(),
-            thrusts: Vec::new(),
-            sigmas: Vec::new(),
             time_of_flight_s: 5.0,
+            ..Default::default()
         });
         fsm.get_state_mut().vehicle_state.position = Vector3::new(3.0, 4.0, 10.0);
         let msg = build(&fsm, &sensors(0.0), 0.0);

@@ -311,7 +311,7 @@ fn flight_software_uses_the_vehicle_crate_everywhere() {
     // Same through new_with_algorithms.
     let fsm = FlightStateMachine::new_with_algorithms(
         Box::new(crate::algorithms::navigator::Navigator::new()),
-        Box::new(crate::algorithms::guidance::Lossless::new()),
+        Box::new(crate::algorithms::guidance::FlightGuidance::new()),
         Box::new(crate::algorithms::control::MPC::new()),
     );
     near(fsm.propulsion_parameters().specific_impulse_s, source.propulsion.isp_s.unwrap());

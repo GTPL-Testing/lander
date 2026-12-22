@@ -1,6 +1,8 @@
 use ndarray::{Array1, Array2};
 use std::any::Any;
-use crate::state::{SensorData, VehicleState};
+use nalgebra::{UnitQuaternion, Vector3};
+use crate::state::{FlightPhase, SensorData, VehicleState};
+pub use trajectory::{Planner, PoseNode, Trajectory};
 
 pub trait Navigator: Any {
     fn update(&mut self, sensor_data: &SensorData, dt: f64, in_prelaunch: bool) -> Option<VehicleState>;
@@ -13,41 +15,40 @@ pub trait Navigator: Any {
     }
 }
 
-pub trait GuidancePlanner: Any {
-    fn solve(
-        &mut self,
-        current_position: [f64; 3],
-        current_velocity: [f64; 3],
-        target_position: [f64; 3],
-        propellant_mass: f64,
-    ) -> Option<rust_lossless::TrajectoryResult>;
-    
-    fn configure(&mut self, _max_velocity: f64, _lower_thrust_bound: f64, _dry_mass: f64) {}
+/// The state and limits a guidance planner plans from.
+#[derive(Debug, Clone)]
+pub struct GuidanceInput {
+    /// Time of this state [s].
+    pub time: f64,
+    pub phase: FlightPhase,
+    /// Counts phase changes: planners that keep a plan between calls start over when it changes.
+    pub phase_id: u32,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub attitude: UnitQuaternion<f64>,
+    /// Body rates [rad/s].
+    pub angular_velocity: Vector3<f64>,
+    pub mass_kg: f64,
+    pub dry_mass_kg: f64,
+    pub target: [f64; 3],
+    pub max_velocity_m_s: f64,
+}
 
-    /// Plan from the state at `now`. The default solves synchronously; `AsyncGuidance` solves on a
-    /// worker thread, answers `Pending` until a result is ready, and reports the time of the state
-    /// the result was planned from, which is where the reference trajectory starts.
-    fn plan(
-        &mut self,
-        current_position: [f64; 3],
-        current_velocity: [f64; 3],
-        target_position: [f64; 3],
-        propellant_mass: f64,
-        now: f64,
-    ) -> GuidanceOutcome {
-        match self.solve(current_position, current_velocity, target_position, propellant_mass) {
-            Some(trajectory) => GuidanceOutcome::Ready { trajectory, planned_at: now, target: target_position },
-            None => GuidanceOutcome::Failed,
-        }
-    }
+pub trait GuidancePlanner: Any {
+    /// Plan from `input`. A synchronous planner answers at once; `AsyncGuidance` solves on a worker
+    /// thread and answers `Pending` until the result is in.
+    fn plan(&mut self, input: &GuidanceInput) -> GuidanceOutcome;
 }
 
 /// Result of `GuidancePlanner::plan`.
 #[derive(Debug, Clone)]
 pub enum GuidanceOutcome {
-    /// A trajectory to `target` that starts at the state from time `planned_at`.
-    Ready { trajectory: rust_lossless::TrajectoryResult, planned_at: f64, target: [f64; 3] },
-    /// A solve is running; nothing new yet.
+    /// A trajectory that starts at the state from time `planned_at`.
+    Ready { trajectory: Trajectory, planned_at: f64 },
+    /// The planner has nothing better than the trajectory it returned last: keep flying it.
+    Unchanged,
+    /// Nothing yet, ask again at the next control update: a solve is running, or the planner wants
+    /// the state from then.
     Pending,
     /// The solve finished without a trajectory.
     Failed,
@@ -72,5 +73,7 @@ pub trait Controller: Any {
 // Module declarations
 pub mod navigator;
 pub mod guidance;
+pub mod landing;
+pub mod trajectory;
 pub mod control;
 pub mod rcs;

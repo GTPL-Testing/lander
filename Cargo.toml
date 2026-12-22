@@ -34,6 +34,7 @@ Estimation = { path = "gnc/navigation/estimation" }
 vehicle = { path = "crates/vehicle" }
 MPC = { path = "gnc/control/MPC" }
 rust_lossless = { path = "gnc/guidance/LosslessConvexification/rust_lossless" }
+planner_f = { path = "gnc/guidance/planner_f" }
 Lander = { path = "vehicles/monarch/flight-software" }
 gs-protocol = { path = "ground/crates/gs-protocol" }
 

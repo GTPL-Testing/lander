@@ -48,7 +48,8 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P1 | Set the magnetic reference field for the test site (World Magnetic Model). | The estimator uses the simulator's field, not the launch site's. | `gnc/navigation/estimation/src/env.rs` |
 | P2 | Fill in Monarch's per-component mass model (frame, N2, nitrous tank, engine) from CAD. | The optional `monarch()` profile still uses the old frame inertia (6.65 kg m2); the vehicle file says 25.1. The default profile reads the vehicle file, so this only matters once the component model is used. | `vehicles/monarch/flight-software/src/vehicle/profiles/monarch.rs` |
 | P2 | Characterize the flight IMU's noise (Allan variance) and replace the datasheet values. | Filter tuning. | `gnc/navigation/estimation` |
-| P2 | Once eps and Isp are set: wire the new landing guidance into `vehicles/monarch/flight-software` and the sim, run Monte Carlo, then retire LCvx. | LCvx cannot be exact for this vehicle. | `vehicles/monarch/flight-software`, `sim/` |
+| P1 | Time CoP-SOCP on the Jetson. | The flight software waits for each plan while it flies on. The sim assumes 0.8 s for the first search and 0.2 s for each plan; slower solves need new Monte Carlo runs. | `vehicles/monarch/flight-software/src/algorithms/landing.rs`, `sim/RocketSimulation/rust_rocket_sim/src/guidance_delay.rs` |
+| P2 | Decide what flies the ascent, so LCvx can be retired. | CoP-SOCP only plans landings. LCvx still flies the ascent and takes over a descent if CoP-SOCP finds no plan. | `vehicles/monarch/flight-software/src/algorithms/guidance.rs` |
 
 ## Flight software
 

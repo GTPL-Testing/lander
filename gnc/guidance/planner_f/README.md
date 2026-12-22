@@ -35,6 +35,8 @@ let r = guide.reference(t_now).unwrap();   // position, velocity, acceleration, 
   the previous plan stays) or `Locked` (less than `lock_time_s` = 0.6 s to go). It returns an error
   only when there is no plan to fly (bad input, no feasible time of flight, or a first plan that
   failed). It never panics on solver failure.
+- `search_time_of_flight` does the bisection below ahead of the first `update`, which is then one SOCP
+  from a fresh state. Use it when the vehicle keeps flying during the search.
 - First call: bisection on the time of flight (about 11 SOCPs), plus 0.25 s. The absolute touchdown
   time is then fixed and each replan solves over the remaining time.
 - Fallbacks per replan: arrive-in-hover, then without it; then the final time extended by 0.25,
@@ -53,7 +55,8 @@ Isp, thrust 400 to 1000 N, gimbal 15 deg, and wet/dry transverse inertia and lev
 interpolated in mass for eps). Gimbal and throttle slew limits (100 deg/s, 2000 N/s, used by the
 check) are not in the vehicle files yet. Planning limits (`PlanningLimits`) default to
 `params.PlannerConfig`: thrust 440 to 920 N (replans may use 420 to 960 N), gimbal 10 deg, tilt
-20 deg, glide slope 10 deg. Keep these margins.
+20 deg, glide slope 10 deg. Keep these margins. `limits.max_speed` (off by default) limits the speed,
+and `replan_tilt_margin` (0 by default) lets replans tilt further than the first plan.
 
 `eps_override` fixes eps (for a measured value). `PlannerConfig::paper()` is the Python
 `params.py` vehicle (J_t 63.6 kg m^2, L 0.589 m, eps 1.35 m, Isp 180 s, 80 kg) and exists to

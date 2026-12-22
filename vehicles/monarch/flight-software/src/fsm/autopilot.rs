@@ -1,8 +1,9 @@
 use ndarray::Array1;
 use crate::state::{SensorData, ControlLoopState, FlightPhase, STANDARD_GRAVITY_M_S2};
-use crate::algorithms::{Navigator, GuidancePlanner, GuidanceOutcome, Controller};
+use crate::algorithms::{Navigator, GuidanceInput, GuidancePlanner, GuidanceOutcome, Controller, Planner, PoseNode, Trajectory};
 use crate::algorithms::navigator;
-use crate::algorithms::guidance::Lossless;
+use crate::algorithms::guidance::{FlightGuidance, Lossless};
+use crate::algorithms::landing::CopLanding;
 use crate::algorithms::control::MPC;
 use crate::vehicle::{MassProperties, VehicleParameters};
 
@@ -19,6 +20,26 @@ fn advance_sequence(sequence: &[Array1<f64>], nodes: f64) -> Vec<Array1<f64>> {
         .collect()
 }
 
+/// Sink rate after a landing plan ends without a touchdown [m/s] (the paper's simulations use the same).
+/// Above `LANDED_SPEED_M_S`, so the engine is cut by contact with the pad and not by passing the
+/// Landed altitude on the way down.
+const FINAL_SINK_M_S: f64 = 0.3;
+
+/// MPC attitude, body rate and [theta, phi, thrust] references
+/// for a planned pose. No twist about the thrust axis, like `thrust_attitude`. None if degenerate.
+fn pose_reference(pose: &PoseNode) -> Option<(nalgebra::Quaternion<f64>, nalgebra::Vector3<f64>, [f64; 3])> {
+    let attitude = nalgebra::UnitQuaternion::rotation_between(&nalgebra::Vector3::z(), &pose.body_axis)?;
+    let to_body = attitude.inverse();
+    let thrust = to_body * pose.thrust_n;
+    let magnitude = thrust.norm();
+    if !(magnitude > 1.0 && magnitude.is_finite()) {
+        return None;
+    }
+    let theta = thrust.x.atan2(thrust.z);
+    let phi = (thrust.y / magnitude).clamp(-1.0, 1.0).asin();
+    Some((attitude.into_inner(), to_body * pose.body_rate, [theta, phi, magnitude]))
+}
+
 pub struct Autopilot {
     navigator: Box<dyn Navigator>,
     guidance: Box<dyn GuidancePlanner>,
@@ -27,26 +48,26 @@ pub struct Autopilot {
     previous_control: Vec<Array1<f64>>,
     previous_control_time: Option<f64>,
     vehicle_parameters: VehicleParameters,
+    /// Counts phase changes, so guidance can tell a new descent from the last one.
+    phase_id: u32,
+    guidance_pending: bool,
 }
 
 impl Autopilot {
     pub fn new() -> Self {
         let vehicle_parameters = VehicleParameters::default();
-        let mut lossless = Lossless::new();
         let mpc = MPC::new();
-        
-        // Configure default parameters
-        lossless.max_velocity = vehicle_parameters.descent_max_velocity_m_s;
-        
         let previous_control = vec![Array1::from(vec![0.0, 0.0, vehicle_parameters.initial_mass_kg() * STANDARD_GRAVITY_M_S2]); mpc.n_steps];
         
         Self {
             navigator: Box::new(navigator::Navigator::new()),
-            guidance: Box::new(lossless),
+            guidance: Box::new(FlightGuidance::new()),
             controller: Box::new(mpc),
             previous_control,
             previous_control_time: None,
             vehicle_parameters,
+            phase_id: 0,
+            guidance_pending: false,
         }
     }
 
@@ -64,6 +85,8 @@ impl Autopilot {
             previous_control,
             previous_control_time: None,
             vehicle_parameters,
+            phase_id: 0,
+            guidance_pending: false,
         }
     }
 
@@ -80,6 +103,14 @@ impl Autopilot {
             mpc.dry_mass_kg = parameters.dry_mass_kg();
             mpc.mdot_per_newton = guidance_alpha;
         }
+        self.configure_guidance(parameters, guidance_alpha);
+    }
+
+    /// Vehicle limits and mass flow for the built-in planners.
+    pub fn configure_guidance(&mut self, parameters: &VehicleParameters, guidance_alpha: f64) {
+        if let Some(landing) = self.landing_mut() {
+            landing.set_vehicle(parameters, guidance_alpha);
+        }
         if let Some(lossless) = self.lossless_mut() {
             lossless.dry_mass = parameters.dry_mass_kg();
             lossless.lower_thrust_bound = parameters.min_thrust_n();
@@ -90,6 +121,8 @@ impl Autopilot {
     }
 
     pub fn set_flight_phase(&mut self, phase: FlightPhase) {
+        self.phase_id = self.phase_id.wrapping_add(1);
+        self.guidance_pending = false;
         self.controller.set_flight_phase(phase);
     }
 
@@ -138,7 +171,20 @@ impl Autopilot {
     }
 
     pub fn lossless_mut(&mut self) -> Option<&mut Lossless> {
-        (self.guidance.as_mut() as &mut dyn std::any::Any).downcast_mut()
+        let guidance = self.guidance.as_mut() as &mut dyn std::any::Any;
+        if guidance.is::<FlightGuidance>() {
+            return guidance.downcast_mut::<FlightGuidance>().map(|g| &mut g.lossless);
+        }
+        guidance.downcast_mut()
+    }
+
+    pub fn landing_mut(&mut self) -> Option<&mut CopLanding> {
+        (self.guidance.as_mut() as &mut dyn std::any::Any).downcast_mut::<FlightGuidance>().map(|g| &mut g.landing)
+    }
+
+    /// A solve is running and its result has not been picked up.
+    pub fn is_guidance_pending(&self) -> bool {
+        self.guidance_pending
     }
 
     /// Seed the MPC warm start at the current horizon length and discard built-in solver history.
@@ -277,7 +323,7 @@ impl Autopilot {
         nalgebra::UnitQuaternion::from_axis_angle(&axis, angle.min(max_tilt)).into_inner()
     }
 
-    fn generate_mpc_reference(&self, state: &ControlLoopState, trajectory: &rust_lossless::TrajectoryResult, now: f64) -> (Vec<Array1<f64>>, Vec<Array1<f64>>) {
+    fn generate_mpc_reference(&self, state: &ControlLoopState, trajectory: &Trajectory, now: f64) -> (Vec<Array1<f64>>, Vec<Array1<f64>>) {
         let mut xref_traj = Vec::new();
         let mut uref_traj = Vec::new();
         
@@ -290,13 +336,20 @@ impl Autopilot {
             
             let mut interp_p = [0.0; 3];
             let mut interp_v = [0.0; 3];
-            let interp_u;
+            let mut interp_u;
             let mut interp_q = nalgebra::Quaternion::identity();
+            let mut interp_w = nalgebra::Vector3::zeros();
             
             if t_target >= trajectory.time_of_flight_s || trajectory.positions.is_empty() {
                 if let Some(&last_pos) = trajectory.positions.last() {
                     interp_p = last_pos;
                     interp_v = [0.0, 0.0, 0.0];
+                    if trajectory.planner == Planner::CopSocp {
+                        // The plan is over and the vehicle still flies: sink onto the pad instead of
+                        // hovering at the height navigation believes is the pad.
+                        interp_p[2] -= FINAL_SINK_M_S * (t_target - trajectory.time_of_flight_s);
+                        interp_v[2] = -FINAL_SINK_M_S;
+                    }
                     interp_u = [0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2];
                 } else {
                     interp_p = [0.0, 0.0, 0.0];
@@ -343,15 +396,23 @@ impl Autopilot {
                 } else {
                     interp_u = [0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2];
                 }
+
+                if trajectory.poses.len() >= 2 {
+                    let i = base_idx.min(trajectory.poses.len() - 2);
+                    let f = (exact_idx - i as f64).clamp(0.0, 1.0);
+                    if let Some((q, w, u)) = pose_reference(&trajectory.poses[i].lerp(&trajectory.poses[i + 1], f)) {
+                        (interp_q, interp_w, interp_u) = (q, w, u);
+                    }
+                }
             }
 
-            // The guidance thrust direction is followed by tilting the vehicle (attitude reference),
-            // with the gimbal at trim; it used to be discarded (attitude reference always upright).
+            // LCvx plans a point mass: the guidance thrust direction is followed by tilting the vehicle (attitude reference),
+            // with the gimbal at trim. CoP-SOCP plans the attitude, rates and gimbal itself (see above).
             let xref = Array1::from(vec![
                 interp_p[0], interp_p[1], interp_p[2],
                 interp_q.i, interp_q.j, interp_q.k, interp_q.w,
                 interp_v[0], interp_v[1], interp_v[2],
-                0.0, 0.0, 0.0
+                interp_w.x, interp_w.y, interp_w.z
             ]);
             
             let uref = Array1::from(vec![interp_u[0], interp_u[1], interp_u[2]]);
@@ -377,21 +438,31 @@ impl Autopilot {
     }
 
     fn generate_trajectory(&mut self, state: &mut ControlLoopState, target: [f64; 3], max_velocity: f64, name: &str, now: f64) {
-        let current_pos = state.vehicle_state.position;
-        let current_vel = state.vehicle_state.velocity;
-        let propellant_mass = state.mass - state.vehicle_state.dry_mass;
-
-        self.guidance.configure(max_velocity, self.vehicle_parameters.min_thrust_n(), state.vehicle_state.dry_mass);
-
-        match self.guidance.plan(
-            [current_pos.x, current_pos.y, current_pos.z],
-            [current_vel.x, current_vel.y, current_vel.z],
+        let vehicle = &state.vehicle_state;
+        let input = GuidanceInput {
+            time: now,
+            phase: state.flight_phase,
+            phase_id: self.phase_id,
+            position: vehicle.position.into(),
+            velocity: vehicle.velocity.into(),
+            attitude: vehicle.attitude,
+            angular_velocity: vehicle.angular_velocity,
+            mass_kg: state.mass,
+            dry_mass_kg: vehicle.dry_mass,
             target,
-            propellant_mass,
-            now,
-        ) {
-            GuidanceOutcome::Ready { trajectory, planned_at, target: planned_target } if planned_target == target => {
-                let msg = format!("{} trajectory regenerated: {:.2}s flight time", name, trajectory.time_of_flight_s);
+            max_velocity_m_s: max_velocity,
+        };
+        let outcome = self.guidance.plan(&input);
+        self.guidance_pending = matches!(outcome, GuidanceOutcome::Pending);
+
+        match outcome {
+            GuidanceOutcome::Ready { trajectory, planned_at } => {
+                let backup = state.flight_phase == FlightPhase::Descent && trajectory.planner == Planner::Lcvx;
+                let msg = format!(
+                    "{}{} trajectory regenerated by {}: {:.2}s flight time",
+                    if backup { "Warning: CoP-SOCP found no landing. " } else { "" },
+                    name, trajectory.planner, trajectory.time_of_flight_s
+                );
                 state.trajectory_state = Some(trajectory);
                 // The reference starts where the plan started, which is earlier than now when the
                 // planner runs on its own thread.
@@ -399,10 +470,7 @@ impl Autopilot {
                 println!("{}", msg);
                 state.diagnostics_queue.push(msg);
             }
-            GuidanceOutcome::Ready { .. } => {
-                // Planned for the previous phase's target (an asynchronous solve that finished
-                // after a phase change): discard; the next guidance tick plans again.
-            }
+            GuidanceOutcome::Unchanged => {}
             GuidanceOutcome::Pending => {}
             GuidanceOutcome::Failed => {
                 let msg = format!("Warning: {} trajectory regeneration failed; keeping the last trajectory, or holding position if there is none.", name);
@@ -417,14 +485,14 @@ impl Autopilot {
 mod tests {
     use super::*;
 
-    fn trajectory(thrust: [f64; 3]) -> rust_lossless::TrajectoryResult {
-        rust_lossless::TrajectoryResult {
+    fn trajectory(thrust: [f64; 3]) -> Trajectory {
+        Trajectory {
             positions: vec![[0.0, 0.0, 10.0], [1.0, 0.0, 10.0], [2.0, 0.0, 10.0]],
             velocities: vec![[1.0, 0.0, 0.0]; 3],
             masses: vec![70.0; 3],
             thrusts: vec![thrust; 3],
-            sigmas: Vec::new(),
             time_of_flight_s: 10.0,
+            ..Default::default()
         }
     }
 
@@ -443,6 +511,38 @@ mod tests {
         let magnitude = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() * 70.0;
         assert!((uref[0][2] - magnitude).abs() < 1e-9);
         assert_eq!((uref[0][0], uref[0][1]), (0.0, 0.0), "gimbal reference stays at trim");
+    }
+
+    /// Fed to the MPC's own model, a planned pose must give back the planned thrust vector.
+    #[test]
+    fn a_planned_pose_becomes_attitude_rate_and_gimbal_references() {
+        let body_axis = nalgebra::Vector3::new(0.1, -0.05, 1.0).normalize();
+        let pose = PoseNode {
+            body_axis,
+            body_rate: body_axis.cross(&nalgebra::Vector3::new(0.2, 0.1, 0.0)),
+            thrust_n: nalgebra::Vector3::new(120.0, 30.0, 690.0),
+        };
+        let mut plan = trajectory([0.0, 0.0, 9.81]);
+        plan.poses = vec![pose; 3];
+        let (xref, uref) = Autopilot::new().generate_mpc_reference(&ControlLoopState::default(), &plan, 0.0);
+        let q = nalgebra::UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(xref[0][6], xref[0][3], xref[0][4], xref[0][5]));
+        assert!((q * nalgebra::Vector3::z() - body_axis).norm() < 1e-9);
+        let rate = q * nalgebra::Vector3::new(xref[0][10], xref[0][11], xref[0][12]);
+        assert!((rate - pose.body_rate).norm() < 1e-9);
+        let (theta, phi, thrust) = (uref[0][0], uref[0][1], uref[0][2]);
+        let body = nalgebra::Vector3::new(theta.sin() * phi.cos(), phi.sin(), theta.cos() * phi.cos());
+        assert!((q * body * thrust - pose.thrust_n).norm() < 1e-9);
+    }
+
+    #[test]
+    fn a_landing_plan_that_ran_out_sinks_onto_the_pad() {
+        let mut plan = trajectory([0.0, 0.0, 9.81]);
+        plan.planner = Planner::CopSocp;
+        let state = ControlLoopState::default();
+        let (xref, _) = Autopilot::new().generate_mpc_reference(&state, &plan, plan.time_of_flight_s + 1.0);
+        assert!((xref[0][2] - (10.0 - FINAL_SINK_M_S)).abs() < 1e-9);
+        assert_eq!(xref[0][9], -FINAL_SINK_M_S);
+        assert!(FINAL_SINK_M_S > crate::state::LANDED_SPEED_M_S);
     }
 
     #[test]

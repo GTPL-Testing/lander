@@ -1,6 +1,6 @@
 use Lander::actuators::{ActuatorCommand, ActuatorSink, LoggingActuatorSink};
 use Lander::algorithms::control::MPC;
-use Lander::algorithms::guidance::{AsyncGuidance, Lossless};
+use Lander::algorithms::guidance::{AsyncGuidance, FlightGuidance};
 use Lander::algorithms::navigator::Navigator;
 use Lander::fsm::FlightStateMachine;
 use Lander::timing::LoopTimer;
@@ -101,10 +101,10 @@ fn main() {
     println!("Lander Flight State Machine Starting...");
     println!("Interactive console commands: 'arm', 'disarm', 'launch', 'abort'");
     
-    // Guidance (LCvx) solves on its own thread so a slow solve never stalls the 500 Hz loop.
+    // Guidance (LCvx up, CoP-SOCP down) solves on its own thread so a slow solve never stalls the 500 Hz loop.
     let mut fsm = FlightStateMachine::new_with_algorithms(
         Box::new(Navigator::new()),
-        Box::new(AsyncGuidance::new(Lossless::new())),
+        Box::new(AsyncGuidance::new(FlightGuidance::new())),
         Box::new(MPC::new()),
     );
     fsm.initialize();
