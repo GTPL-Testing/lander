@@ -14,6 +14,7 @@ pub struct Config {
     pub hover_position_m: [f64; 3],
     pub ascent_margin_m: f64,
     pub landing_position_m: [f64; 3],
+    pub landing_speed_mps: f64,
     pub log_path: String,
     pub vehicle: Vehicle,
 }
@@ -31,6 +32,8 @@ pub struct Vehicle {
     /// [ESC fraction, combined thrust in N], interpolated linearly.
     pub thrust_curve: Vec<[f64; 2]>,
     pub gimbal_limit_deg: f64,
+    /// How fast the firmware lets the throttle move, in full ranges per second.
+    pub max_throttle_rate_per_s: f64,
     /// Zero for an electric prototype with constant mass.
     pub fuel_burn_kg_per_ns: f64,
     pub mpc_budget_ms: u64,
@@ -76,6 +79,10 @@ impl Config {
             config.ascent_margin_m.is_finite() && (0.0..=0.5).contains(&config.ascent_margin_m),
             "ascent margin must be 0..0.5 m"
         );
+        ensure!(
+            config.landing_speed_mps.is_finite() && (0.05..=2.0).contains(&config.landing_speed_mps),
+            "landing speed must be 0.05..2 m/s"
+        );
         config.vehicle.validate()?;
         Ok(config)
     }
@@ -112,6 +119,10 @@ impl Vehicle {
                 && self.gimbal_limit_deg > 0.0
                 && self.gimbal_limit_deg <= 15.0,
             "gimbal limit must be in (0,15] degrees"
+        );
+        ensure!(
+            self.max_throttle_rate_per_s.is_finite() && self.max_throttle_rate_per_s > 0.0,
+            "invalid throttle rate limit"
         );
         ensure!(
             self.fuel_burn_kg_per_ns.is_finite() && self.fuel_burn_kg_per_ns >= 0.0,

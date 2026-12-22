@@ -1,195 +1,169 @@
-//! Monoprop's ground-side hover/land loop, for the `--plant monoprop` sim.
+//! Everything that flies Monoprop, for the `--plant monoprop` sim: the firmware's own flight state
+//! machine (`FlightCore`, which runs on the Teensy) and the laptop's own MPC and target logic
+//! (`ground_control`). Only the radio and the sensors are replaced.
 //!
-//! The monoprop-sim branch called `GroundControl::MonopropController` from a `sim-lib` branch of
-//! monoprop-flight-software that never landed. In this repo `vehicles/monoprop/ground-control` is a binary with
-//! the loop inline in `main.rs`, so this module carries the same loop as a library type: MPC from
-//! the shared `MPC` crate, integral action on the position reference, an exponential filter on the
-//! command, and the 2 s thrust ramp-down once the land altitude is reached. Delete it once
-//! GroundControl exposes the loop as a library.
+//! - Navigation is the true state, so a failed flight here is a GNC failure, not an avionics one.
+//! - The radio and the solver are a fixed delay, [`LINK_DELAY_S`]. The MPC's real time budget is
+//!   lifted so that a run gives the same answer on a busy computer as on an idle one.
+//! - The firmware has no height sensor today, so on the real vehicle the Standard mission cannot
+//!   launch and Descent never declares Landed. The sim says height is trusted, to fly the whole
+//!   mission.
 
-use MPC::mpc_crate::{OpEnSolveWithPlant, PlantModel};
-use ndarray::{Array1, Array2, Axis};
-use optimization_engine::panoc::PANOCCache;
+use crate::monoprop::Monoprop;
+use ground_control::{
+    config::Config,
+    mpc_crate::{Mpc, N, setpoint},
+    protocol::Sample,
+    station::Station,
+};
+use monoprop_common::{ActuatorCommand, FlightPhase, ImuData, LegacyGroundCommand, SensorData, TelemetryFrame, VehicleState};
+use monoprop_flight_core::{
+    config::CONFIG,
+    controller::SafetyController,
+    orchestrator::FlightCore,
+    scheduler::Scheduler,
+    traits::{GuidancePlanner, Navigator},
+};
+use std::time::Instant;
 
-/// The vehicle as the MPC model sees it.
-#[derive(Debug, Clone, Copy)]
-pub struct VehicleParams {
-    pub mass: f64,
-    pub ixx: f64,
-    pub iyy: f64,
-    pub izz: f64,
-    pub gimbal_arm: f64,
-    pub thrust_min: f64,
-    pub thrust_max: f64,
-    pub gimbal_limit: f64,
+const GROUND_TOML: &str = include_str!("../../../../vehicles/monoprop/ground-control/ground.toml");
+
+/// Telemetry sample taken to its command reaching the vehicle [s]: the 30 ms solver budget in
+/// ground.toml. TODO: measure the radio's share.
+pub const LINK_DELAY_S: f64 = 0.03;
+
+/// Hands the firmware the true state in place of its estimator.
+struct TruthNavigator(VehicleState);
+
+impl Navigator for TruthNavigator {
+    fn update(&mut self, _: &SensorData, _: f32, _: bool) -> Option<VehicleState> {
+        Some(self.0)
+    }
+    fn is_ready(&self) -> bool {
+        true
+    }
 }
 
-/// Same fields as `Common::DroneTelemetry` (legacy/Monoprop/Common).
-#[derive(Debug, Clone, Copy)]
-pub struct DroneTelemetry {
-    pub timestamp_us: u64,
-    /// Body to world, [x, y, z, w].
-    pub orientation: [f32; 4],
-    pub position: [f32; 3],
-    pub velocity: [f32; 3],
-    pub angular_vel: [f32; 3],
-}
-
-/// Same fields as `Common::GroundCommand`, without the sequence id.
-#[derive(Debug, Clone, Copy)]
-pub struct GroundCommand {
-    pub thrust_seq: [f32; HORIZON],
-    pub gimbal_theta_seq: [f32; HORIZON],
-    pub gimbal_phi_seq: [f32; HORIZON],
-}
-
-const HORIZON: usize = 10;
-const N_STATE: usize = 13;
-const N_INPUT: usize = 3;
-/// MPC prediction step [s].
-const MPC_DT: f64 = 0.1;
-/// Integral gains on the x, y, z reference (ground-control main.rs).
-const KI: [f64; 3] = [0.01, 0.01, 0.2];
-/// Weight on the newest solution in the command filter.
-const FILTER_ALPHA: f64 = 0.4;
-/// Thrust ramps from the MPC command to zero over this long once landed [s].
-const LAND_RAMP_S: f64 = 2.0;
-/// The landing target moves down at this rate instead of stepping to `land_alt` [m/s].
-const LAND_DESCENT_RATE: f64 = 0.3;
+/// The laptop does the guidance, as on the real vehicle.
+struct NoGuidance;
+impl GuidancePlanner for NoGuidance {}
 
 pub struct MonopropController {
-    pub params: VehicleParams,
-    pub hover_alt: f64,
-    pub land_alt: f64,
-    pub landing_complete: bool,
-    active: bool,
-    landing: bool,
-    landing_ramp_start: Option<f64>,
-    /// Height of the moving landing target, set from the vehicle's height at the first landing step.
-    landing_target_z: Option<f64>,
-    integral: [f64; 3],
-    u_warm: Array2<f64>,
-    u_prev: Option<Array2<f64>>,
-    q: Array2<f64>,
-    r: Array2<f64>,
-    qn: Array2<f64>,
-    smoothing_weight: Array1<f64>,
-    panoc_cache: PANOCCache,
+    core: FlightCore<TruthNavigator, NoGuidance, SafetyController>,
+    pub config: Config,
+    station: Station,
+    solver: Mpc,
+    solver_generation: u64,
+    next_solve_us: u64,
+    in_transit: Option<(u64, LegacyGroundCommand)>,
+    sequence: u32,
+}
+
+pub fn ground_config() -> Config {
+    let mut config: Config = toml::from_str(GROUND_TOML).expect("ground.toml is invalid");
+    // Wall-clock limit: the iteration limit stops the solver instead (see the module notes).
+    config.vehicle.mpc_budget_ms = 10_000;
+    config
 }
 
 impl MonopropController {
-    pub fn new(params: VehicleParams) -> Self {
-        let mut u_warm = Array2::<f64>::zeros((HORIZON, N_INPUT));
-        u_warm.column_mut(2).fill(params.mass * vehicle::G0);
-        let diag = |v: [f64; N_STATE]| Array2::from_diag(&Array1::from(v.to_vec()));
-        Self {
-            params,
-            hover_alt: 1.0,
-            land_alt: 0.07,
-            landing_complete: false,
-            active: false,
-            landing: false,
-            landing_ramp_start: None,
-            landing_target_z: None,
-            integral: [0.0; 3],
-            u_warm,
-            u_prev: None,
-            // Weights from vehicles/monoprop/ground-control/src/main.rs
-            q: diag([20.0, 20.0, 200.0, 0.0, 0.0, 0.0, 0.0, 3.0, 3.0, 1.0, 1.0, 1.0, 1.0]),
-            r: Array2::zeros((N_INPUT, N_INPUT)),
-            qn: diag([200.0, 200.0, 5000.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 5.0, 5.0, 5.0]),
-            smoothing_weight: Array1::from(vec![1500.0, 1500.0, 0.02]),
-            panoc_cache: PANOCCache::new(HORIZON * N_INPUT, 1e-4, 20),
-        }
-    }
-
-    /// The operator's `go`: hover at `hover_alt`.
-    pub fn go(&mut self) {
-        self.active = true;
-        self.landing = false;
-        self.integral = [0.0; 3];
-    }
-
-    /// The operator's `land`: descend to `land_alt`, then ramp thrust to zero.
-    pub fn land(&mut self) {
-        self.active = true;
-        self.landing = true;
-        self.landing_target_z = None;
-        self.integral = [0.0; 3];
-    }
-
-    /// One control cycle. `period` is the time since the last call [s].
-    pub fn step(&mut self, telem: &DroneTelemetry, period: f64) -> Option<GroundCommand> {
-        if !self.active || self.landing_complete {
-            return None;
-        }
-        let mut x = Array1::<f64>::zeros(N_STATE);
-        for i in 0..3 {
-            x[i] = telem.position[i] as f64;
-            x[7 + i] = telem.velocity[i] as f64;
-            x[10 + i] = telem.angular_vel[i] as f64;
-        }
-        for i in 0..4 {
-            x[3 + i] = telem.orientation[i] as f64;
-        }
-
-        let z_target = if self.landing {
-            let z = self.landing_target_z.get_or_insert(x[2]);
-            *z = (*z - LAND_DESCENT_RATE * period).max(self.land_alt);
-            *z
-        } else {
-            self.hover_alt
-        };
-        let target = [0.0, 0.0, z_target];
-        let mut xref = Array1::<f64>::zeros(N_STATE);
-        xref[6] = 1.0;
-        for i in 0..3 {
-            self.integral[i] += (target[i] - x[i]) * period;
-            xref[i] = target[i] + KI[i] * self.integral[i];
-        }
-        let xref_traj = vec![xref; HORIZON + 1];
-
-        let p = self.params;
-        let moi = Array2::from_diag(&Array1::from(vec![p.ixx, p.iyy, p.izz]));
-        let u_seq: Vec<Array1<f64>> = self.u_warm.axis_iter(Axis(0)).map(|row| row.to_owned()).collect();
-        // The monoprop's own model: electric, so no mass loss, and its own gimbal arm. (OpEnSolve
-        // would predict with the full-scale hybrid's dry mass, lever arm and mass flow.)
-        let plant = PlantModel {
-            mass_kg: p.mass,
-            dry_mass_kg: p.mass,
-            moi,
-            thrust_arm_m: p.gimbal_arm,
-            mdot_per_newton: 0.0,
-            gravity: vehicle::G0,
-        };
-        let (_, u_new, _) = OpEnSolveWithPlant(
-            &x, &u_seq, &xref_traj, &self.q, &self.r, &self.qn, &self.smoothing_weight,
-            &mut self.panoc_cache, &plant, p.thrust_min, p.thrust_max, p.gimbal_limit, MPC_DT, None,
+    pub fn new() -> Self {
+        let config = ground_config();
+        let scheduler = Scheduler::new(
+            CONFIG.imu_rate_hz as f32,
+            CONFIG.control_guidance_rate_hz as f32,
+            CONFIG.control_rate_hz as f32,
         );
-        self.u_warm = u_new.clone();
-        let u = match &self.u_prev {
-            Some(prev) => FILTER_ALPHA * &u_new + (1.0 - FILTER_ALPHA) * prev,
-            None => u_new,
-        };
-        self.u_prev = Some(u.clone());
+        let mut core = FlightCore::new(scheduler, TruthNavigator(VehicleState::default()), NoGuidance, SafetyController);
+        core.set_height_source_ok(true);
+        Self {
+            core,
+            solver: Mpc::new(config.vehicle.clone()),
+            station: Station::default(),
+            config,
+            solver_generation: 0,
+            next_solve_us: 0,
+            in_transit: None,
+            sequence: 0,
+        }
+    }
 
-        let mut scale = 1.0;
-        if self.landing && telem.position[2] as f64 <= self.land_alt + 0.02 {
-            let now = telem.timestamp_us as f64 * 1e-6;
-            let start = *self.landing_ramp_start.get_or_insert(now);
-            scale = (1.0 - (now - start) / LAND_RAMP_S).max(0.0);
-            if scale == 0.0 {
-                self.landing_complete = true;
-                self.active = false;
+    pub fn phase(&self) -> FlightPhase {
+        self.core.state().flight_phase
+    }
+
+    pub fn terminated(&self) -> Option<String> {
+        self.core.state().termination_reason.map(|reason| format!("{reason:?}"))
+    }
+
+    /// Where the ground station is steering to.
+    pub fn target(&self) -> [f64; 3] {
+        self.station.setpoint(&self.config)
+    }
+
+    /// The operator's `ready`, `arm`, `launch`. `throttle` is what the motors already run at: zero
+    /// on the pad, hover for a start in the air.
+    pub fn launch(&mut self, now_us: u64, throttle: f32) {
+        self.core.ready(now_us).expect("ready refused");
+        self.core.arm(now_us).expect("arm refused");
+        self.core.launch(now_us).expect("launch refused");
+        self.core.state_mut().last_command.thrust_norm = throttle;
+    }
+
+    /// The operator's `land`.
+    pub fn land(&mut self, now_us: u64) {
+        let _ = self.core.land(now_us);
+    }
+
+    /// One 100 Hz firmware tick, and the ground station's work when it is due. Returns what the
+    /// firmware sends to the motors and servos.
+    pub fn step(&mut self, body: &Monoprop, now_us: u64) -> ActuatorCommand {
+        let f = |v: nalgebra::Vector3<f64>| [v.x as f32, v.y as f32, v.z as f32];
+        let q = body.attitude.quaternion();
+        let state = VehicleState {
+            position_m: f(body.reported_position()),
+            velocity_mps: f(body.velocity),
+            attitude_quat: [q.w as f32, q.i as f32, q.j as f32, q.k as f32],
+            angular_velocity_rps: f(body.ang_vel),
+            ..VehicleState::default()
+        };
+        self.core.navigator_mut().0 = state;
+
+        if let Some((arrival, command)) = self.in_transit
+            && now_us >= arrival
+        {
+            self.in_transit = None;
+            let _ = self.core.set_mpc_sequence(command.to_default_mpc_sequence(now_us));
+        }
+        let sensor_data = SensorData {
+            timestamp_us: now_us,
+            imu_data: Some(ImuData::default()), // only its presence matters: navigation is the truth
+            lidar_range_m: Some(state.position_m[2]),
+            ..SensorData::default()
+        };
+        let out = self.core.step(sensor_data);
+
+        let frame = TelemetryFrame { phase: out.phase, link_ok: true, sensor_data, vehicle_state: state, actuator_command: out.actuator_command, ..Default::default() };
+        self.station.accept(Sample { nav: frame.as_legacy(), modern: Some(frame), received: Instant::now() });
+        if out.phase.is_flying() && now_us >= self.next_solve_us && self.in_transit.is_none() {
+            self.next_solve_us = now_us + (1e6 / self.config.control_rate_hz) as u64;
+            // The ground station starts a fresh solver whenever the flight phase changes
+            if self.solver_generation != self.station.generation {
+                self.solver = Mpc::new(self.config.vehicle.clone());
+                self.solver_generation = self.station.generation;
+            }
+            let sample = self.station.latest.as_ref().expect("a sample was just accepted");
+            self.solver.set_throttle(Some(out.actuator_command.thrust_norm as f64));
+            let weight = [self.config.vehicle.mass_kg * vehicle::G0; N];
+            match self.solver.solve(&sample.state(), &setpoint(self.target()), &weight, now_us) {
+                Ok(mut solution) => {
+                    solution.command.seq_id = self.sequence;
+                    self.sequence += 1;
+                    self.in_transit = Some((now_us + (LINK_DELAY_S * 1e6) as u64, solution.command));
+                }
+                Err(error) => eprintln!("Monoprop MPC: {error}"),
             }
         }
-        let column = |j: usize, k: f64| -> [f32; HORIZON] {
-            std::array::from_fn(|i| (u[[i, j]] * k) as f32)
-        };
-        Some(GroundCommand {
-            gimbal_theta_seq: column(0, 1.0),
-            gimbal_phi_seq: column(1, 1.0),
-            thrust_seq: column(2, scale),
-        })
+        out.actuator_command
     }
 }

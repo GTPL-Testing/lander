@@ -92,7 +92,8 @@ USAGE: cargo run --release -- [OPTIONS]
 
 Plant:
   --plant hybrid       N2O/fuel-grain hybrid lander flying vehicles/monarch/flight-software's FSM (default)
-  --plant monoprop     Monoprop electric test vehicle flying the ground-side MPC loop
+  --plant monoprop     Monoprop electric test vehicle flown by its own firmware and
+                       ground-control code
                        (--vehicle monoprop is accepted too)
 
 Hybrid run options:
@@ -250,7 +251,7 @@ fn run_monoprop_flight(headless: bool) {
         let rec = rerun::RecordingStreamBuilder::new("monoprop_sim")
             .connect_grpc()
             .expect("Failed to connect to the Rerun viewer (start it first, or pass --headless)");
-        monoprop_viz::log_model(&rec, &p, sim.controller.hover_alt).expect("Rerun logging failed");
+        monoprop_viz::log_model(&rec, &p, sim.controller.config.hover_position_m[2]).expect("Rerun logging failed");
         rec
     });
 
@@ -276,5 +277,5 @@ fn run_monoprop_flight(headless: bool) {
     if let Some(rec) = &rec {
         let _ = monoprop_viz::log_state(rec, &sim, &mut prop_angle);
     }
-    println!("Outcome: {:?}\n{:#?}", sim.outcome.unwrap(), batch::grade(&sim));
+    println!("Outcome: {:?}\n{:#?}", sim.outcome.clone().unwrap(), batch::grade(&sim));
 }

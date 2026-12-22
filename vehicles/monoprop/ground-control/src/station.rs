@@ -10,6 +10,8 @@ pub struct Station {
     pub lossless_enabled: bool,
     pub awaiting_phase: bool,
     pub generation: u64,
+    /// Time and height at which the current descent began.
+    descent_start: Option<(u64, f64)>,
 }
 
 impl Station {
@@ -26,6 +28,7 @@ impl Station {
     pub fn reset(&mut self) {
         self.stop();
         self.latest = None;
+        self.descent_start = None;
     }
 
     pub fn accept(&mut self, sample: Sample) -> bool {
@@ -44,6 +47,12 @@ impl Station {
                 self.invalidate();
             }
         }
+        self.descent_start = match sample.phase() {
+            Some(FlightPhase::Descent) => self
+                .descent_start
+                .or(Some((sample.nav.timestamp_us, sample.nav.position[2] as f64))),
+            _ => None,
+        };
         self.latest = Some(sample);
         true
     }
@@ -82,6 +91,17 @@ impl Station {
             }
             target
         }
+    }
+
+    /// Where the MPC steers when there is no Lossless plan. In Descent the height moves down from
+    /// where the descent began at `landing_speed_mps`, instead of jumping to the pad.
+    pub fn setpoint(&self, config: &Config) -> [f64; 3] {
+        let mut target = self.target(config);
+        if let (Some((start_us, height)), Some(sample)) = (self.descent_start, &self.latest) {
+            let elapsed_s = sample.nav.timestamp_us.saturating_sub(start_us) as f64 * 1e-6;
+            target[2] = target[2].max(height - config.landing_speed_mps * elapsed_s);
+        }
+        target
     }
 
     pub fn can_transmit(

@@ -25,6 +25,8 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P0 | Change the Wi-Fi password the ESP32 bridge uses. | The old one is in git history, and history was not rewritten. The new one goes in the git-ignored secrets file. | `vehicles/monoprop/firmware/esp32-bridge` |
 | P0 | Run the firmware bench checks before the next tethered test. | Link-loss behaviour, throttle limits, kill latch, panic handler and watchdog all changed. | `vehicles/monoprop/firmware/README.md` |
 | P1 | Tune the link-loss fallback on the tether (throttle to 85% then cut after 6 s). | The numbers are first guesses. | `vehicles/monoprop/firmware/flight-core` |
+| P0 | Update ground control before the next tethered flight (new `ground.toml` keys `landing_speed_mps`, `max_throttle_rate_per_s`). | In the sim the old version bounced 0.3 m at hover and landed at 2.6 m/s: its MPC did not know the firmware limits how fast the throttle moves, and it was given the pad as a sudden target. | `vehicles/monoprop/ground-control` |
+| P1 | Start within half a meter of the hover point, or retune the lateral MPC weights. | In the sim, being 0.7 m to 1 m off to the side makes the MPC tilt past 30 deg, and the firmware then cuts the motors. | `vehicles/monoprop/ground-control/src/mpc_crate.rs` |
 | P1 | Expect only the tethered hover mission to launch while the lidar is off. | The launch gate needs a height source. | `vehicles/monoprop/firmware/flight-core` |
 
 ## Propulsion

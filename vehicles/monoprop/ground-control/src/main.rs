@@ -34,7 +34,10 @@ Solves run without transmission until 'mpc on' and confirmed flying telemetry.";
 struct Job {
     generation: u64,
     sample: Sample,
+    /// Where Lossless plans to.
     target: [f64; 3],
+    /// Where the MPC steers without a plan.
+    setpoint: [f64; 3],
     plan: Option<Arc<Plan>>,
     preview: bool,
 }
@@ -150,7 +153,10 @@ fn main() -> Result<()> {
                 .as_ref()
                 .filter(|p| p.active_at(job.sample.nav.timestamp_us))
                 .map(|p| p.references(job.sample.nav.timestamp_us, &model))
-                .unwrap_or_else(|| (setpoint(job.target), [model.mass_kg * vehicle::G0; N]));
+                .unwrap_or_else(|| (setpoint(job.setpoint), [model.mass_kg * vehicle::G0; N]));
+            solver.set_throttle(
+                job.sample.modern.map(|t| t.actuator_command.thrust_norm as f64),
+            );
             let result = solver.solve(
                 &job.sample.state(),
                 &refs,
@@ -501,6 +507,7 @@ fn make_job(station: &Station, config: &Config, plan: Option<Arc<Plan>>, preview
         generation: station.generation,
         sample: station.latest.as_ref().unwrap().clone(),
         target: station.target(config),
+        setpoint: station.setpoint(config),
         plan,
         preview,
     }
