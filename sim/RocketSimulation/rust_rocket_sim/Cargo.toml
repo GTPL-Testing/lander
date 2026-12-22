@@ -27,3 +27,10 @@ rayon = "1.12.0"
 vehicle.workspace = true
 # Ground-station wire protocol, used by the `--ground-station` run mode.
 gs-protocol.workspace = true
+# Monoprop's own code, flown by `--plant monoprop`: the Teensy's flight state machine and wire types,
+# and the laptop's MPC.
+GroundControl = { path = "../../../vehicles/monoprop/ground-control" }
+monoprop-common = { path = "../../../vehicles/monoprop/firmware/common" }
+monoprop-flight-core = { path = "../../../vehicles/monoprop/firmware/flight-core" }
+toml.workspace = true
+serde_json.workspace = true

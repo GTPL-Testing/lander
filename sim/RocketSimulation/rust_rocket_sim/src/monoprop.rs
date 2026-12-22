@@ -2,7 +2,6 @@
 //! Constant mass, thrust from a propeller with motor lag, gimbal with angle and rate limits.
 //! World frame is z-up; body z points from the motor up through the top ring.
 
-use crate::monoprop_controller::VehicleParams;
 use nalgebra::{Matrix3, UnitQuaternion, Vector3};
 
 const G: f64 = vehicle::G0;
@@ -24,7 +23,7 @@ pub struct MonopropParams {
     pub yaw_torque_per_thrust: f64,
     pub drag_area: f64,        // Cd * A, m^2
     /// Height the flight computer reports while standing on the pad.
-    /// shortcut: 0.07 m is inferred from GroundControl's `land_alt`; set it from the real position sensor.
+    /// shortcut: 0.05 m, just under the 0.07 m at which the firmware calls it landed. Set it from the real sensor.
     pub reported_z_on_pad: f64,
     // Geometry for the 3D view (m)
     pub frame_height: f64,     // cage height, base plate up to the top ring
@@ -53,29 +52,10 @@ impl Default for MonopropParams {
             gimbal_rate: 6.0,
             yaw_torque_per_thrust: 0.0,
             drag_area: 0.02,
-            reported_z_on_pad: 0.07,
+            reported_z_on_pad: 0.05,
             frame_height: height,
             ring_radius: radius,
             leg_span: 0.30,
-        }
-    }
-}
-
-impl MonopropParams {
-    /// The vehicle as the controller's MPC model sees it: mass, thrust range and gimbal limit from
-    /// vehicles/monoprop/vehicle.toml, like the flight software. The file has no inertia or gimbal arm yet,
-    /// so those come from this plant.
-    pub fn mpc_params(&self) -> VehicleParams {
-        let v = vehicle::monoprop();
-        VehicleParams {
-            mass: v.mass.wet_kg,
-            ixx: self.moi.x,
-            iyy: self.moi.y,
-            izz: self.moi.z,
-            gimbal_arm: v.tvc.lever_arm_wet_m.unwrap_or(self.gimbal_arm),
-            thrust_min: v.propulsion.min_thrust_n,
-            thrust_max: v.propulsion.max_thrust_n,
-            gimbal_limit: v.tvc.max_gimbal_rad(),
         }
     }
 }
@@ -111,7 +91,7 @@ impl Monoprop {
         }
     }
 
-    /// Thrust direction in body frame; same theta/phi convention as `mpc_crate::dynamics`
+    /// Thrust direction in body frame; same theta/phi convention as `ground_control::mpc_crate::dynamics`
     pub fn thrust_dir(&self) -> Vector3<f64> {
         let (th, ph) = self.gimbal;
         Vector3::new(th.sin() * ph.cos(), ph.sin(), th.cos() * ph.cos())

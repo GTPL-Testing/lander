@@ -9991,10 +9991,13 @@ dependencies = [
 name = "rust_rocket_sim"
 version = "0.1.0"
 dependencies = [
+ "GroundControl",
  "Lander",
  "MPC",
  "csv",
  "gs-protocol",
+ "monoprop-common",
+ "monoprop-flight-core",
  "nalgebra",
  "ndarray 0.15.6",
  "ndarray-linalg",
@@ -10006,6 +10009,8 @@ dependencies = [
  "rerun",
  "rust_lossless",
  "serde",
+ "serde_json",
+ "toml",
  "vehicle",
 ]
 

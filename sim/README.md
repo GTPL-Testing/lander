@@ -5,7 +5,7 @@ flies for real. There is one live crate:
 
 | Path | What it is | Status |
 |---|---|---|
-| `RocketSimulation/rust_rocket_sim/` | Rust 6-DOF sim. Flies the full-scale hybrid lander with `vehicles/monarch/flight-software`'s flight state machine in the loop, or the Monoprop electric test vehicle with the ground-side MPC loop. Live 3D view in Rerun, CSV and MCAP logs, a ground-station mode. | Live |
+| `RocketSimulation/rust_rocket_sim/` | Rust 6-DOF sim. Flies the full-scale hybrid lander with `vehicles/monarch/flight-software`'s flight state machine in the loop, or the Monoprop electric test vehicle with its own firmware state machine and ground-control MPC. Live 3D view in Rerun, CSV and MCAP logs, a ground-station mode. | Live |
 | `../legacy/sim/DynamicsModel/` | Older Python / MATLAB models (1D fuel sim, the "FHL" 6-DOF + MPC model) | Archived, not built |
 | `../legacy/sim/SampleData/` | Old monocopter CSV runs from the MATLAB model | Archived |
 
@@ -81,7 +81,7 @@ Files written into the working directory (all git-ignored):
 | `--batch <starts.csv>` | Many headless flights in parallel, graded into `batch_results.csv`. |
 
 A start file has a header row and one start per row, as `x,y,z` or `x,y,z,vx,vy,vz` (meters,
-m/s). A `z` of 0 means on the pad. Heights are what the flight computer reports: about 0.07 m
+m/s). A `z` of 0 means on the pad. Heights are what the flight computer reports: 0.05 m
 standing on the pad.
 
 ```csv
@@ -90,7 +90,7 @@ x,y,z
 0.5,0,1
 ```
 
-A single flight climbs to a 1 m hover, gets the land command at t = 10 s, and lands. Each flight
+A single flight launches at t = 1 s, climbs to a 1 m hover, gets the land command at t = 10 s, and lands. Each flight
 is graded on touchdown distance and speed, max tilt, hover RMS error, flight time and peak thrust.
 
 ## The plants
@@ -124,18 +124,19 @@ when its numbers change, update that file.
 
 ### Monoprop (`monoprop.rs`, `monoprop_controller.rs`, `monoprop_sim.rs`)
 
-A 1 kg electric vehicle with a first-order thrust lag and a rate-limited gimbal. The controller is
-`monoprop_controller.rs`, a library copy of the hover/land loop in `vehicles/monoprop/ground-control/src/main.rs`
-(same MPC weights, integral action and land ramp). It reads mass, thrust range and gimbal limit
-from `vehicles/monoprop/vehicle.toml`, as the flight software does. The controller gets the true state, so a
-failed flight here is a GNC problem, not an avionics one.
+A 1 kg electric vehicle with a first-order thrust lag and a rate-limited gimbal, flown by its own
+code: the Teensy's flight state machine and actuator limits (`vehicles/monoprop/firmware/flight-core`)
+and the laptop's MPC and targets (`vehicles/monoprop/ground-control`), with 30 ms from a telemetry
+sample to its command arriving. Two things are not real: navigation is the true state, so a failed
+flight here is a GNC problem and not an avionics one; and the sim says the height sensor is trusted,
+because without one the firmware refuses the hover-and-land mission.
 
 ### What comes from where
 
 The flight software's own parameters (masses, thrust limits, the MPC's lever arm) live in
 `vehicles/monarch/flight-software` and `gnc/`. The sim only supplies what the flight computer would see: sensor data.
-Where the sim itself stands in for the flight side (the held command before the first FSM output,
-the Monoprop controller's model), it reads `vehicle/*.toml`.
+Where the sim itself stands in for the flight side (the held command before the first FSM output),
+it reads `vehicles/*/vehicle.toml`.
 
 ## Status (2026-12-21)
 
@@ -143,9 +144,8 @@ the Monoprop controller's model), it reads `vehicle/*.toml`.
   all 200 flights end in a soft landing, typically 0.3 m from the pad after 27 s. Reproduce with
   `--monte-carlo 200` (about 6 minutes on a laptop). Wind is off by default, and the flight computer
   starts from the true state, so this does not cover gusts or a bad alignment on the pad.
-- Monoprop hovers within 2 cm, but lands at about 2 m/s, which the grader calls a hard touchdown.
-  The land command steps the target from 1 m to 0.07 m, and the MPC descends fast. The real
-  ground-control loop does the same thing.
+- Monoprop launches, hovers 2 cm below its 1 m target and lands at 0.4 m/s. If it is 0.7 m to 1 m or
+  more to the side of its target, the MPC tilts it past 30 deg and the firmware cuts the motors.
 - Contact is a rigid, high-friction pad. There are no legs, bounce or tip-over.
 
 ## Code map

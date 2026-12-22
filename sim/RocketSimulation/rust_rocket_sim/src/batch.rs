@@ -8,7 +8,7 @@ use nalgebra::Vector3;
 use rayon::prelude::*;
 use std::error::Error;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Metrics {
     pub outcome: Outcome,
     pub touchdown_xy_err: f64, // m from the pad (0, 0); NaN if it never touched down
@@ -20,14 +20,14 @@ pub struct Metrics {
 }
 
 pub fn grade(sim: &MonopropSim) -> Metrics {
-    let target = Vector3::new(0.0, 0.0, sim.controller.hover_alt);
+    let target = Vector3::from(sim.controller.config.hover_position_m);
     let hover: Vec<f64> = sim.log.iter()
         .filter(|s| s.t > sim.land_time - 3.0 && s.t <= sim.land_time)
         .map(|s| (s.pos - target).norm_squared())
         .collect();
     let (td_xy, td_vz) = sim.touchdown.map_or((f64::NAN, f64::NAN), |(_, p, vz)| (p.xy().norm(), vz));
     Metrics {
-        outcome: sim.outcome.unwrap_or(Outcome::Timeout),
+        outcome: sim.outcome.clone().unwrap_or(Outcome::Timeout),
         touchdown_xy_err: td_xy,
         touchdown_vz: td_vz,
         max_tilt_deg: sim.log.iter().map(|s| s.tilt).fold(0.0, f64::max).to_degrees(),
@@ -77,9 +77,10 @@ pub fn run(starts_csv: &str) -> Result<(), Box<dyn Error>> {
     let mut landed = 0;
     for ((pos, vel), m) in starts.iter().zip(&results) {
         landed += (m.outcome == Outcome::Landed) as usize;
-        let outcome = match m.outcome {
+        let outcome = match &m.outcome {
             Outcome::Landed => "landed".to_string(),
             Outcome::Crashed(why) => format!("crashed: {why}"),
+            Outcome::Terminated(why) => format!("terminated: {why}"),
             Outcome::Timeout => "timeout".to_string(),
         };
         let nums = [pos.x, pos.y, pos.z, vel.x, vel.y, vel.z];

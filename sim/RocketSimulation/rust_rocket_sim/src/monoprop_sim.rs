@@ -1,9 +1,9 @@
-//! Monoprop flight in the loop with the ground-side MPC loop (`monoprop_controller::MonopropController`).
-//! The controller gets the TRUE state as telemetry: no sensor models or estimator, so a failure
-//! here is a GNC failure, not an avionics one.
+//! One Monoprop flight: launch from the pad, hover at 1 m, land. The plant is `monoprop.rs`; the
+//! firmware and ground station that fly it are in `monoprop_controller.rs`.
 
 use crate::monoprop::Monoprop;
-use crate::monoprop_controller::{DroneTelemetry, MonopropController};
+use crate::monoprop_controller::MonopropController;
+use monoprop_common::{ActuatorCommand, FlightPhase};
 use nalgebra::Vector3;
 
 #[derive(Debug, Clone, Copy)]
@@ -15,10 +15,12 @@ pub struct Sample {
     pub thrust: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Landed,
     Crashed(&'static str),
+    /// The firmware cut the motors, with its reason
+    Terminated(String),
     Timeout,
 }
 
@@ -27,52 +29,38 @@ pub struct MonopropSim {
     pub controller: MonopropController,
     pub t: f64,
     pub dt: f64,
-    /// Ground-station loop period (main.rs sleeps to 20 ms)
-    pub ctrl_period: f64,
-    /// When the "land" command is sent
+    /// When the operator launches [s]
+    pub launch_time: f64,
+    /// When the operator sends `land` [s]
     pub land_time: f64,
     pub max_time: f64,
-    pub cmd: (f64, f64, f64), // (theta, phi, thrust) the drone is applying
+    pub cmd: ActuatorCommand,
     pub log: Vec<Sample>,
     /// Last touchdown: (time, position, vertical speed just before contact)
     pub touchdown: Option<(f64, Vector3<f64>, f64)>,
     pub outcome: Option<Outcome>,
-    next_ctrl: f64,
+    launched: bool,
     land_sent: bool,
 }
 
 impl MonopropSim {
-    /// Sends "go" right away, like typing `go` into the ground station
+    /// On the pad this waits a second and launches; in the air it is already flying.
     pub fn new(body: Monoprop) -> Self {
-        let mut controller = MonopropController::new(body.p.mpc_params());
-        controller.go();
+        let launch_time = if body.on_ground { 1.0 } else { 0.0 };
         Self {
-            cmd: (0.0, 0.0, body.thrust),
             body,
-            controller,
+            controller: MonopropController::new(),
             t: 0.0,
             dt: 0.01,
-            ctrl_period: 0.02,
-            land_time: 10.0,
+            launch_time,
+            land_time: launch_time + 9.0,
             max_time: 30.0,
+            cmd: ActuatorCommand::default(),
             log: Vec::new(),
             touchdown: None,
             outcome: None,
-            next_ctrl: 0.0,
+            launched: false,
             land_sent: false,
-        }
-    }
-
-    pub fn telemetry(&self) -> DroneTelemetry {
-        let b = &self.body;
-        let q = b.attitude.quaternion();
-        let f = |v: Vector3<f64>| [v.x as f32, v.y as f32, v.z as f32];
-        DroneTelemetry {
-            timestamp_us: (self.t * 1e6) as u64,
-            orientation: [q.i as f32, q.j as f32, q.k as f32, q.w as f32],
-            position: f(b.reported_position()),
-            velocity: f(b.velocity),
-            angular_vel: f(b.ang_vel),
         }
     }
 
@@ -81,24 +69,22 @@ impl MonopropSim {
         if self.outcome.is_some() {
             return false;
         }
-        if !self.land_sent && self.t >= self.land_time {
-            self.controller.land();
-            self.land_sent = true;
+        // The firmware's clock starts at 1 s: it treats time zero as "no time yet"
+        let now_us = 1_000_000 + (self.t * 1e6).round() as u64;
+        self.cmd = self.controller.step(&self.body, now_us);
+        if !self.launched && self.t >= self.launch_time {
+            self.launched = true;
+            self.controller.launch(now_us, (self.body.thrust / self.body.p.thrust_max) as f32);
         }
-        if self.t >= self.next_ctrl {
-            self.next_ctrl += self.ctrl_period;
-            let telem = self.telemetry();
-            if let Some(c) = self.controller.step(&telem, self.ctrl_period) {
-                self.cmd = (c.gimbal_theta_seq[0] as f64, c.gimbal_phi_seq[0] as f64, c.thrust_seq[0] as f64);
-            }
-            if self.controller.landing_complete {
-                self.cmd.2 = 0.0; // the ramp ends at 0; the drone holds that
-            }
+        if !self.land_sent && self.t >= self.land_time {
+            self.land_sent = true;
+            self.controller.land(now_us);
         }
 
         let was_on_ground = self.body.on_ground;
         let vz_before = self.body.velocity.z;
-        self.body.step(self.cmd, self.dt);
+        let [theta, phi] = self.cmd.gimbal_rad.map(f64::from);
+        self.body.step((theta, phi, self.cmd.thrust_norm as f64 * self.body.p.thrust_max), self.dt);
         self.t += self.dt;
 
         if self.body.on_ground && !was_on_ground {
@@ -112,11 +98,11 @@ impl MonopropSim {
             thrust: self.body.thrust,
         });
 
-        self.outcome = if self.body.tilt() > 30f64.to_radians() {
-            Some(Outcome::Crashed("tilt > 30 deg"))
+        self.outcome = if let Some(reason) = self.controller.terminated() {
+            Some(Outcome::Terminated(reason))
         } else if self.body.on_ground && !was_on_ground && vz_before < -1.5 {
             Some(Outcome::Crashed("hard touchdown > 1.5 m/s"))
-        } else if self.controller.landing_complete && self.body.on_ground {
+        } else if self.controller.phase() == FlightPhase::Landed && self.body.on_ground && self.body.thrust < 0.1 {
             Some(Outcome::Landed)
         } else if self.t >= self.max_time {
             Some(Outcome::Timeout)
@@ -128,6 +114,26 @@ impl MonopropSim {
 
     pub fn run(&mut self) -> Outcome {
         while self.step() {}
-        self.outcome.unwrap()
+        self.outcome.clone().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{batch, monoprop::MonopropParams};
+
+    /// The firmware's state machine and the ground station's MPC, together, from the pad and back.
+    /// Before the MPC knew the throttle slew limit and the landing target moved down gradually, this
+    /// flight bounced by 0.3 m at hover and hit the pad at 2.6 m/s.
+    #[test]
+    fn real_flight_code_hovers_and_lands_softly() {
+        for (x, y, z) in [(0.0, 0.0, 0.0), (0.4, -0.3, 0.0), (0.3, 0.2, 1.3)] {
+            let mut sim = batch::sim_from(MonopropParams::default(), Vector3::new(x, y, z), Vector3::zeros());
+            sim.run();
+            let m = batch::grade(&sim);
+            assert_eq!(m.outcome, Outcome::Landed, "from ({x}, {y}, {z}): {m:?}");
+            assert!(m.hover_rms_err < 0.05 && m.touchdown_xy_err < 0.05 && m.touchdown_vz > -0.6, "{m:?}");
+        }
     }
 }
