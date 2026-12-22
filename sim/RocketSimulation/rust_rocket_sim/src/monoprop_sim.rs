@@ -3,6 +3,7 @@
 
 use crate::monoprop::Monoprop;
 use crate::monoprop_controller::MonopropController;
+use crate::wind_sim::WindModel;
 use monoprop_common::{ActuatorCommand, FlightPhase};
 use nalgebra::Vector3;
 
@@ -39,6 +40,7 @@ pub struct MonopropSim {
     /// Last touchdown: (time, position, vertical speed just before contact)
     pub touchdown: Option<(f64, Vector3<f64>, f64)>,
     pub outcome: Option<Outcome>,
+    pub wind_model: Option<WindModel>,
     launched: bool,
     land_sent: bool,
 }
@@ -59,6 +61,7 @@ impl MonopropSim {
             log: Vec::new(),
             touchdown: None,
             outcome: None,
+            wind_model: None,
             launched: false,
             land_sent: false,
         }
@@ -81,6 +84,9 @@ impl MonopropSim {
             self.controller.land(now_us);
         }
 
+        if let Some(wind) = &mut self.wind_model {
+            self.body.wind = wind.step(self.body.position.z, self.dt, self.t);
+        }
         let was_on_ground = self.body.on_ground;
         let vz_before = self.body.velocity.z;
         let [theta, phi] = self.cmd.gimbal_rad.map(f64::from);

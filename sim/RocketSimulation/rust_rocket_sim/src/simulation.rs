@@ -114,16 +114,7 @@ impl Simulation {
 
             println!("Connected! Sending data...");
 
-            // 1. Ground
-            let _ = self.rec.as_ref().unwrap().log(
-                "world/ground",
-                &Boxes3D::from_centers_and_half_sizes(
-                    [(0.0, 0.0, -0.05)], // Center: Shift down slightly so y=0 is the top surface
-                    [(100.0, 100.0, 0.05)], // Half-sizes: 200x200 wide, 0.1 thick
-                )
-                .with_colors([Color::from_rgb(40, 40, 40)]) // Dark Grey
-                .with_fill_mode(FillMode::Solid), // Make it solid, not wireframe
-            );
+            let _ = crate::monarch_viz::log_model(self.rec.as_ref().unwrap(), self.rocket.com_to_ground.z);
         }
 
         self.has_exceeded_angle = false;
@@ -225,7 +216,11 @@ impl Simulation {
             println!("Simulation stopped: FSM terminated. Reason: {:?}", self.fsm.get_state().termination_reason);
             return Ok(false);
         }
-        if self.fsm.get_state().flight_phase == Lander::state::FlightPhase::Landed {
+        // The FSM calls it landed, and cuts the engine, up to 0.2 m above the pad. Fly the drop too:
+        // it is part of the touchdown.
+        let feet = self.rocket.position + self.rocket.attitude * self.rocket.com_to_ground;
+        let feet_down = feet.z <= 1e-9;
+        if self.fsm.get_state().flight_phase == Lander::state::FlightPhase::Landed && feet_down {
             self.rocket.record_simulation_stop(Some(crate::contact::SimulationStopReason::LandedPhase));
             println!("Simulation stopped: Lander successfully landed!");
             return Ok(false);
@@ -303,49 +298,7 @@ impl Simulation {
                     let _ = rec.log(format!("vehicle/com_m/{axis}"), &Scalars::new([properties.center_of_mass_m[axis]]));
                     let _ = rec.log(format!("vehicle/inertia_kg_m2/{axis}"), &Scalars::new([properties.inertia_kg_m2[(axis, axis)]]));
                 }
-                let rocket_color = if self.has_exceeded_angle {
-                    Color::from_rgb(255, 0, 0)
-                } else {
-                    Color::from_rgb(0, 255, 0)
-                };
-                let rotated_offset = self.rocket.attitude.transform_vector(&self.rocket.com_to_ground);
-                let rocket_forward = self.rocket.attitude.transform_vector(&Vector3::new(1.0, 0.0, 0.0));
-
-                let _ = rec.log(
-                    "world/rocket",
-                    &Arrows3D::from_vectors([((-2.0 * rotated_offset.x) as f32, (-2.0 * rotated_offset.y) as f32, (-2.0 * rotated_offset.z) as f32)])
-                        .with_origins([[(self.rocket.position.x+rotated_offset.x) as f32, (self.rocket.position.y+rotated_offset.y) as f32, (self.rocket.position.z+rotated_offset.z) as f32]])
-                        .with_colors([rocket_color]) 
-                );
-
-                let normalized_thrust_vector = self.rocket.thrust_vector / 1000.0;
-                let _ = rec.log(
-                    "world/thrust_vector",
-                    &Arrows3D::from_vectors([((normalized_thrust_vector.x) as f32, (normalized_thrust_vector.y) as f32, (normalized_thrust_vector.z) as f32)])
-                        .with_origins([[(self.rocket.position.x+rotated_offset.x) as f32, (self.rocket.position.y+rotated_offset.y) as f32, (self.rocket.position.z+rotated_offset.z) as f32]])
-                        .with_colors([Color::from_rgb(0, 0, 255)]) 
-                );
-
-                let _ = rec.log(
-                    "world/forward_vector",
-                    &Arrows3D::from_vectors([((rocket_forward.x) as f32, (rocket_forward.y) as f32, (rocket_forward.z) as f32)])
-                        .with_origins([[(self.rocket.position.x) as f32, (self.rocket.position.y) as f32, (self.rocket.position.z) as f32]])
-                        .with_colors([Color::from_rgb(255, 165, 0)]) 
-                );
-
-                let _ = rec.log(
-                    "world/rocket",
-                    &Points3D::new([(self.rocket.position.x as f32, self.rocket.position.y as f32, self.rocket.position.z as f32)])
-                        .with_colors([rocket_color])
-                        .with_radii([0.1])
-                );
-
-                let _ = rec.log(
-                    "world/timer",
-                    &Points3D::new([(self.current_time as f32, 0.0, 0.0)])
-                        .with_colors([Color::from_rgb(0, 255, 0)])
-                        .with_radii([0.1])
-                );
+                let _ = crate::monarch_viz::log_state(rec, &self.rocket);
 
                 if let Some(traj) = &self.fsm.get_state().trajectory_state {
                     let elapsed = self.current_time - self.fsm.get_state().trajectory_generation_time;
