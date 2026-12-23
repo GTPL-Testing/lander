@@ -36,6 +36,8 @@ pub struct Simulation {
     pub mcap: Option<Lander::mcap_logger::McapLogger>,
     /// The hardest pad contact of the descent (index into `Rocket::contact_events`) and when the first one was.
     touchdown: Option<(usize, f64)>,
+    /// Attitude the hold-down clamps keep the vehicle in (start state "pad"). None once released.
+    clamped: Option<UnitQuaternion<f64>>,
 }
 
 /// The flight software must have cut the engine this long after the first contact [s].
@@ -79,6 +81,7 @@ impl Default for Simulation {
             rec: None,
             mcap: None,
             touchdown: None,
+            clamped: None,
         }
     }
 }
@@ -137,6 +140,44 @@ impl Simulation {
             (p[0] * p[0] + p[1] * p[1]).sqrt())
     }
 
+    /// Start clamped to the pad at `attitude`, the flight software in Standby knowing nothing about
+    /// it: it has to align itself before it can be armed. The clamps release at liftoff. Call before `init`.
+    pub fn start_on_pad(&mut self, attitude: UnitQuaternion<f64>) {
+        self.start_state = "pad".to_string();
+        // A clamped vehicle touches the ground for as long as the operator likes.
+        self.min_time = f64::INFINITY;
+        self.clamped = Some(attitude);
+        self.hold_on_pad();
+    }
+
+    /// Hold-down clamps: at rest with the legs on the pad, so the IMU reads 1 g up. They release once
+    /// the engine carries the vehicle (thrust > weight); the FSM ramps the thrust up from zero over
+    /// the first fraction of a second of Ascent.
+    fn hold_on_pad(&mut self) {
+        use Lander::state::FlightPhase::{Armed, Ascent, Standby};
+        let Some(attitude) = self.clamped else { return };
+        let rocket = &mut self.rocket;
+        let held = match self.fsm.get_state().flight_phase {
+            Standby | Armed => true,
+            Ascent => rocket.thrust_vector.z <= rocket.get_mass() * vehicle::G0,
+            _ => false,
+        };
+        if !held {
+            self.clamped = None;
+            return;
+        }
+        rocket.position = -(attitude * rocket.com_to_ground);
+        rocket.velocity = Vector3::zeros();
+        rocket.accel = Vector3::zeros();
+        rocket.attitude = attitude;
+        rocket.ang_vel = Vector3::zeros();
+        rocket.ang_accel = Vector3::zeros();
+    }
+
+    pub fn on_pad(&self) -> bool {
+        self.clamped.is_some()
+    }
+
     pub fn init(&mut self) {
         self.rocket.record_simulation_stop(None);
         if self.debug {
@@ -164,7 +205,7 @@ impl Simulation {
         self.rocket.gps.last_reading.position = self.rocket.position;
         self.rocket.uwb.last_reading.position = self.rocket.position;
         
-        // The flight computer starts from the true state, as after an alignment on the pad.
+        // The flight computer starts from the true state, except on the pad (below).
         let start = Lander::state::VehicleState {
             position: self.rocket.position,
             velocity: self.rocket.velocity,
@@ -189,8 +230,9 @@ impl Simulation {
                 self.start_in_air();
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Descent, 0.0);
             }
-            "standby" => {
-                // On the pad, waiting for Arm / Launch from the ground station (see ground_station.rs)
+            "pad" => {
+                // Waiting for the alignment, then Arm and Launch (ground_station.rs, monte_carlo.rs).
+                self.fsm.initialize();
             }
             _ => {
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Ascent, 0.0);
@@ -359,6 +401,7 @@ impl Simulation {
             }
         }
 
+        self.hold_on_pad();
         self.current_time += self.dt;
         Ok(true)
     }

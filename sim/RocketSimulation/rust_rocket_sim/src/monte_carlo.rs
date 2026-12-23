@@ -35,6 +35,19 @@ pub fn fly(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
     fly_with(seed, duration_s, wind, |_| {})
 }
 
+/// `fly` from a standing start: the vehicle stands at a random heading, up to 1 deg off vertical, with
+/// IMU biases. The flight software aligns itself, is armed and launched as soon as it lets us.
+pub fn fly_from_pad(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
+    fly_with(seed, duration_s, wind, |sim| {
+        let random = |channel| Vector3::from(crate::noise::standard_3d(seed, 0.0, channel).map(|v| (v / 2.0).clamp(-1.0, 1.0)));
+        let (tilt, heading, accel, gyro) = (random(101), seed as f64 * 2.399963, random(102), random(103));
+        sim.rocket.imu.accel_offset = accel * 0.03; // 3 mg
+        sim.rocket.imu.gyro_drift = gyro * 1e-3; // 0.06 deg/s
+        let tilt = 1f64.to_radians() * tilt;
+        sim.start_on_pad(nalgebra::UnitQuaternion::from_euler_angles(tilt.x / 1.5, tilt.y / 1.5, heading));
+    })
+}
+
 /// `fly`, with the simulation changed by `setup` before it starts.
 fn fly_with(seed: u64, duration_s: f64, wind: bool, setup: impl Fn(&mut Simulation)) -> FlightResult {
     let mut sim = Simulation::default();
@@ -47,6 +60,15 @@ fn fly_with(seed: u64, duration_s: f64, wind: bool, setup: impl Fn(&mut Simulati
     let mut descent_start = None;
     let (mut max_tilt, mut max_altitude, mut sag) = (0.0_f64, 0.0_f64, 0.0_f64);
     while sim.current_time < duration_s && sim.step() {
+        if sim.on_pad() {
+            let now = sim.current_time;
+            let _ = match sim.fsm.get_state().flight_phase {
+                Lander::state::FlightPhase::Standby => sim.fsm.arm(now),
+                Lander::state::FlightPhase::Armed => sim.fsm.launch(now),
+                _ => Ok(()),
+            };
+            sim.min_time = now + 5.0;
+        }
         let tilt = (sim.rocket.attitude * Vector3::z()).z.clamp(-1.0, 1.0).acos().to_degrees();
         max_tilt = max_tilt.max(tilt);
         max_altitude = max_altitude.max(sim.rocket.position.z);
@@ -87,8 +109,10 @@ fn fly_with(seed: u64, duration_s: f64, wind: bool, setup: impl Fn(&mut Simulati
     }
 }
 
-pub fn run(flights: u64, duration_s: f64, wind: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let results: Vec<FlightResult> = (0..flights).into_par_iter().map(|seed| fly(seed, duration_s, wind)).collect();
+pub fn run(flights: u64, duration_s: f64, wind: bool, pad: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let results: Vec<FlightResult> = (0..flights).into_par_iter().map(|seed| {
+        if pad { fly_from_pad(seed, duration_s, wind) } else { fly(seed, duration_s, wind) }
+    }).collect();
     let mut csv = std::io::BufWriter::new(std::fs::File::create("monte_carlo.csv")?);
     writeln!(csv, "seed,landed_soft,time_s,max_tilt_deg,max_altitude_m,hover_sag_m,miss_m,touchdown_mps,touchdown_tilt_deg,used_kg,descent_used_kg,descent_s,outcome")?;
     for r in &results {
@@ -129,6 +153,16 @@ mod tests {
     #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
     fn seeded_flights_land_softly() {
         let results: Vec<FlightResult> = (0..8u64).into_par_iter().map(|seed| fly(seed, 90.0, seed % 2 == 1)).collect();
+        for r in &results {
+            assert!(r.landed_soft && r.miss_m < 2.0, "seed {}: {} (miss {:.2} m)", r.seed, r.outcome, r.miss_m);
+        }
+    }
+
+    /// The whole flight with nothing handed to the flight software: alignment, arming, launch, landing.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+    fn flights_that_align_on_the_pad_land_softly() {
+        let results: Vec<FlightResult> = (0..6u64).into_par_iter().map(|seed| fly_from_pad(seed, 100.0, false)).collect();
         for r in &results {
             assert!(r.landed_soft && r.miss_m < 2.0, "seed {}: {} (miss {:.2} m)", r.seed, r.outcome, r.miss_m);
         }

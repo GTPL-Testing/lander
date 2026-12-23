@@ -113,7 +113,8 @@ Hybrid run options:
   --ground-station [--port N] [--loop] [--rerun]
                        real-time flight commanded from the ground station GUI
   --monte-carlo <n>    n headless flights from the pad with sensor-noise seeds 0..n, graded into
-                       monte_carlo.csv (add --wind for gusts)
+                       monte_carlo.csv (add --wind for gusts, --pad to start
+                       standing at a random heading and align, arm and launch)
   --tune               run the MPC descent-weight genetic algorithm instead of a flight
 
 Monoprop run options:
@@ -191,7 +192,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(i) = args.iter().position(|a| a == "--monte-carlo") {
                 let flights = args.get(i + 1).and_then(|n| n.parse().ok()).ok_or("--monte-carlo needs a flight count")?;
-                return monte_carlo::run(flights, 90.0, has(&args, "--wind"));
+                return monte_carlo::run(flights, 90.0, has(&args, "--wind"), has(&args, "--pad"));
             }
             if args.iter().any(|a| a == "--tune") {
                 let tuner = MPC_Simulation::new();
