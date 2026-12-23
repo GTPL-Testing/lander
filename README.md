@@ -22,7 +22,7 @@ The other repos in the org: `aiaa-research` (all papers, one folder each), `Test
 | [`training/`](training) | `controls/` interactive guide and exercises | Live. | Re-point GitHub Pages and the exercise links at this repo at migration. |
 | [`crates/`](crates) | crates `imu` and `vehicle` | Live. IMU sample type, driver trait, VN-300 driver and emulator; the vehicle-parameter loader. | |
 
-Old prototypes that are no longer built (the first monoprop firmware and crates, the C++ control loop, the old estimators and MATLAB/Python sims) are in the private [`archive`](https://github.com/GTPL-Testing/archive) repo.
+Old prototypes that are no longer built (the first monoprop firmware and crates, the C++ control loop, the old estimators and MATLAB/Python sims) are in the public [`archive`](https://github.com/GTPL-Testing/archive) repo.
 
 ### Vehicle at a glance
 
