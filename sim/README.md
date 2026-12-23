@@ -7,8 +7,6 @@ flies for real. There is one live crate and a viewer:
 |---|---|---|
 | `RocketSimulation/rust_rocket_sim/` | Rust 6-DOF sim. Flies the full-scale hybrid lander with `vehicles/monarch/flight-software`'s flight state machine in the loop, or the Monoprop electric test vehicle with its own firmware state machine and ground-control MPC. Live 3D view in Rerun, CSV and MCAP logs, a ground-station mode. | Live |
 | `viewer/` | 3D replays in the browser, with a model of each vehicle. See [`viewer/README.md`](viewer/README.md). | Live |
-| `../legacy/sim/DynamicsModel/` | Older Python / MATLAB models (1D fuel sim, the "FHL" 6-DOF + MPC model) | Archived, not built |
-| `../legacy/sim/SampleData/` | Old monocopter CSV runs from the MATLAB model | Archived |
 
 The crate is a member of the repo's Cargo workspace, so it builds with everything else from the
 repo root (see the root `README.md` for OpenBLAS setup).

@@ -7,7 +7,7 @@ nalgebra fixed-size matrices (nalgebra 0.34, the same version as the firmware an
 This is the canonical ES-EKF for the repository: the full-scale Lander navigator (`vehicles/monarch/flight-software`) and the
 prototype firmware (`vehicles/monoprop/firmware/flight-core`) both use it. It is the version tagged `estimation-7a956b6` in
 monoprop-flight-software, with its full test suite. (A later commit on that branch, b774af7, replaced it
-with a copy of the `bare_es_ekf` module from the old `rust-ekf` crate, now in `legacy/navigation/rust-ekf`, and deleted
+with a copy of the `bare_es_ekf` module from the old `rust-ekf` crate (now in the `archive` repo), and deleted
 the tests.)
 
 ## Layout (dependency order)

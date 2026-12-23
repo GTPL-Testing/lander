@@ -11,9 +11,9 @@ magnetometer and height sensors.
 | [`estimation`](estimation) | The `Estimation` crate: the canonical 15-state error-state EKF, `no_std`, fixed-size nalgebra. Runs on the Teensy 4.1 (`vehicles/monoprop/firmware/flight-core`) and on the host (the full-scale Lander navigator, `vehicles/monarch/flight-software/src/algorithms/navigator.rs`). Has TRIAD start-up alignment, GPS lever arm, chi-square gates and a full host test suite. See its README. |
 
 The heap-based `rust-ekf` crate (the Lander's old filter) and the older C++/Python/Java prototypes
-(complementary, Madgwick, Mahony, Fourati, Euler EKFs, sensor simulation scripts) were moved to
-[`legacy/navigation`](../../legacy/navigation), together with a list of the bugs found in them.
-Nothing builds against them any more. Do not use them for new work.
+(complementary, Madgwick, Mahony, Fourati, Euler EKFs, sensor simulation scripts) moved to the
+private [`archive`](https://github.com/GTPL-Testing/archive) repo (`navigation/`), together with a list of the bugs
+found in them.
 
 ## Running the tests
 
