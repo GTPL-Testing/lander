@@ -51,7 +51,7 @@ cargo run --release -- --plant monoprop    # Monoprop electric test vehicle
 | `--no-sensor-noise` | Zero every sensor noise sigma. |
 | `--mcap <file>` | Name of the MCAP recording (default `flight_log.mcap`). |
 | `--ground-station [--port N] [--loop] [--rerun]` | Real time, on the pad in Standby, commanded from the ground-station GUI over UDP (default port 8888). `--loop` goes back to Standby after each flight. `--rerun` also draws to a running viewer. |
-| `--monte-carlo <n>` | Fly n headless flights from the pad with sensor-noise seeds 0 to n-1, in parallel. Writes `monte_carlo.csv` and prints a summary. Add `--wind` for gusts. |
+| `--monte-carlo <n>` | Fly n headless flights from the pad with sensor-noise seeds 0 to n-1, in parallel. Writes `monte_carlo.csv` and prints a summary. Add `--wind` for gusts, `--pad` to start standing still and let the flight software align, arm and launch itself. |
 | `--tune` | Run the MPC descent-weight genetic algorithm (`mpc_tuning.rs`) instead of a flight. Slow. |
 
 For the live 3D view, start the Rerun viewer first (it must be 0.28 to match the crate), then run
@@ -147,13 +147,14 @@ it reads `vehicles/*/vehicle.toml`.
 
 ## Status (2026-12-22)
 
-- The hybrid lander flies from the pad to a 50 m hover and lands. With seeds 0 to 99,
-  99 of 100 flights end in a soft landing without wind and 98 with `--wind`: typically 0.4 m from the pad
-  after 28 s, 1.4 m at worst. Reproduce with `--monte-carlo 100` (about a minute on a laptop). The flight
-  computer starts from the true state, so this does not cover a bad alignment on the pad.
-- In about half the flights the flight computer cuts the engine just above the pad, so touchdown is a
-  short drop. The middle flight touches down at 0.7 to 0.8 m/s. Seed 62 drops at 2.05 m/s, just over the
-  2 m/s limit, with and without wind. The other failure, seed 81 with wind, slides sideways at 1.2 m/s.
+- The hybrid lander flies from the pad to a 50 m hover and lands. With seeds 0 to 99, 100 of 100 flights
+  end in a soft landing without wind and 99 with `--wind`. The middle flight touches down at 0.3 m/s, the
+  fastest at 1.1 m/s. The one failure slides sideways at 1.04 m/s. Reproduce with `--monte-carlo 100`.
+- With `--pad` the flight computer gets nothing for free: the vehicle stands at a random heading, up to
+  1 deg off vertical, with IMU biases, and the flight software aligns, arms and launches itself. 100 of 100
+  land softly, with and without wind.
+- The engine is cut 0.4 to 0.7 s after contact in the middle flight, 2.0 s at most. If the estimated height is
+  1 m too high the vehicle hits at 2.5 m/s, and at 5 m too high at 5.5 m/s; the engine is still cut.
 - Guidance takes simulated time (`guidance_delay.rs`): 0.8 s for the landing planner's search and 0.2 s
   for each plan. Those are guesses for the Jetson.
 - Fuel use depends on `combustion_efficiency`, 0.85 until a hotfire measures it (see `ACTION_ITEMS.md`).
