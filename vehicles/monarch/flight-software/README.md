@@ -72,12 +72,20 @@ The flight software is structured into four distinct, modular components designe
 ## Flight Phases & Transitions
 
 The Lander transitions through the following discrete flight phases:
-1.  **`Standby`**: Resting on the launch pad. Thrust is locked to zero. Awaiting the operator's arm command, which is refused while any preflight check fails: no IMU sample yet or a stale one, navigation degraded, no position fix (GPS/UWB) in the last second, no chamber and tank pressures in the last second, tilt over the limit, or Jog mode. The current faults are in `ControlLoopState::preflight_faults` and reported as diagnostics when they change.
+1.  **`Standby`**: Resting on the launch pad. Thrust is locked to zero. Awaiting the operator's arm command, which is refused while any preflight check fails: no IMU sample yet or a stale one, navigation degraded, no position fix (GPS/UWB) in the last second, no chamber and tank pressures in the last second, tilt over the limit, Jog mode, no alignment (below), an estimated position that is not the pad's (over 0.5 m off in height or 3 m sideways), or an output that is not configured or has failed. The current faults are in `ControlLoopState::preflight_faults` and reported as diagnostics when they change.
 2.  **`Armed`**: Awaiting the operator's launch command, which re-runs the preflight checks. If a preflight check fails while Armed, the vehicle disarms back to Standby.
 3.  **`Ascent`**: Thrust is active. The vehicle climbs to the target altitude (50m) tracking the lossless convex trajectory.
 4.  **`Hover`**: Holds target hover position for 20 seconds.
 5.  **`Descent`**: Flies the CoP-SOCP landing trajectory back to the pad.
-6.  **`Landed`**: Touchdown detected (altitude z <= 0.1m and estimated speed ||v|| < 0.2m/s). Thrust is disabled, controls zeroed, and logging is finalized.
+6.  **`Landed`**: Touchdown detected (below). Thrust is disabled, controls zeroed, and logging is finalized.
+
+### Alignment on the pad
+
+In Standby, `algorithms/alignment.rs` averages the last 5 seconds of a vehicle standing still: up from the accelerometer, gyro bias from the gyro, north from the magnetometer or a surveyed heading. It repeats every second until arming. Movement, or readings that make no sense at rest (not 1 g, a steady rotation, a field that is not the site's), withdraw the alignment and block arming until a whole window is good again. The flight keeps the heading the vehicle had at launch, so it can stand on the pad any way round.
+
+### Engine cutoff
+
+`fsm/touchdown.rs` cuts the engine once the pad carries the vehicle: the accelerometer reads 1 g while the commanded thrust is below the weight, with no rotation, for 0.15 s. Height only decides when to start looking (within 2 m of the pad). If a landing plan ends above the real pad the vehicle keeps sinking at 0.3 m/s until it touches. The thresholds were tuned in the simulator and need hotfire and tether data.
 
 ---
 
@@ -87,7 +95,7 @@ The Lander transitions through the following discrete flight phases:
 *   **Rate limits**: gimbal angles change at most 2 deg per 20 ms step (100 deg/s) and thrust at most 40 N per step (2000 N/s).
 *   **Absolute limits**: gimbal within the vehicle's gimbal limit (15 deg full-scale); thrust within the engine's range in flight and zero outside it. These are applied after the TVC model, so a custom TVC model cannot exceed them.
 *   **Thrust Cost Penalty**: The MPC cost formulation penalizes high-frequency thrust changes to prevent actuator oscillations.
-*   **Actuator output**: step output goes to an `ActuatorSink` (`src/actuators.rs`). There are no actuator drivers yet, so the binary uses `LoggingActuatorSink`, which prints commands instead of driving hardware.
+*   **Actuator output**: step output goes to an `ActuatorSink` (`src/actuators.rs`). `HardwareOutputs` (`src/hardware`) drives the servos (Linux PWM) and valves (Linux GPIO) that [`hardware.toml`](../hardware.toml) describes, and starts and ends in the safe state given there. With nothing described, commands are printed. Abort, landing, Ctrl-C, `kill` and a panic all make the outputs safe; SIGKILL and power loss do not, so the last PWM command stands unless a hardware watchdog cuts it.
 
 ---
 
@@ -129,7 +137,7 @@ The flight binary also talks to the GTPL ground station (`ground-station` repo) 
     | `SetMpcWeights` | always; diagonals of Q/R/QN, finite and non-negative. `None` restores the built-in per-phase weights |
     | `SetControlMode(Jog)` | Standby only; any phase change forces Auto |
     | `Jog` | control mode Jog; clamped to the gimbal limit (+/-15 deg) and thrust 0 to the engine maximum (1000 N), from the vehicle parameters; expires after 0.5 s without refresh |
-    | `SetValve` | Standby only. Stored in `valve_overrides` and echoed in `Stand` telemetry; nothing actuates valves yet |
+    | `SetValve` | Standby only. Drives the valve if `hardware.toml` has it, otherwise refused. Holds until changed; RCS1 and RCS2 go back to the roll controller at arming |
 
 *   **Running with the GUI**: start the bridge from the `ground-system` repo (`cargo run --release --bin gs-bridge`, UI on http://localhost:8080, see its README), then `cargo run` here (or `cargo run -- 8890` for another port). The GUI connects as soon as the bridge's first heartbeat arrives.
 
@@ -159,14 +167,15 @@ During flight, the computer writes real-time telemetry into `flight_log_*.mcap` 
     ```bash
     cargo run
     ```
-3.  **Commanding**: Type `arm` followed by `launch` in the terminal to take off. Arming is refused (with the reasons printed) until the preflight checks pass. GPS/UWB and the pressure transducers have no drivers in the binary yet, so their readings are absent (never zeros) and arming stays blocked on hardware; use the simulator for closed-loop runs.
-4.  **VN-300 IMU**: the flight software reads a VectorNav VN-300 over a serial port and sends it its binary output configuration at start-up. Point it at the right device with environment variables:
+3.  **Commanding**: Type `arm` followed by `launch` in the terminal to take off. Arming is refused (with the reasons printed) until the preflight checks pass. The pressure transducers have no driver, because how they reach the flight computer is not recorded, and `hardware.toml` has no outputs in it yet, so arming stays blocked on hardware; use the simulator for closed-loop runs. After an abort or a landing the program holds the outputs safe until `quit` or Ctrl-C. Valve commands need Standby, so restart it to vent.
+4.  **VN-300 (IMU and GPS)**: the flight software reads a VectorNav VN-300 over a serial port and sends it its binary output configuration at start-up. Point it at the right device with environment variables:
 
     | Variable | Default | Meaning |
     |---|---|---|
     | `VN300_PORT` | `/dev/ttyUSB0` | Serial device (`COM3` style on Windows) |
     | `VN300_BAUD` | `115200` | Baud rate the sensor is set to (factory default 115200) |
     | `VN300_RATE_DIVISOR` | `4` | Binary output rate = the sensor's IMU rate / this |
+    | `VN300_GNSS_RATE_DIVISOR` | `80` | GNSS fix output rate = the sensor's IMU rate / this. `0` turns it off |
     | `VN300_CONFIGURE` | `1` | `0` skips the start-up configuration (sensor already configured and saved) |
 
     ```bash
@@ -174,6 +183,7 @@ During flight, the computer writes real-time telemetry into `flight_log_*.mcap` 
     $env:VN300_PORT="COM5"; cargo run          # PowerShell
     ```
     The IMU is flight critical: if the port cannot be opened, or no valid sample arrives for 1 s, the flight terminates. Without a sensor attached, use the simulator (`simulations` repo) instead.
+    Its GPS fixes become positions relative to where the vehicle stood (`src/gps.rs`): the fixes on the pad are averaged after the alignment, and the average is frozen at arming. Antenna offset, sensor mounting and the site's magnetic field go in `hardware.toml`.
     A VN-300 link-health line (packets, CRC errors, unsupported packets) is printed and logged every 10 s.
 5.  **IMU degrees of freedom**: 9-DOF (accelerometer, gyroscope, magnetometer) by default. Set `IMU_DOF=6` to drop the VN-300's magnetometer readings; the navigator then skips its magnetometer update.
     ```bash

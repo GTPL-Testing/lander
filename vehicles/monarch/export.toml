@@ -14,6 +14,7 @@ source = [
 
 params = [
     "vehicles/monarch/vehicle.toml",
+    "vehicles/monarch/hardware.toml",
     "ground/stand/config.toml",
 ]
 # Folders copied whole to the top of the bundle.
