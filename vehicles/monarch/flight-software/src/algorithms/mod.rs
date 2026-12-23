@@ -9,6 +9,9 @@ pub trait Navigator: Any {
     fn get_state_vector(&self) -> Option<Array1<f64>>;
     /// Replace the estimate and uncertainty, clearing any update history.
     fn inject_state(&mut self, initial_nominal: Array1<f64>, initial_p: Array2<f64>, q: Array2<f64>);
+    /// Replace the estimate and uncertainty with a pad alignment, keeping the update history: IMU
+    /// samples and fixes already used stay used. `nominal` and `p` as in `inject_state`.
+    fn align(&mut self, nominal: Array1<f64>, p: Array2<f64>);
     /// True when the estimate is not being propagated with fresh IMU data. Blocks arming.
     fn is_degraded(&self) -> bool {
         false
@@ -71,6 +74,7 @@ pub trait Controller: Any {
 }
 
 // Module declarations
+pub mod alignment;
 pub mod navigator;
 pub mod guidance;
 pub mod landing;

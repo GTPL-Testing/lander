@@ -4,7 +4,7 @@ use nalgebra::{UnitQuaternion, Vector3};
 use ndarray::{Array1, Array2};
 
 use crate::fsm::FlightStateMachine;
-use crate::state::{FlightPhase, ImuSample, SensorData};
+use crate::state::{FlightPhase, ImuSample, SensorData, VehicleState, PAD_COM_HEIGHT_M, STANDARD_GRAVITY_M_S2};
 
 const DT: f64 = 0.002;
 
@@ -13,7 +13,7 @@ fn sensors(t: f64, attitude: UnitQuaternion<f64>) -> SensorData {
     SensorData {
         timestamp: t,
         imu_data: Some(ImuSample::new(t, [accel.x, accel.y, accel.z], [0.0; 3])),
-        gps_data: Some([0.0, 0.0, 0.0]),
+        gps_data: Some([0.0, 0.0, PAD_COM_HEIGHT_M]),
         gps_acquired_at: None,
         uwb_acquired_at: None,
         uwb_data: None,
@@ -35,18 +35,59 @@ fn run(fsm: &mut FlightStateMachine, from: f64, to: f64, make: impl Fn(f64) -> S
     }
 }
 
+/// Standing on the pad, with the state handed over instead of measured by an alignment.
+fn standing() -> VehicleState {
+    VehicleState { position: Vector3::new(0.0, 0.0, PAD_COM_HEIGHT_M), ..VehicleState::default() }
+}
+
 fn ready_fsm() -> FlightStateMachine {
     let mut fsm = FlightStateMachine::new();
-    fsm.initialize();
+    fsm.initialize_with_state(standing(), 0.0);
     run(&mut fsm, 0.0, 0.02, level);
     assert!(fsm.preflight_faults(0.02).is_empty(), "{:?}", fsm.preflight_faults(0.02));
     fsm
 }
 
 #[test]
-fn pad_faults_block_arming_but_never_terminate() {
+fn arming_waits_for_the_alignment_and_the_flight_keeps_the_heading() {
+    let field = Vector3::from(crate::algorithms::navigator::NavigatorConfig::default().mag_field_enu_t);
+    let attitude = UnitQuaternion::from_euler_angles(0.0, 0.0, 2.0);
+    let on_pad = |t: f64| {
+        let mut data = sensors(t, attitude);
+        let accel = [0.0, 0.0, STANDARD_GRAVITY_M_S2];
+        data.imu_data = Some(ImuSample { mag: Some((attitude.inverse() * field).into()), ..ImuSample::new(t, accel, [0.0; 3]) });
+        data
+    };
     let mut fsm = FlightStateMachine::new();
     fsm.initialize();
+    run(&mut fsm, 0.0, 4.0, on_pad);
+    let refused = fsm.arm(4.0).unwrap_err();
+    assert!(refused.contains("not aligned"), "{refused}");
+    run(&mut fsm, 4.0, 5.5, on_pad);
+    assert!(fsm.arm(5.5).is_ok(), "{:?}", fsm.preflight_faults(5.5));
+    assert!(fsm.get_state().vehicle_state.attitude.angle_to(&attitude) < 1e-3);
+    assert!(fsm.launch(5.5).is_ok());
+    assert!((fsm.get_state().launch_heading_rad - 2.0).abs() < 1e-3);
+    // Standing at the launch heading is no roll error: the roll thrusters stay closed.
+    run(&mut fsm, 5.5, 5.6, on_pad);
+    assert_eq!(fsm.get_state().last_rcs_command, 0.0);
+}
+
+#[test]
+fn a_position_that_is_not_the_pads_blocks_arming() {
+    for (position, reason) in [([0.0, 0.0, PAD_COM_HEIGHT_M + 0.8], "height"), ([4.0, 0.0, PAD_COM_HEIGHT_M], "position")] {
+        let mut fsm = FlightStateMachine::new();
+        fsm.initialize_with_state(VehicleState { position: position.into(), ..VehicleState::default() }, 0.0);
+        run(&mut fsm, 0.0, 0.02, |t| SensorData { gps_data: Some(position), ..level(t) });
+        let refused = fsm.arm(0.02).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+}
+
+#[test]
+fn pad_faults_block_arming_but_never_terminate() {
+    let mut fsm = FlightStateMachine::new();
+    fsm.initialize_with_state(standing(), 0.0);
     // Two seconds on the pad without pressure data and, later, without any IMU sample.
     let no_pressure = |t| SensorData { chamber_pressure: None, tank_pressure: None, ..level(t) };
     run(&mut fsm, 0.0, 1.0, no_pressure);
@@ -61,9 +102,12 @@ fn pad_faults_block_arming_but_never_terminate() {
     assert!(refused.contains("IMU"), "{refused}");
     assert_eq!(fsm.get_state().flight_phase, FlightPhase::Standby);
 
-    // Once the data is back, arming works.
+    // Once the data is back, arming works after a fresh alignment: nobody watched the vehicle for 1.5 s.
+    fsm.aligner_mut().known_heading_deg = Some(90.0);
     run(&mut fsm, 2.5, 2.6, level);
-    assert!(fsm.arm(2.6).is_ok(), "{:?}", fsm.preflight_faults(2.6));
+    assert!(fsm.arm(2.6).unwrap_err().contains("not aligned"));
+    run(&mut fsm, 2.6, 8.0, level);
+    assert!(fsm.arm(8.0).is_ok(), "{:?}", fsm.preflight_faults(8.0));
 }
 
 #[test]

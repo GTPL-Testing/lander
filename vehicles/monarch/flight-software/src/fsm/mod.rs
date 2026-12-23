@@ -1,9 +1,12 @@
 use crate::state::{SensorData, VehicleState, FlightPhase, ControlLoopState, ControlMode, FlightLimits, JogSetpoint};
 use crate::state::{JOG_TIMEOUT_S, IMU_TIMEOUT_S, STANDARD_GRAVITY_M_S2};
+use crate::state::{PAD_COM_HEIGHT_M, PAD_HEIGHT_TOLERANCE_M, PAD_POSITION_TOLERANCE_M};
 use crate::state::{POSITION_TIMEOUT_S, PREFLIGHT_SENSOR_MAX_AGE_S, PRESSURE_TIMEOUT_S};
 use crate::state::PropulsionParameters;
 use crate::vehicle::{Vehicle, VehicleParameters, VehicleModules, MassComponent, MassProperties, EngineModel, FeedThrottle};
+use crate::algorithms::navigator::NavigatorConfig;
 use crate::algorithms::{Navigator, GuidancePlanner, Controller, Planner};
+use crate::algorithms::alignment::{AlignmentUpdate, PadAligner};
 use crate::algorithms::landing::LANDING_REPLAN_RATE_HZ;
 use crate::mcap_logger::McapLogger;
 use ndarray::{Array1, Array2};
@@ -23,6 +26,7 @@ pub struct FlightStateMachine {
     actuator_controller: ActuatorController,
     scheduler: Scheduler,
     state: ControlLoopState,
+    aligner: PadAligner,
     touchdown: TouchdownDetector,
     /// The ground carries the vehicle (see `touchdown`). Only set in Descent.
     in_contact: bool,
@@ -41,6 +45,7 @@ impl FlightStateMachine {
             actuator_controller: ActuatorController::new(),
             scheduler: Scheduler::new(500.0, 1.0, 50.0),
             state: ControlLoopState::default(),
+            aligner: PadAligner::default(),
             touchdown: TouchdownDetector::default(),
             in_contact: false,
             goal: [0.0, 0.0, 50.0], // The ascent target. The descent targets the pad at the origin, CoM at PAD_COM_HEIGHT_M.
@@ -66,6 +71,7 @@ impl FlightStateMachine {
             actuator_controller: ActuatorController::new(),
             scheduler: Scheduler::new(500.0, 1.0, 50.0),
             state: ControlLoopState::default(),
+            aligner: PadAligner::default(),
             touchdown: TouchdownDetector::default(),
             in_contact: false,
             goal: [0.0, 0.0, 50.0],
@@ -93,7 +99,9 @@ impl FlightStateMachine {
         self.actuator_controller.set_thrust_limits(vehicle.parameters().min_thrust_n(), vehicle.parameters().max_thrust_n());
         self.vehicle = vehicle;
         self.use_vehicle_masses = true;
+        let aligned = self.state.aligned;
         self.initialize_with_state(self.state.vehicle_state.clone(), self.state.last_sensor_update);
+        self.state.aligned = aligned;
     }
 
     pub fn vehicle_parameters(&self) -> &VehicleParameters {
@@ -161,8 +169,11 @@ impl FlightStateMachine {
         self.autopilot.configure_guidance(self.vehicle.parameters(), self.vehicle.guidance_alpha());
     }
     
+    /// Start in Standby knowing nothing about the attitude or position. Arming is refused until the
+    /// alignment on the pad has found them (`algorithms::alignment`).
     pub fn initialize(&mut self) {
         self.initialize_with_state(VehicleState::default(), 0.0);
+        self.state.aligned = false;
         println!("Flight State Machine initialized");
     }
 
@@ -171,6 +182,8 @@ impl FlightStateMachine {
     /// and resets control history. Algorithm tuning and flight limits are retained.
     /// Call `set_flight_phase` afterwards to start in flight; use `inject_state` afterwards
     /// for custom EKF biases/covariance/noise. Custom navigators must accept the 16D rocket state.
+    /// The given state counts as an alignment, until the vehicle moves in Standby; `initialize` is
+    /// the start without one.
     /// After `set_vehicle`/`new_with_vehicle`, masses come from the vehicle parameters;
     /// the supplied state still sets position, velocity, attitude and angular velocity.
     ///
@@ -216,8 +229,10 @@ impl FlightStateMachine {
             last_valid_imu_time: now,
             trajectory_generation_time: now,
             last_thrust: mass * STANDARD_GRAVITY_M_S2,
+            aligned: true,
             ..ControlLoopState::default()
         };
+        self.aligner.restart();
         self.autopilot.set_flight_phase(FlightPhase::Standby);
         self.autopilot.reset_control([0.0, 0.0, mass * STANDARD_GRAVITY_M_S2], mass, now);
         self.sync_mass_properties();
@@ -252,6 +267,7 @@ impl FlightStateMachine {
             return Err(format!("Launch only allowed when Armed (currently {:?})", self.state.flight_phase));
         }
         self.require_preflight(now, "Launch")?;
+        self.state.launch_heading_rad = self.state.vehicle_state.attitude.euler_angles().2;
         self.on_transition(FlightPhase::Armed, FlightPhase::Ascent, now);
         println!("Command received: LAUNCHED");
         Ok(())
@@ -285,6 +301,17 @@ impl FlightStateMachine {
         }
         if s.nav_degraded {
             faults.push("navigation degraded (no fresh IMU data)".to_string());
+        }
+        if !s.aligned {
+            faults.push(format!("not aligned: {}", self.aligner.status()));
+        } else {
+            let p = s.vehicle_state.position;
+            if (p.z - PAD_COM_HEIGHT_M).abs() > PAD_HEIGHT_TOLERANCE_M {
+                faults.push(format!("the estimated height is not the pad's (over {PAD_HEIGHT_TOLERANCE_M} m off)"));
+            }
+            if p.x.hypot(p.y) > PAD_POSITION_TOLERANCE_M {
+                faults.push(format!("the estimated position is not the pad's (over {PAD_POSITION_TOLERANCE_M} m off)"));
+            }
         }
         if !s.position_seen {
             faults.push("no GPS or UWB fix yet".to_string());
@@ -579,6 +606,7 @@ impl FlightStateMachine {
         self.state.jog_setpoint = None;
         self.state.diagnostics_queue.push(format!("Flight phase transition: {:?} -> {:?}", from, to));
         self.autopilot.set_flight_phase(to);
+        self.aligner.restart();
         self.touchdown.reset();
         self.in_contact = false;
         // Plan for the new phase now instead of at the next 1 Hz guidance tick. Armed -> Ascent drops
@@ -640,6 +668,10 @@ impl FlightStateMachine {
         let validated = self.validate_imu(sensor_data, now);
         let sensor_data = &validated;
         self.note_sensor_arrivals(sensor_data, now);
+
+        if self.state.flight_phase == FlightPhase::Standby {
+            self.align_on_pad(sensor_data);
+        }
 
         // Centralized scheduling for Sensor Fusion (500 Hz)
         let sensor_fusion_due = self.scheduler.is_sensor_fusion_due(self.state.last_sensor_update, now);
@@ -748,6 +780,40 @@ impl FlightStateMachine {
         Some(control_signals)
     }
     
+    /// In Standby, keep navigation aligned with the averaged sensors. Arming freezes the alignment.
+    fn align_on_pad(&mut self, sensor_data: &SensorData) {
+        let site = match self.autopilot.ekf_mut() {
+            Some(navigator) => navigator.config().clone(),
+            None => NavigatorConfig::default(),
+        };
+        match self.aligner.update(sensor_data, &site) {
+            AlignmentUpdate::Collecting => {}
+            AlignmentUpdate::Aligned(alignment) => {
+                let (nominal, covariance) = alignment.filter_state();
+                self.autopilot.navigator_mut().align(nominal, covariance);
+                if !self.state.aligned {
+                    self.state.aligned = true;
+                    let x = alignment.attitude * nalgebra::Vector3::x();
+                    let up = alignment.attitude * nalgebra::Vector3::z();
+                    let msg = format!(
+                        "Aligned on the pad: body +x points {:.1} deg from true north, tilt {:.2} deg, gyro bias {:.3} deg/s",
+                        x.x.atan2(x.y).to_degrees().rem_euclid(360.0),
+                        up.z.clamp(-1.0, 1.0).acos().to_degrees(),
+                        alignment.gyro_bias.norm().to_degrees()
+                    );
+                    println!("{}", msg);
+                    self.state.diagnostics_queue.push(msg);
+                }
+            }
+            AlignmentUpdate::Lost(reason) => {
+                if self.state.aligned {
+                    self.state.aligned = false;
+                    self.state.diagnostics_queue.push(format!("Alignment withdrawn: {reason}"));
+                }
+            }
+        }
+    }
+
     /// In Descent, feed the touchdown detector. `sensor_data` is validated.
     fn watch_for_touchdown(&mut self, sensor_data: &SensorData) {
         let Some(imu) = sensor_data.imu_data.as_ref().filter(|_| self.state.flight_phase == FlightPhase::Descent) else {
@@ -878,6 +944,11 @@ impl FlightStateMachine {
 
     pub fn autopilot_mut(&mut self) -> &mut autopilot::Autopilot {
         &mut self.autopilot
+    }
+
+    /// For the surveyed heading (`PadAligner::known_heading_deg`).
+    pub fn aligner_mut(&mut self) -> &mut PadAligner {
+        &mut self.aligner
     }
 
     pub fn rcs_mut(&mut self) -> &mut crate::algorithms::rcs::RcsController {

@@ -105,6 +105,12 @@ pub const PRESSURE_TIMEOUT_S: f64 = 0.5;
 pub const POSITION_TIMEOUT_S: f64 = 15.0;
 /// On the pad: arming needs a position fix and pressure readings at least this recent [s].
 pub const PREFLIGHT_SENSOR_MAX_AGE_S: f64 = 1.0;
+/// On the pad the CoM is `PAD_COM_HEIGHT_M` up. If GPS or UWB says otherwise by more than this [m],
+/// arming is refused: the descent would aim that far above or below the real pad. In the simulator
+/// 0.5 m still lands softly and 1 m does not.
+pub const PAD_HEIGHT_TOLERANCE_M: f64 = 0.5;
+/// The same, horizontally [m]: the flight climbs over and lands at the origin.
+pub const PAD_POSITION_TOLERANCE_M: f64 = 3.0;
 
 /// Standard gravity: the reference for specific impulse and the hover thrust. Same value everywhere
 /// (`vehicle::G0`).
@@ -215,6 +221,11 @@ pub struct ControlLoopState {
     pub position_seen: bool,
     /// Reasons the vehicle cannot arm right now, refreshed every step on the pad (Standby/Armed).
     pub preflight_faults: Vec<String>,
+    /// The pad alignment holds (see `algorithms::alignment`): the attitude, position and gyro bias
+    /// navigation started from were measured, or handed over by the caller.
+    pub aligned: bool,
+    /// Heading (yaw, counter-clockwise from navigation +x) at launch [rad]. The flight keeps it.
+    pub launch_heading_rad: f64,
     pub start_time: f64,
     pub vehicle_state: VehicleState,
     pub flight_terminated: bool,
@@ -256,6 +267,8 @@ impl Default for ControlLoopState {
             pressure_seen: false,
             position_seen: false,
             preflight_faults: Vec::new(),
+            aligned: false,
+            launch_heading_rad: 0.0,
             start_time: 0.0,
             vehicle_state,
             flight_terminated: false,

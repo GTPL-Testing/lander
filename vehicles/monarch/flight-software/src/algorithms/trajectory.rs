@@ -1,6 +1,6 @@
 //! The reference trajectory guidance hands to the controller, whichever planner made it.
 
-use nalgebra::Vector3;
+use nalgebra::{UnitQuaternion, Vector3};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Planner {
@@ -53,6 +53,24 @@ pub struct Trajectory {
     /// then pointed along the thrust.
     pub poses: Vec<PoseNode>,
     pub time_of_flight_s: f64,
+}
+
+impl Trajectory {
+    /// The same trajectory with every vector turned by `rotation`.
+    pub fn rotated(&self, rotation: &UnitQuaternion<f64>) -> Self {
+        let turn = |list: &[[f64; 3]]| list.iter().map(|v| (rotation * Vector3::from(*v)).into()).collect();
+        Self {
+            positions: turn(&self.positions),
+            velocities: turn(&self.velocities),
+            thrusts: turn(&self.thrusts),
+            poses: self.poses.iter().map(|pose| PoseNode {
+                body_axis: rotation * pose.body_axis,
+                body_rate: rotation * pose.body_rate,
+                thrust_n: rotation * pose.thrust_n,
+            }).collect(),
+            ..self.clone()
+        }
+    }
 }
 
 impl From<rust_lossless::TrajectoryResult> for Trajectory {

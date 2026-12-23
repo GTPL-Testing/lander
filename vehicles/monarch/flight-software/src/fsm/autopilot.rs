@@ -20,6 +20,14 @@ fn advance_sequence(sequence: &[Array1<f64>], nodes: f64) -> Vec<Array1<f64>> {
         .collect()
 }
 
+/// Turns navigation axes about the vertical into the heading the vehicle had at launch. Guidance and
+/// the MPC work in the turned axes, where "no twist" means "keep the launch heading": the vehicle
+/// flies whichever way it was stood on the pad instead of rolling round to face east.
+/// None for heading 0, where the axes are the same.
+fn into_launch_heading(heading_rad: f64) -> Option<nalgebra::UnitQuaternion<f64>> {
+    (heading_rad != 0.0).then(|| nalgebra::UnitQuaternion::from_axis_angle(&nalgebra::Vector3::z_axis(), -heading_rad))
+}
+
 /// Sink rate after a landing plan ends without a touchdown [m/s] (the paper's simulations use the same).
 /// It carries on through the height navigation believes is the pad, so the vehicle always reaches the
 /// real one, and unloads the engine once there, which is how touchdown is detected (`fsm::touchdown`).
@@ -243,6 +251,16 @@ impl Autopilot {
     }
 
     pub fn update_mpc(&mut self, state: &mut ControlLoopState, goal: [f64; 3], now: f64) -> Option<[f64; 3]> {
+        let turned = into_launch_heading(state.launch_heading_rad).map(|turn| {
+            let mut state = state.clone();
+            let vehicle = &mut state.vehicle_state;
+            vehicle.position = turn * vehicle.position;
+            vehicle.velocity = turn * vehicle.velocity;
+            vehicle.attitude = turn * vehicle.attitude;
+            state.trajectory_state = state.trajectory_state.map(|t| t.rotated(&turn));
+            (state, (turn * nalgebra::Vector3::from(goal)).into())
+        });
+        let (state, goal) = turned.as_ref().map_or((&*state, goal), |(state, goal)| (state, *goal));
         let mpc_state = self.vehicle_state_to_mpc_state(state);
 
         let (xref_traj, uref_traj) = if let Some(trajectory) = &state.trajectory_state {
@@ -439,7 +457,8 @@ impl Autopilot {
 
     fn generate_trajectory(&mut self, state: &mut ControlLoopState, target: [f64; 3], max_velocity: f64, name: &str, now: f64) {
         let vehicle = &state.vehicle_state;
-        let input = GuidanceInput {
+        let turn = into_launch_heading(state.launch_heading_rad);
+        let mut input = GuidanceInput {
             time: now,
             phase: state.flight_phase,
             phase_id: self.phase_id,
@@ -452,6 +471,12 @@ impl Autopilot {
             target,
             max_velocity_m_s: max_velocity,
         };
+        if let Some(turn) = &turn {
+            input.position = (turn * vehicle.position).into();
+            input.velocity = (turn * vehicle.velocity).into();
+            input.attitude = turn * vehicle.attitude;
+            input.target = (turn * nalgebra::Vector3::from(target)).into();
+        }
         let outcome = self.guidance.plan(&input);
         self.guidance_pending = matches!(outcome, GuidanceOutcome::Pending);
 
@@ -463,7 +488,10 @@ impl Autopilot {
                     if backup { "Warning: CoP-SOCP found no landing. " } else { "" },
                     name, trajectory.planner, trajectory.time_of_flight_s
                 );
-                state.trajectory_state = Some(trajectory);
+                state.trajectory_state = Some(match &turn {
+                    Some(turn) => trajectory.rotated(&turn.inverse()),
+                    None => trajectory,
+                });
                 // The reference starts where the plan started, which is earlier than now when the
                 // planner runs on its own thread.
                 state.trajectory_generation_time = planned_at;
@@ -549,6 +577,40 @@ mod tests {
         state.flight_phase = FlightPhase::Ascent;
         let (xref, _) = Autopilot::new().generate_mpc_reference(&state, &plan, plan.time_of_flight_s + 1.0);
         assert_eq!((xref[0][2], xref[0][9]), (10.0, 0.0));
+    }
+
+    /// The whole problem turned about the vertical has the same solution in body axes.
+    #[test]
+    fn flying_at_another_heading_gives_the_same_commands() {
+        let commands = |heading: f64| {
+            let turn = nalgebra::UnitQuaternion::from_axis_angle(&nalgebra::Vector3::z_axis(), heading);
+            let mut state = ControlLoopState::default();
+            state.flight_phase = FlightPhase::Descent;
+            state.launch_heading_rad = heading;
+            state.vehicle_state.position = turn * nalgebra::Vector3::new(0.5, -0.8, 10.5);
+            state.vehicle_state.velocity = turn * nalgebra::Vector3::new(0.3, 0.2, -1.0);
+            state.vehicle_state.attitude = turn * nalgebra::UnitQuaternion::from_euler_angles(0.03, -0.05, 0.0);
+            let mut plan = trajectory([0.4, 0.2, 9.81]);
+            let axis = nalgebra::Vector3::new(0.05, 0.02, 1.0).normalize();
+            plan.poses = vec![PoseNode { body_axis: axis, body_rate: nalgebra::Vector3::new(0.01, 0.02, 0.0), thrust_n: axis * 690.0 }; 3];
+            state.trajectory_state = Some(plan.rotated(&turn));
+            let mut autopilot = Autopilot::new();
+            autopilot.set_flight_phase(FlightPhase::Descent);
+            let command = autopilot.update_mpc(&mut state, [0.0, 0.0, 50.0], 0.5).unwrap();
+            autopilot.update_guidance(&mut state, [0.0, 0.0, 50.0], 1.0);
+            (command, state.trajectory_state.unwrap().rotated(&turn.inverse()))
+        };
+        let (reference, plan) = commands(0.0);
+        for heading in [2.0, -3.0] {
+            let (command, turned_plan) = commands(heading);
+            for (a, b, tolerance) in [(command[0], reference[0], 1e-3), (command[1], reference[1], 1e-3), (command[2], reference[2], 1.0)] {
+                assert!((a - b).abs() < tolerance, "heading {heading}: {command:?} vs {reference:?}");
+            }
+            assert_eq!(turned_plan.positions.len(), plan.positions.len());
+            for (a, b) in turned_plan.positions.iter().zip(&plan.positions) {
+                assert!((nalgebra::Vector3::from(*a) - nalgebra::Vector3::from(*b)).norm() < 0.02, "{a:?} vs {b:?}");
+            }
+        }
     }
 
     #[test]

@@ -437,10 +437,10 @@ mod tests {
         SensorData {
             timestamp: t,
             imu_data: Some(ImuSample::new(t, [0.1, 0.2, 9.81], [0.01, 0.02, 0.03]).with_mag([-2.0e-6, 22.0e-6, -44.3e-6])), // the EKF's world field [T], level vehicle
-            gps_data: Some([0.0, 0.0, 0.0]),
+            gps_data: Some([0.0, 0.0, crate::state::PAD_COM_HEIGHT_M]),
             gps_acquired_at: None,
             uwb_acquired_at: None,
-            uwb_data: Some([0.0, 0.0, 0.0]),
+            uwb_data: Some([0.0, 0.0, crate::state::PAD_COM_HEIGHT_M]),
             chamber_pressure: Some(15.0),
             tank_pressure: Some(300.0),
         }
@@ -584,6 +584,8 @@ mod tests {
     #[test]
     fn arm_launch_interlocks() {
         let mut fsm = FlightStateMachine::new();
+        let standing = nalgebra::Vector3::new(0.0, 0.0, crate::state::PAD_COM_HEIGHT_M);
+        fsm.initialize_with_state(crate::state::VehicleState { position: standing, ..Default::default() }, 0.0);
         assert!(apply_command(&mut fsm, &cmd(CommandKind::Launch), 0.0).is_err());
         assert!(apply_command(&mut fsm, &cmd(CommandKind::Disarm), 0.0).is_err());
         // No sensor data yet: the preflight checks refuse arming.
@@ -668,7 +670,7 @@ mod tests {
 
         // Back to Auto, then any phase change keeps Auto and Jog is refused outside Standby
         assert!(apply_command(&mut fsm, &cmd(CommandKind::SetControlMode(gs_protocol::ControlMode::Auto)), 2.0).is_ok());
-        assert!(apply_command(&mut fsm, &cmd(CommandKind::Arm), 2.0).is_ok());
+        fsm.set_flight_phase(FlightPhase::Armed, 2.0);
         assert!(apply_command(&mut fsm, &jog_mode, 2.0).is_err());
         assert_eq!(fsm.control_mode(), ControlMode::Auto);
     }
