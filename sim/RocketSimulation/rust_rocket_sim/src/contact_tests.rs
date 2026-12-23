@@ -39,9 +39,9 @@ fn contact_preserves_pre_clamp_truth_and_discrete_time_bracket() {
         );
         assert_ne!(event.pre_clamp_state.angular_velocity_body_radps[axis], 0.0);
     }
-    // The pad stops the vehicle: no rotation or acceleration after the clamp
+    // The pad stops the vehicle: no rotation after the clamp, and the acceleration is the stop itself
     assert_eq!(rocket.ang_vel, Vector3::zeros());
-    assert_eq!(rocket.accel, Vector3::zeros());
+    assert_eq!(rocket.accel, -Vector3::from(start.velocity_world_mps) / dt);
     assert!(event.pre_clamp_state.velocity_world_mps[2] < -5.0);
     assert!(event.bottom_position_world_m[2] < 0.0);
     let q = rocket.attitude.coords;

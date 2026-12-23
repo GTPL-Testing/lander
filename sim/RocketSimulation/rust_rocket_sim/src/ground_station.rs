@@ -131,13 +131,6 @@ fn run_flight(sim: &mut Simulation, link: &mut GroundLink) -> Pacer {
             }
             if phase == FlightPhase::Standby || phase == FlightPhase::Armed || (phase == FlightPhase::Ascent && !lifted_off) {
                 hold_on_pad(&mut sim.rocket);
-            } else if phase == FlightPhase::Descent && has_touched_down(&sim.rocket) {
-                // The FSM's own Landed check (estimated altitude <= 0.1 m) cannot trigger in the sim:
-                // positions are of the CoM, which is 1.5 m above the ground at touchdown (the descent
-                // trajectory also targets z = 1.5). The sim knows the legs are on the ground, so it
-                // acts as the touchdown sensor.
-                println!("Touchdown at t = {:.2}s (estimated vertical speed {:.2} m/s)", sim.current_time, sim.fsm.get_state().vehicle_state.velocity.z);
-                sim.fsm.set_flight_phase(FlightPhase::Landed, sim.current_time);
             }
         }
 
@@ -169,11 +162,6 @@ fn hold_on_pad(rocket: &mut Rocket) {
     rocket.attitude = UnitQuaternion::identity();
     rocket.ang_vel = Vector3::zeros();
     rocket.ang_accel = Vector3::zeros();
-}
-
-fn has_touched_down(rocket: &Rocket) -> bool {
-    let bottom = rocket.position + rocket.attitude.transform_vector(&rocket.com_to_ground);
-    bottom.z <= 1e-3
 }
 
 /// The sim stands in for the valve hardware layer Lander does not have yet: operator valve

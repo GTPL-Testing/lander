@@ -321,17 +321,17 @@ fn hybrid_row(sim: &Simulation) -> replay::Row {
     }
 }
 
-/// Graded like `outcome_summary`: at the last contact, before the pad stops the vehicle.
+/// Graded like `outcome_summary`: at the descent's hardest contact, before the pad stops the vehicle.
 fn hybrid_result(sim: &Simulation) -> replay::Outcome {
     let summary = sim.outcome_summary();
     let mut result = replay::Outcome { text: summary.trim_start_matches("Outcome: ").split([':', '(']).next().unwrap_or_default().split(" at t").next().unwrap_or_default().trim().into(), ..Default::default() };
-    if let Some(event) = sim.rocket.contact_events().last() {
+    if let Some(event) = sim.touchdown() {
         let state = &event.pre_clamp_state;
         let [vx, vy, vz] = state.velocity_world_mps;
         let [x, y, _] = state.position_world_m;
         let [qx, qy, _, _] = state.orientation_xyzw;
         result.ok = matches!(sim.stop_reason(), Some(contact::SimulationStopReason::LandedPhase))
-            || summary.starts_with("Outcome: soft");
+            && summary.starts_with("Outcome: soft");
         result.miss_m = x.hypot(y);
         result.speed_mps = Vector3::new(vx, vy, vz).norm();
         result.tilt_deg = (1.0 - 2.0 * (qx * qx + qy * qy)).clamp(-1.0, 1.0).acos().to_degrees();
