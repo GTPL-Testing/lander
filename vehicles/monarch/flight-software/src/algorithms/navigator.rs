@@ -61,7 +61,7 @@ impl Default for NavigatorConfig {
             use_magnetometer: true,
             uwb_sigma_m: 0.1,
             uwb_max_age_s: 0.25,
-            gps_max_age_s: 0.5,
+            gps_max_age_s: crate::state::MAX_POSITION_AGE_S,
             max_rejected_position_fixes: 5,
             // Same variance as before (0.2 m^2 per axis).
             gps_sigma_m: [0.2_f64.sqrt(); 3],

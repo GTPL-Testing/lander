@@ -168,12 +168,12 @@ mod tests {
         }
     }
 
-    /// The engine is cut by contact even when the height is off by a metre. How hard the vehicle lands is
+    /// The engine is cut by contact even when the height is metres off. How hard the vehicle lands is
     /// another matter: thinking it is 1 m higher than it is, it hits at about 2.5 m/s.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
     fn a_wrong_height_still_ends_with_the_engine_cut_on_the_pad() {
-        let results: Vec<(f64, FlightResult)> = [-1.0, -0.5, 0.5, 1.0].into_par_iter().map(|offset| {
+        let results: Vec<(f64, FlightResult)> = [-3.0, -1.0, -0.5, 0.5, 1.0, 2.0, 2.5, 3.0, 5.0].into_par_iter().map(|offset| {
             (offset, fly_with(1, 90.0, false, |sim| {
                 sim.rocket.gps.pos_offset.z = offset;
                 sim.rocket.uwb.pos_offset.z = offset;
@@ -182,6 +182,22 @@ mod tests {
         for (offset, r) in &results {
             println!("height off by {offset} m: {}", r.outcome);
             assert!(r.outcome.contains("engine cut"), "height off by {offset} m: {}", r.outcome);
+        }
+    }
+
+    /// A shaking accelerometer delays the cut but neither prevents it nor brings it forward into the air.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+    fn an_accelerometer_that_shakes_does_not_keep_the_engine_running() {
+        // Noise density [m/s^2/sqrt(Hz)]; the default is 0.00137.
+        let results: Vec<(f64, FlightResult)> = [0.05, 0.1, 0.2].into_par_iter().flat_map(|noise| {
+            (0..4u64).into_par_iter().map(move |seed| {
+                (noise, fly_with(seed, 90.0, false, |sim| sim.rocket.imu.accel_noise_sigma = Vector3::repeat(noise)))
+            })
+        }).collect();
+        for (noise, r) in &results {
+            println!("noise {noise}, seed {}: {}", r.seed, r.outcome);
+            assert!(r.outcome.contains("engine cut"), "noise {noise}, seed {}: {}", r.seed, r.outcome);
         }
     }
 }

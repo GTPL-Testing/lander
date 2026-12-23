@@ -305,3 +305,6 @@ mod gravity_tests {
         assert_eq!(super::STANDARD_GRAVITY_M_S2, vehicle::G0);
     }
 }
+
+/// A position measured longer ago than this is not used, and does not count as having a position [s].
+pub const MAX_POSITION_AGE_S: f64 = 0.5;

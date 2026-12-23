@@ -613,7 +613,10 @@ impl FlightStateMachine {
             self.state.valve_overrides.remove("RCS2");
         }
         self.aligner.restart();
-        self.touchdown.reset();
+        // What the detector learned about the engine on the way up is kept for the descent.
+        if to == FlightPhase::Ascent {
+            self.touchdown.reset();
+        }
         self.in_contact = false;
         // Plan for the new phase now instead of at the next 1 Hz guidance tick. Armed -> Ascent drops
         // the plan made on the pad, whose clock started when it was made, not at liftoff.
@@ -820,9 +823,9 @@ impl FlightStateMachine {
         }
     }
 
-    /// In Descent, feed the touchdown detector. `sensor_data` is validated.
+    /// In flight, feed the touchdown detector; only Descent can end in contact. `sensor_data` is validated.
     fn watch_for_touchdown(&mut self, sensor_data: &SensorData) {
-        let Some(imu) = sensor_data.imu_data.as_ref().filter(|_| self.state.flight_phase == FlightPhase::Descent) else {
+        let Some(imu) = sensor_data.imu_data.as_ref().filter(|_| Self::is_flight_phase(self.state.flight_phase)) else {
             return;
         };
         self.in_contact = self.touchdown.update(&TouchdownInput {
@@ -832,6 +835,8 @@ impl FlightStateMachine {
             thrust_n: self.state.last_thrust,
             mass_kg: self.state.mass,
             height_m: self.state.vehicle_state.position.z,
+            speed_m_s: self.state.vehicle_state.velocity.norm(),
+            descending: self.state.flight_phase == FlightPhase::Descent,
         });
         if self.in_contact {
             self.state.diagnostics_queue.push(format!(
@@ -860,7 +865,10 @@ impl FlightStateMachine {
 
     /// Record which measurements arrived this tick (for the preflight and termination checks).
     fn note_sensor_arrivals(&mut self, sensor_data: &SensorData, now: f64) {
-        if sensor_data.uwb_data.is_some() || sensor_data.gps_data.is_some() {
+        // A fix the navigator will drop as too old must not hide that there is no position.
+        let gps = sensor_data.gps_data.is_some()
+            && sensor_data.gps_acquired_at.is_none_or(|t| now - t <= crate::state::MAX_POSITION_AGE_S);
+        if sensor_data.uwb_data.is_some() || gps {
             self.state.last_position_update = now;
             self.state.position_seen = true;
         }
