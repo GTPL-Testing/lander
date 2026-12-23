@@ -462,7 +462,7 @@ impl FlightStateMachine {
         let phase = self.state.flight_phase;
         let mpc = self.autopilot.mpc_mut().ok_or("controller is not the built-in MPC")?;
         mpc.set_manual_weights(false, None, None, None);
-        self.autopilot.set_flight_phase(phase);
+        self.autopilot.reapply_phase_weights(phase);
         self.state.diagnostics_queue.push("MPC weights: built-in".to_string());
         Ok(())
     }

@@ -200,4 +200,31 @@ mod tests {
             assert!(r.outcome.contains("engine cut"), "noise {noise}, seed {}: {}", r.seed, r.outcome);
         }
     }
+
+    /// "Land now" (or lost GPS) in the middle of the climb. The first landing plan takes a moment, and
+    /// the vehicle has to stay upright until it arrives.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "the landing planner is slow without optimization")]
+    fn landing_commanded_during_the_climb_is_soft() {
+        let flights: Vec<(u64, f64)> = (0..3).flat_map(|seed| [2.0, 3.0, 4.0, 5.0, 6.0].map(|t| (seed, t))).collect();
+        let hard: Vec<String> = flights
+            .into_par_iter()
+            .filter_map(|(seed, command_at)| {
+                let mut sim = Simulation::default();
+                sim.rocket.set_sensor_noise_seed(Some(seed));
+                sim.min_time = command_at;
+                sim.init();
+                let mut commanded = false;
+                while sim.current_time < 60.0 && sim.step() {
+                    if !commanded && sim.current_time >= command_at {
+                        commanded = true;
+                        sim.fsm.command_phase(Lander::state::FlightPhase::Descent, sim.current_time).unwrap();
+                    }
+                }
+                let outcome = sim.outcome_summary();
+                (!outcome.contains("soft touchdown")).then(|| format!("seed {seed}, commanded at {command_at} s: {outcome}"))
+            })
+            .collect();
+        assert!(hard.is_empty(), "{hard:#?}");
+    }
 }

@@ -60,7 +60,7 @@ choices on top of the paper's (each is a constant there, with its reason):
 The MPC tracks the planned position, velocity, attitude and body rate. It does not use the planned
 thrust and gimbal as feed-forward yet.
 
-Before planner F flies (from the upstream `HANDOFF.md`):
+Before planner F flies on the real vehicle (from the upstream `HANDOFF.md`):
 
 1. Measure eps = J_t / (m L) at full, half and empty propellant. The vehicle file's corrected
    inertia gives about 0.54 m; the research used 1.35 m (pre-fix inertia). The planner assumes eps

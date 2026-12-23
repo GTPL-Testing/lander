@@ -21,6 +21,7 @@ SCRIPTS = [
     "scripts/HRE Design Code Fixed OF.py",
     "scripts/HRE Design Code Optimal Isp.py",
     "scripts/Injector Cd Calculator.py",
+    "scripts/Simulator Engine Curves.py",
     "scripts/Showerhead Orifice & SMD Calculator.py",
     "scripts/Tank Fill Mass Calculator.py",
     "OF Properties/N2OPW.py",

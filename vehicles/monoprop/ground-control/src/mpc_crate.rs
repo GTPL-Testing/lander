@@ -1,5 +1,6 @@
 //! Nonlinear, box-constrained MPC. Solver variables are scaled gimbal angles and
-//! force/max_force; only the final packet uses the ESC calibration curve.
+//! force/max_force. The ESC calibration curve is used for the final packet and for the firmware's slew
+//! limit, which acts on the ESC fraction and not on the force.
 use crate::{config::Vehicle, protocol::validate_horizon};
 use anyhow::{Result, ensure};
 use monoprop_common::{DEFAULT_MPC_STEP_DT_US, LegacyGroundCommand, MPC_HORIZON_STEPS};
@@ -46,7 +47,7 @@ impl Mpc {
         }
     }
 
-    /// The throttle the vehicle is applying now, from telemetry. The prediction starts from it and
+    /// The throttle (ESC fraction) the vehicle is applying now, from telemetry. The prediction starts from it and
     /// moves no faster than the firmware's slew limit; without it the first step is unlimited.
     pub fn set_throttle(&mut self, throttle: Option<f64>) {
         self.throttle = throttle.filter(|t| t.is_finite()).map(|t| t.clamp(0.0, 1.0));
@@ -191,7 +192,7 @@ pub fn setpoint(target: [f64; 3]) -> References {
 }
 
 /// The firmware moves the throttle toward its command at a limited rate. Returns the average over one
-/// prediction step and the value at its end.
+/// prediction step and the value at its end, all as ESC fractions.
 fn slewed_throttle(v: &Vehicle, from: f64, command: f64) -> (f64, f64) {
     let reach = v.max_throttle_rate_per_s * DT;
     let change = (command - from).clamp(-reach, reach);
@@ -212,11 +213,13 @@ fn cost(
     ];
     let mut x = *initial;
     let mut value = 0.0;
-    let mut applied = throttle.unwrap_or(u[2]);
+    let mut applied = throttle.unwrap_or_else(|| v.esc_fraction(u[2] * v.max_thrust_n));
     for k in 0..N {
-        let (average, end) = slewed_throttle(v, applied, u[k * 3 + 2]);
+        let command = v.esc_fraction(u[k * 3 + 2] * v.max_thrust_n);
+        let (average, end) = slewed_throttle(v, applied, command);
         applied = end;
-        x = dynamics(v, &x, &[u[k * 3], u[k * 3 + 1], average], DT);
+        let thrust = v.thrust_at(average) / v.max_thrust_n;
+        x = dynamics(v, &x, &[u[k * 3], u[k * 3 + 1], thrust], DT);
         // Quaternion q and -q represent the same attitude.
         let sign = if (3..7).map(|j| x[j] * refs[k + 1][j]).sum::<f64>() < 0.0 {
             -1.0
@@ -303,4 +306,31 @@ fn derivative(v: &Vehicle, x: &State, u: &[f64; 3]) -> State {
         (v.thrust_pivot_z_m * f[0] - (ix - iz) * wz * wx) / iy,
         -(iy - ix) * wx * wy / iz,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Propellers make thrust with the square of their speed, so a measured curve is far from linear:
+    /// 0.8 of the ESC range is 0.64 of the thrust here.
+    #[test]
+    fn hover_throttle_is_steady_on_a_curved_thrust_curve() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ground.toml");
+        let mut v = crate::config::Config::load(&path).unwrap().vehicle;
+        v.thrust_curve = (0..=10).map(|i| i as f64 / 10.0).map(|e| [e, 16.0 * e * e]).collect();
+        let hover_n = v.mass_kg * vehicle::G0;
+        let hover = v.esc_fraction(hover_n);
+        assert!((v.thrust_at(hover) - hover_n).abs() < 1e-9);
+        assert!(hover > hover_n / v.max_thrust_n + 0.1, "curve is not linear");
+
+        // Hovering at the hover throttle with the hover command, nothing changes and nothing costs.
+        let refs = setpoint([0.0, 0.0, 1.0]);
+        let mut u = [0.0; N * 3];
+        for k in 0..N {
+            u[3 * k + 2] = hover_n / v.max_thrust_n;
+        }
+        let value = cost(&v, &refs[0], Some(hover), &u, &refs, &[hover_n; N]);
+        assert!(value < 1e-9, "predicts a hover that moves: cost {value}");
+    }
 }

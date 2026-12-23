@@ -65,7 +65,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P1 | Add a height sensor for landing (laser or radar altimeter), or measure how far GPS height drifts in a minute. | If height is off by 1 m the wrong way, the sim hits the pad at 2.5 m/s. GPS alone can drift that much. | `vehicles/monarch/flight-software/src/gps.rs` |
 | P1 | Tune the contact cutoff on hotfire and tether data. | It compares the accelerometer with commanded thrust. In the sim, shaking and a wrong height delay the cut by up to about 4 s but do not stop it. If it never comes, the operator has to abort. | `vehicles/monarch/flight-software/src/fsm/touchdown.rs` |
 | P1 | Measure the height of the centre of mass above the pad with Monarch standing on its legs. | The descent target, the preflight height check and the contact cutoff use `PAD_COM_HEIGHT_M` (1.5 m, the simulator's value). | `vehicles/monarch/flight-software/src/state.rs` |
-| P2 | Run the landing Monte Carlo with stronger wind. | Flights land softly in light wind (1 m/s at the ground, 5 m/s at 60 m, plus gusts). | `sim/` |
+| P2 | Run the landing Monte Carlo with stronger wind. | Flights land softly in light wind (1 m/s at the ground, 5 m/s at 60 m, plus gusts), but the largest lean on the way is close to the 30 deg at which flight is terminated. | `sim/` |
 
 ## Design questions from the code review (need a decision before changing)
 

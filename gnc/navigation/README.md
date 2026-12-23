@@ -12,7 +12,7 @@ magnetometer and height sensors.
 
 The heap-based `rust-ekf` crate (the Lander's old filter) and the older C++/Python/Java prototypes
 (complementary, Madgwick, Mahony, Fourati, Euler EKFs, sensor simulation scripts) moved to the
-private [`archive`](https://github.com/GTPL-Testing/archive) repo (`navigation/`), together with a list of the bugs
+public [`archive`](https://github.com/GTPL-Testing/archive) repo (`navigation/`), together with a list of the bugs
 found in them.
 
 ## Running the tests

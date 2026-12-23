@@ -75,7 +75,7 @@ The Lander transitions through the following discrete flight phases:
 1.  **`Standby`**: Resting on the launch pad. Thrust is locked to zero. Awaiting the operator's arm command, which is refused while any preflight check fails: no IMU sample yet or a stale one, navigation degraded, no position fix (GPS/UWB) in the last second, no chamber and tank pressures in the last second, tilt over the limit, Jog mode, no alignment (below), an estimated position that is not the pad's (over 0.5 m off in height or 3 m sideways), or an output that is not configured or has failed. The current faults are in `ControlLoopState::preflight_faults` and reported as diagnostics when they change.
 2.  **`Armed`**: Awaiting the operator's launch command, which re-runs the preflight checks. If a preflight check fails while Armed, the vehicle disarms back to Standby.
 3.  **`Ascent`**: Thrust is active. The vehicle climbs to the target altitude (50m) tracking the lossless convex trajectory.
-4.  **`Hover`**: Holds target hover position for 20 seconds.
+4.  **`Hover`**: Holds target hover position for the hover duration (10 s by default, set from the ground station).
 5.  **`Descent`**: Flies the CoP-SOCP landing trajectory back to the pad.
 6.  **`Landed`**: Touchdown detected (below). Thrust is disabled, controls zeroed, and logging is finalized.
 
