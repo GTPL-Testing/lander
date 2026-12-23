@@ -10,9 +10,9 @@ Control algorithms for GT Propulsive Landers.
 | `LQR/` | MATLAB LQR design scripts (symbolic Jacobians, `dlqr`). Reference only; MATLAB is needed to run them and they are not in CI. `calculateLQRNum_test.m` is stale (see its header). |
 
 RCS: the canonical RCS controller is `vehicles/monarch/flight-software/src/algorithms/rcs.rs`. The old stand-alone
-`rcs` crate, the Python/C++/MATLAB prototypes and the MATLAB Coder output are archived in
-[`legacy/control/`](../../legacy/control/README.md). The Python NMPC prototype used by the
-training exercises is in `legacy/control/MPC-python/`.
+`rcs` crate, the Python/C++/MATLAB prototypes and the MATLAB Coder output moved to the private
+[`archive`](https://github.com/GTPL-Testing/archive) repo (`control/`). The Python NMPC prototype used by the training exercises is in
+[`training/controls/MPC-python/`](../../training/controls/MPC-python).
 
 ## MPC crate
 

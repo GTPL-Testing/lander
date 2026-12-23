@@ -109,14 +109,14 @@ Same flow as the git tutorial: fork, branch, edit, pull request.
    #gnc for a review.
 
 A good warm-up PR before any of this: fix the stale state-order comments in
-`legacy/control/MPC-python/rocketdynamics.py` (line 6) and `nonlinear_mpc.py` (lines 288,
+`training/controls/MPC-python/rocketdynamics.py` (line 6) and `nonlinear_mpc.py` (lines 288,
 300-302, 332). Small, real, and a second pass through the git flow.
 
 ## FAQ
 
 **The import fails with `No module named rocketdynamics_plus`.**
 `nonlinear_mpc.py` does a bare `import rocketdynamics_plus`, so
-`legacy/control/MPC-python` (or `MPC/` in an old control clone) has to be on `sys.path`. `_repo.add_mpc_to_path()` does that;
+`training/controls/MPC-python` (or `MPC/` in an old control clone) has to be on `sys.path`. `_repo.add_mpc_to_path()` does that;
 importing `nonlinear_mpc` by file path alone will not work. Never import from
 `control/MTV Sim`: the folder name has a space, it needs CoolProp and an
 executable at a hard-coded path on the author's machine, and

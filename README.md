@@ -20,8 +20,9 @@ The other repos in the org: `aiaa-research` (all papers, one folder each), `Test
 | [`ground/`](ground) | `web` (GUI), `crates/gs-bridge`, `crates/gs-protocol`, `crates/gs-stand`, `stand/arduino` | Live. One GUI for the sim, the stand and the vehicle. `gs-stand` is the canonical test stand controller (see below). | Bench-test the stand end to end after the igniter rewire. |
 | [`hardware/`](hardware) | `avionics`, `datasheets` (Monoprop boards are in `vehicles/monoprop/electronics`) | Design files only (schematics, layouts, gerbers). | None from the code side. |
 | [`training/`](training) | `controls/` interactive guide and exercises | Live. | Re-point GitHub Pages and the exercise links at this repo at migration. |
-| [`legacy/`](legacy) | Nothing built | Archived. Old prototypes kept for reference: the old C++/Python estimators and `rust-ekf`, the original Monoprop crates, the old ControlLoop, the old MATLAB/Python sims and the first monoprop firmware. [`legacy/README.md`](legacy/README.md) says what replaced each one. | Delete pieces once nobody needs them for reference. |
 | [`crates/`](crates) | crates `imu` and `vehicle` | Live. IMU sample type, driver trait, VN-300 driver and emulator; the vehicle-parameter loader. | |
+
+Old prototypes that are no longer built (the first monoprop firmware and crates, the C++ control loop, the old estimators and MATLAB/Python sims) are in the private [`archive`](https://github.com/GTPL-Testing/archive) repo.
 
 ### Vehicle at a glance
 

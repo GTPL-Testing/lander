@@ -34,7 +34,7 @@ CLONE_URL = "https://github.com/Propulsive-Landers-GT/control.git"
 # Repo location
 # --------------------------------------------------------------------------- #
 def _mpc_dir_under(root: Path):
-    """The MPC folder: legacy/control/MPC-python in the lander monorepo, control/MPC in an
+    """The MPC folder: training/controls/MPC-python in the lander monorepo, control/MPC in an
     old control clone, or Algorithms/MPC in the old combined MonopropUAV repo. None if
     none is there."""
     for rel in (("MPC-python",), ("MPC",), ("Algorithms", "MPC")):
@@ -67,8 +67,8 @@ def find_repo_root(explicit: str | os.PathLike | None = None) -> Path:
         if os.environ.get(var):
             candidates.append(Path(os.environ[var]).expanduser().resolve())
     if len(HERE.parents) > 2:
-        # In the lander monorepo the Python MPC prototype lives in legacy/control/MPC-python.
-        candidates.append(HERE.parents[2] / "legacy" / "control")
+        # In the lander monorepo the Python MPC prototype lives next to the exercises, in training/controls/MPC-python.
+        candidates.append(HERE.parents[0])
         candidates.append(HERE.parents[2] / "control")        # a control clone next to the training repo
         candidates.append(HERE.parents[2] / "MonopropUAV")    # or the old combined repo
 
