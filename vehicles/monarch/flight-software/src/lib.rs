@@ -5,6 +5,7 @@ pub mod fsm;
 pub mod mcap_logger;
 pub mod telemetry;
 pub mod imu_serial;
+pub mod gps;
 pub mod actuators;
 pub mod timing;
 
