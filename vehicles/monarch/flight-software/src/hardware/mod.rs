@@ -93,6 +93,10 @@ impl HardwareOutputs {
                         outputs.throttle.push(servo);
                     }
                 }
+                // Servos that turn one valve together must not pull against each other.
+                if outputs.throttle.len() < throttle.servos.len() {
+                    outputs.throttle.clear();
+                }
             }
         }
         for (tag, valve) in &config.valves {

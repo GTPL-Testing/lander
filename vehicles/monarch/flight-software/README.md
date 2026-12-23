@@ -85,7 +85,7 @@ In Standby, `algorithms/alignment.rs` averages the last 5 seconds of a vehicle s
 
 ### Engine cutoff
 
-`fsm/touchdown.rs` cuts the engine once the pad carries the vehicle: the accelerometer reads 1 g while the commanded thrust is below the weight, with no rotation, for 0.15 s. Height only decides when to start looking (within 2 m of the pad). If a landing plan ends above the real pad the vehicle keeps sinking at 0.3 m/s until it touches. The thresholds were tuned in the simulator and need hotfire and tether data.
+`fsm/touchdown.rs` cuts the engine once the pad carries the vehicle: on average the accelerometer reads 1 g while the commanded thrust is below the weight, with no rotation, for 0.15 s. Bad samples delay this, they do not start it over. If the estimated height is more than 2 m and up to 10 m above the pad (GPS can be that far off), it takes a larger gap for 1 s at a low estimated speed. Above 10 m nothing is contact and the operator has to abort. If a landing plan ends above the real pad the vehicle keeps sinking at 0.3 m/s until it touches. The thresholds were tuned in the simulator and need hotfire and tether data.
 
 ---
 
@@ -95,7 +95,7 @@ In Standby, `algorithms/alignment.rs` averages the last 5 seconds of a vehicle s
 *   **Rate limits**: gimbal angles change at most 2 deg per 20 ms step (100 deg/s) and thrust at most 40 N per step (2000 N/s).
 *   **Absolute limits**: gimbal within the vehicle's gimbal limit (15 deg full-scale); thrust within the engine's range in flight and zero outside it. These are applied after the TVC model, so a custom TVC model cannot exceed them.
 *   **Thrust Cost Penalty**: The MPC cost formulation penalizes high-frequency thrust changes to prevent actuator oscillations.
-*   **Actuator output**: step output goes to an `ActuatorSink` (`src/actuators.rs`). `HardwareOutputs` (`src/hardware`) drives the servos (Linux PWM) and valves (Linux GPIO) that [`hardware.toml`](../hardware.toml) describes, and starts and ends in the safe state given there. With nothing described, commands are printed. Abort, landing, Ctrl-C, `kill` and a panic all make the outputs safe; SIGKILL and power loss do not, so the last PWM command stands unless a hardware watchdog cuts it.
+*   **Actuator output**: step output goes to an `ActuatorSink` (`src/actuators.rs`). `HardwareOutputs` (`src/hardware`) drives the servos (Linux PWM) and valves (Linux GPIO) that [`hardware.toml`](../hardware.toml) describes, and starts and ends in the safe state given there. With nothing described, commands are printed. Abort, landing, Ctrl-C, `kill` and a panic all make the outputs safe; A lost or stalled terminal does not matter: printing goes through `src/console.rs` and is dropped if nobody takes it. SIGKILL and power loss do not make them safe, so the last PWM command stands unless a hardware watchdog cuts it.
 
 ---
 

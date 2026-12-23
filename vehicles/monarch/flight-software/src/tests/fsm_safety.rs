@@ -73,6 +73,17 @@ fn arming_waits_for_the_alignment_and_the_flight_keeps_the_heading() {
     assert_eq!(fsm.get_state().last_rcs_command, 0.0);
 }
 
+/// The navigator drops such fixes, so they must not count as having a position.
+#[test]
+fn a_fix_that_is_too_old_to_use_is_not_a_position() {
+    for (age, arms) in [(0.3, true), (0.6, false)] {
+        let mut fsm = ready_fsm();
+        run(&mut fsm, 0.02, 3.0, |t| SensorData { gps_acquired_at: Some(t - age), uwb_data: None, ..level(t) });
+        let result = fsm.arm(3.0);
+        assert_eq!(result.is_ok(), arms, "{age} s old: {result:?}");
+    }
+}
+
 #[test]
 fn a_position_that_is_not_the_pads_blocks_arming() {
     for (position, reason) in [([0.0, 0.0, PAD_COM_HEIGHT_M + 0.8], "height"), ([4.0, 0.0, PAD_COM_HEIGHT_M], "position")] {

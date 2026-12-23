@@ -6,7 +6,10 @@
 //! The kernel does not promise what a line does after the program that holds it ends. A valve that
 //! must close then needs a resistor on its driver input.
 
-use std::fs::{File, OpenOptions};
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
+use std::fs::File;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd};
 
 /// One on/off output. `true` is the electrically high level.
@@ -88,11 +91,17 @@ pub struct GpioLine {
 impl GpioLine {
     /// Claim `line` of `chip` (such as `/dev/gpiochip0`) as an output that starts at `high`.
     pub fn open(chip: &str, line: u32, high: bool) -> Result<Self, String> {
-        let name = format!("GPIO {chip} line {line}");
-        if !cfg!(target_os = "linux") {
-            return Err(format!("{name}: GPIO needs Linux"));
-        }
-        let device = OpenOptions::new().read(true).write(true).open(chip).map_err(|e| format!("{name}: {e}"))?;
+        Self::claim(format!("GPIO {chip} line {line}"), chip, line, high)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn claim(name: String, _chip: &str, _line: u32, _high: bool) -> Result<Self, String> {
+        Err(format!("{name}: GPIO needs Linux"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn claim(name: String, chip: &str, line: u32, high: bool) -> Result<Self, String> {
+        let device = std::fs::OpenOptions::new().read(true).write(true).open(chip).map_err(|e| format!("{name}: {e}"))?;
         let mut request = request(line, high);
         // SAFETY: the request is the structure GET_LINE expects and outlives the call.
         let result = unsafe { libc::ioctl(device.as_raw_fd(), GET_LINE as _, &mut request as *mut LineRequest) };
@@ -105,6 +114,14 @@ impl GpioLine {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+impl DigitalOutput for GpioLine {
+    fn set_high(&mut self, _high: bool) -> Result<(), String> {
+        Err(format!("{}: GPIO needs Linux", self.name))
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl DigitalOutput for GpioLine {
     fn set_high(&mut self, high: bool) -> Result<(), String> {
         if high == self.high {

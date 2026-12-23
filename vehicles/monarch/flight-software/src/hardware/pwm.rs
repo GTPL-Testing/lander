@@ -105,7 +105,7 @@ fn find_chip(root: &Path, device: &str) -> Result<PathBuf, String> {
     Err(format!("no PWM chip {device} (this computer has: {})", if seen.is_empty() { "none".to_string() } else { seen.join(", ") }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

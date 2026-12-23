@@ -34,6 +34,7 @@ fn spawn_stdin_channel() -> Receiver<String> {
 /// Set by Ctrl-C and `kill`: abort, make the outputs safe, exit.
 static STOP: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 fn catch_signals() {
     extern "C" fn stop(_: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
@@ -43,10 +44,13 @@ fn catch_signals() {
         let handler = stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
-        // A dropped SSH session must not end the flight.
+        // A dropped SSH session must not end the flight (see also `Console`).
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
 }
+
+#[cfg(not(unix))]
+fn catch_signals() {}
 
 pub struct Clock {
     start_time: std::time::Instant,
@@ -117,8 +121,16 @@ fn imu_six_dof() -> bool {
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     catch_signals();
+    // Declared first, so it outlives the outputs: making them safe may print.
+    let _console = match Lander::console::Console::start() {
+        Ok(console) => console,
+        Err(e) => {
+            eprintln!("Could not detach the flight loop from the terminal: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     configure_realtime_priority();
     println!("Lander Flight State Machine Starting...");
     println!("Interactive console commands: 'arm', 'disarm', 'launch', 'abort'");
@@ -128,7 +140,7 @@ fn main() {
         Ok(hardware) => hardware,
         Err(e) => {
             eprintln!("Hardware configuration refused: {e}");
-            std::process::exit(1);
+            return std::process::ExitCode::FAILURE;
         }
     };
     let site = &hardware.navigation;
@@ -139,6 +151,12 @@ fn main() {
     }
     if let Some(offset) = site.gps_antenna_offset_m {
         navigator.config_mut().gps_antenna_offset_m = offset;
+    }
+    if let Some(heading) = site.known_heading_deg {
+        // Given because the field on the pad is bent. Fusing it would pull the heading off again, and
+        // back once the vehicle has climbed away. The gyro alone holds it for a flight.
+        println!("Surveyed heading {heading:.1} deg: the magnetometer is not used.");
+        navigator.config_mut().use_magnetometer = false;
     }
     let mut pad_gps = PadGps::new(navigator.config().gps_antenna_offset_m);
 
@@ -414,4 +432,5 @@ fn main() {
         }
     }
     println!("FSM execution ended");
+    std::process::ExitCode::SUCCESS
 }

@@ -11,7 +11,8 @@
 # the simulator's field is used, and the alignment on the pad fails if the site's differs enough.
 # mag_field_enu_t = [-2.0e-6, 22.0e-6, -44.3e-6]
 # Surveyed heading of body +x, degrees clockwise from true north. Replaces the magnetometer for the
-# alignment on the pad, for when steel around the pad bends the field.
+# alignment on the pad, for when steel around the pad bends the field. The magnetometer is then not
+# used in flight either: the gyro alone holds the heading.
 # known_heading_deg = 90.0
 # GPS antenna A relative to the centre of mass, body axes, metres.
 # gps_antenna_offset_m = [0.0, 0.0, 0.0]
@@ -25,8 +26,12 @@
 #
 # The Orin's PWM has 256 steps per period. At 50 Hz a step is 78 us, several degrees on most servos,
 # which is too coarse to fly on; at 333 Hz it is 12 us.
-# The flight software prints the step at start-up. The 40-pin header has PWM on three pins only: 15 (3280000.pwm),
-# 32 (32c0000.pwm) and 33 (32a0000.pwm).
+# The flight software prints the step at start-up.
+#
+# The 40-pin header has PWM on three pins only (NVIDIA's Jetson.GPIO pin table; check each pin with a
+# scope before connecting a servo, because the wrong chip moves the wrong actuator):
+#   Orin Nano and Orin NX: 15 = 3280000.pwm, 32 = 32e0000.pwm, 33 = 32c0000.pwm
+#   AGX Orin:              13 = 32f0000.pwm, 15 = 3280000.pwm, 18 = 32c0000.pwm
 #
 # [gimbal.theta]
 # pwm = "3280000.pwm"
@@ -49,7 +54,10 @@
 
 # On/off valves by P&ID tag, each on a GPIO line (`gpioinfo` lists chips and lines; the pin must be
 # set up as an output in the pinmux). `safe` is where the valve goes at start-up, on abort and after
-# landing. RCS1 opens for a roll command of +1, RCS2 for -1. OMV, RCS1 and RCS2 are needed to arm.
+# landing. OMV, RCS1 and RCS2 are needed to arm.
+#
+# RCS1 must turn the vehicle clockwise seen from above (torque about body -z), RCS2 counterclockwise.
+# Swapped, roll control speeds the roll up instead of stopping it.
 #
 # [valves]
 # RCS1 = { chip = "/dev/gpiochip0", line = 0, open_when = "high", safe = "closed" }

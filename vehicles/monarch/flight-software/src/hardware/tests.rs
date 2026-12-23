@@ -138,6 +138,16 @@ fn a_missing_pin_and_a_failed_write_are_faults_and_the_rest_still_works() {
     let outputs = HardwareOutputs::open(&config, &mut MockPins { broken: Some("line3"), ..Default::default() });
     assert_eq!(outputs.faults(), ["valve RCS1: line3 is not there"]);
 
+    // One of two linked throttle servos is missing: neither is driven.
+    let mut pins = MockPins { broken: Some("c.pwm"), ..Default::default() };
+    let mut single = config.clone();
+    single.throttle.as_mut().unwrap().servos[0].pwm = "d.pwm".to_string();
+    let written = pins.written.clone();
+    let mut outputs = HardwareOutputs::open(&single, &mut pins);
+    assert_eq!(outputs.faults().len(), 1);
+    outputs.apply(&command(0.0, 0.0, 1000.0, 0.0), 0.0);
+    assert_eq!(written.lock().unwrap()["d.pwm"], 1200.0);
+
     let mut pins = MockPins { fails_later: Some("a.pwm"), ..Default::default() };
     let written = pins.written.clone();
     let mut outputs = HardwareOutputs::open(&config, &mut pins);
