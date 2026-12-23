@@ -126,6 +126,12 @@ impl Autopilot {
         self.controller.set_flight_phase(phase);
     }
 
+    /// Put the controller back on its weights for `phase`. Unlike `set_flight_phase` this keeps the
+    /// guidance plan: the phase did not change.
+    pub fn reapply_phase_weights(&mut self, phase: FlightPhase) {
+        self.controller.set_flight_phase(phase);
+    }
+
     /// Synchronize the built-in controller with the same mass estimate as the FSM.
     pub fn update_mass_properties(&mut self, properties: &MassProperties) {
         let full_propellant = self.vehicle_parameters.initial_mass_kg() - self.vehicle_parameters.dry_mass_kg();

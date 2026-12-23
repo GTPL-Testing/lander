@@ -690,6 +690,34 @@ mod tests {
         assert_eq!(fsm.goal()[2], 20.0);
     }
 
+    /// Weights can be cleared in the middle of a landing, where starting the plan over is dangerous.
+    #[test]
+    fn clearing_mpc_weights_keeps_the_guidance_plan() {
+        use crate::algorithms::{GuidanceInput, GuidanceOutcome, GuidancePlanner};
+        use std::sync::{Arc, Mutex};
+        struct Record(Arc<Mutex<Vec<u32>>>);
+        impl GuidancePlanner for Record {
+            fn plan(&mut self, input: &GuidanceInput) -> GuidanceOutcome {
+                self.0.lock().unwrap().push(input.phase_id);
+                GuidanceOutcome::Pending
+            }
+        }
+        let phases = Arc::new(Mutex::new(Vec::new()));
+        let mut fsm = FlightStateMachine::new_with_algorithms(
+            Box::new(crate::algorithms::navigator::Navigator::new()),
+            Box::new(Record(phases.clone())),
+            Box::new(crate::algorithms::control::MPC::new()),
+        );
+        fsm.set_flight_phase(FlightPhase::Descent, 0.0);
+        let mut state = crate::state::ControlLoopState { flight_phase: FlightPhase::Descent, ..Default::default() };
+        fsm.autopilot_mut().update_guidance(&mut state, [0.0; 3], 0.0);
+        assert!(apply_command(&mut fsm, &cmd(CommandKind::SetMpcWeights(None)), 0.1).is_ok());
+        assert!(fsm.autopilot_mut().is_guidance_pending(), "a running solve is not dropped");
+        fsm.autopilot_mut().update_guidance(&mut state, [0.0; 3], 0.2);
+        let phases = phases.lock().unwrap();
+        assert_eq!(phases[0], phases[1], "the planner must not see a new phase");
+    }
+
     #[test]
     fn mpc_weights_set_and_restore() {
         let mut fsm = FlightStateMachine::new();
