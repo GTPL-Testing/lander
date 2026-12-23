@@ -7,6 +7,7 @@ pub mod telemetry;
 pub mod imu_serial;
 pub mod gps;
 pub mod actuators;
+pub mod hardware;
 pub mod timing;
 
 // The shared IMU crate, re-exported so users of Lander (the simulator) get the exact same types,

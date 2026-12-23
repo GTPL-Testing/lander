@@ -40,6 +40,10 @@ const VALVE_TAGS: [(ValveId, &str); 15] = [
     (ValveId::Rcs2, "RCS2"),
 ];
 
+pub fn is_valve_tag(tag: &str) -> bool {
+    VALVE_TAGS.iter().any(|(_, t)| *t == tag)
+}
+
 pub fn valve_tag(id: ValveId) -> &'static str {
     VALVE_TAGS.iter().find(|(v, _)| *v == id).map(|(_, tag)| *tag).unwrap_or("?")
 }
@@ -254,6 +258,9 @@ pub fn apply_command(fsm: &mut FlightStateMachine, cmd: &Uplink, now: f64) -> Re
                 return Err(format!("valve commands only allowed in Standby (currently {:?})", phase));
             }
             let state = fsm.get_state_mut();
+            if state.connected_valves.as_ref().is_some_and(|connected| !connected.iter().any(|t| t == valve_tag(*id))) {
+                return Err(format!("valve {} is not connected to the flight computer", valve_tag(*id)));
+            }
             state.valve_overrides.insert(valve_tag(*id), *open);
             state.diagnostics_queue.push(format!("Valve {} commanded {}", valve_tag(*id), if *open { "OPEN" } else { "CLOSED" }));
             Ok(())
@@ -729,6 +736,11 @@ mod tests {
         assert_eq!(state_of(ValveId::Rcs1), Some(ValveState::Open));
         assert_eq!(state_of(ValveId::Rcs2), Some(ValveState::Closed));
         assert_eq!(state_of(ValveId::Omv), None);
+
+        // With real outputs, a valve that is not wired is refused instead of shown as open.
+        fsm.get_state_mut().connected_valves = Some(vec!["OMV".to_string()]);
+        assert!(apply_command(&mut fsm, &open_iso, 0.0).unwrap_err().contains("O-ISO is not connected"));
+        fsm.get_state_mut().connected_valves = None;
 
         fsm.set_flight_phase(FlightPhase::Armed, 0.0);
         assert!(apply_command(&mut fsm, &open_iso, 0.0).is_err());

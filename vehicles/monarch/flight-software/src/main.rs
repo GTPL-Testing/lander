@@ -2,13 +2,16 @@ use Lander::actuators::{ActuatorCommand, ActuatorSink, LoggingActuatorSink};
 use Lander::algorithms::control::MPC;
 use Lander::algorithms::guidance::{AsyncGuidance, FlightGuidance};
 use Lander::algorithms::navigator::Navigator;
+use Lander::gps::{PadGps, PadPhase};
+use Lander::hardware::{config::HardwareConfig, HardwareOutputs, LinuxPins};
 use Lander::fsm::FlightStateMachine;
 use Lander::timing::LoopTimer;
 use Lander::state::{self, SensorData};
 use Lander::telemetry::{self, GroundLink};
 use Lander::imu_serial::{self, Vn300Config};
 use Lander::state::IMU_TIMEOUT_S;
-use imu::Imu;
+use imu::{Imu, Mounting};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 
 fn spawn_stdin_channel() -> Receiver<String> {
@@ -16,7 +19,8 @@ fn spawn_stdin_channel() -> Receiver<String> {
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut line = String::new();
-        while stdin.read_line(&mut line).is_ok() {
+        // Ok(0): standard input is closed, as under systemd. The ground station still works.
+        while stdin.read_line(&mut line).is_ok_and(|n| n > 0) {
             let cmd = line.trim().to_lowercase();
             if !cmd.is_empty() {
                 let _ = tx.send(cmd);
@@ -25,6 +29,23 @@ fn spawn_stdin_channel() -> Receiver<String> {
         }
     });
     rx
+}
+
+/// Set by Ctrl-C and `kill`: abort, make the outputs safe, exit.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+fn catch_signals() {
+    extern "C" fn stop(_: libc::c_int) {
+        STOP.store(true, Ordering::Relaxed);
+    }
+    // SAFETY: the handler only stores to an atomic.
+    unsafe {
+        let handler = stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+        // A dropped SSH session must not end the flight.
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
 }
 
 pub struct Clock {
@@ -97,21 +118,49 @@ fn imu_six_dof() -> bool {
 }
 
 fn main() {
+    catch_signals();
     configure_realtime_priority();
     println!("Lander Flight State Machine Starting...");
     println!("Interactive console commands: 'arm', 'disarm', 'launch', 'abort'");
     
+    let vehicle = vehicle::full_scale();
+    let hardware = match HardwareConfig::load(vehicle.tvc.max_gimbal_deg, vehicle.propulsion.max_thrust_n) {
+        Ok(hardware) => hardware,
+        Err(e) => {
+            eprintln!("Hardware configuration refused: {e}");
+            std::process::exit(1);
+        }
+    };
+    let site = &hardware.navigation;
+    let mut navigator = Navigator::new();
+    match site.mag_field_enu_t {
+        Some(field) => navigator.config_mut().mag_field_enu_t = field,
+        None => println!("[Warning] No magnetic field for this site in hardware.toml: using the simulator's."),
+    }
+    if let Some(offset) = site.gps_antenna_offset_m {
+        navigator.config_mut().gps_antenna_offset_m = offset;
+    }
+    let mut pad_gps = PadGps::new(navigator.config().gps_antenna_offset_m);
+
     // Guidance (LCvx up, CoP-SOCP down) solves on its own thread so a slow solve never stalls the 500 Hz loop.
     let mut fsm = FlightStateMachine::new_with_algorithms(
-        Box::new(Navigator::new()),
+        Box::new(navigator),
         Box::new(AsyncGuidance::new(FlightGuidance::new())),
         Box::new(MPC::new()),
     );
     fsm.initialize();
 
-    // TODO(hardware): no actuator drivers exist yet; commands are logged, not applied.
-    let mut actuators = LoggingActuatorSink::new();
-    
+    fsm.aligner_mut().known_heading_deg = site.known_heading_deg;
+
+    // Claiming the outputs puts them in their safe state.
+    let mut outputs = HardwareOutputs::open(&hardware, &mut LinuxPins);
+    outputs.notes.iter().for_each(|note| println!("{note}"));
+    for fault in outputs.faults() {
+        println!("[Warning] {fault}");
+    }
+    fsm.get_state_mut().connected_valves = Some(outputs.connected_valves().map(str::to_string).collect());
+    let mut printed_commands = LoggingActuatorSink::new();
+
     let stdin_rx = spawn_stdin_channel();
     
     let clock = Clock::new();
@@ -127,7 +176,10 @@ fn main() {
 
     // The VN-300 on its serial port (settings: see Lander::imu_serial). Without it the FSM gets no IMU
     // samples and terminates the flight after IMU_TIMEOUT_S, as it would for a sensor failure in flight.
-    let vn300_cfg = Vn300Config::from_env();
+    let mut vn300_cfg = Vn300Config::from_env();
+    if let Some(rotation) = site.vn300_mounting {
+        vn300_cfg.mounting = Mounting { rotation };
+    }
     let mut imu_source = match imu_serial::open_vn300(&vn300_cfg) {
         Ok(vn300) => {
             println!("IMU: {} on {} at {} baud", vn300.info().model, vn300_cfg.port, vn300_cfg.baud);
@@ -148,6 +200,7 @@ fn main() {
         println!("IMU_DOF=6: magnetometer readings are dropped");
     }
     let mut imu_error_reported = false;
+    let mut last_fix = None;
     let mut next_imu_stats_time = 10.0;
         
     // Ground-station link. Telemetry is a convenience, never a reason not to fly.
@@ -163,10 +216,10 @@ fn main() {
         }
     };
 
-    // TODO(hardware): GPS/UWB position and the chamber and tank pressure transducers have no drivers
-    // here yet. Their readings stay None (never zeros): the navigator runs on the IMU alone and the
-    // preflight checks refuse to arm without a position fix and pressures.
-    println!("[Warning] No position (GPS/UWB) or pressure sources connected: arming stays blocked.");
+    // TODO(hardware): the chamber and tank pressure transducers have no driver, because how they reach
+    // the flight computer is not recorded. Their readings stay None (never zeros), and the preflight
+    // checks refuse to arm without them.
+    println!("[Warning] No pressure sources connected: arming stays blocked.");
 
     println!("FSM running...");
 
@@ -176,6 +229,10 @@ fn main() {
     loop {
         timer.begin(std::time::Instant::now());
         let mission_time = clock.elapsed_secs();
+
+        if STOP.load(Ordering::Relaxed) {
+            fsm.abort(mission_time);
+        }
 
         // Check for stdin commands
         if let Ok(cmd) = stdin_rx.try_recv() {
@@ -228,6 +285,21 @@ fn main() {
             }
         }
 
+        // GPS: the VN-300's own receiver, relative to where the vehicle stood on the pad.
+        let fix = imu_source.as_mut().and_then(|vn300| vn300.take_gnss());
+        if fix.is_some() {
+            last_fix = fix;
+        }
+        let gps = fix.and_then(|fix| {
+            let state = fsm.get_state();
+            let phase = match (state.flight_phase, state.aligned) {
+                (state::FlightPhase::Standby, true) => PadPhase::Standing(state.vehicle_state.attitude),
+                (state::FlightPhase::Standby, false) => PadPhase::NotReady,
+                _ => PadPhase::Frozen,
+            };
+            pad_gps.update(&fix, phase)
+        });
+
         // VN-300 link health every 10 s: packet count, CRC failures, configuration mismatches.
         if let Some(vn300) = imu_source.as_ref() {
             if mission_time >= next_imu_stats_time {
@@ -239,24 +311,47 @@ fn main() {
                 );
                 println!("{}", msg);
                 fsm.record_diagnostic(mission_time, &msg);
+                let msg = match &last_fix {
+                    None => "GPS: nothing from the VN-300 yet".to_string(),
+                    Some(fix) => format!(
+                        "GPS: {:.1} s ago, 3D fix {}, satellites {:?}, sigma north/east/down {:?} m, age when sent {:?} s",
+                        mission_time - fix.received_s, fix.is_3d, fix.num_sats, fix.sigma_ned_m, fix.age_s
+                    ),
+                };
+                println!("{}", msg);
+                fsm.record_diagnostic(mission_time, &msg);
             }
         }
         // Only measurements that arrived this tick are passed on; nothing is made up.
         let sensor_data = SensorData {
             timestamp: mission_time,
             imu_data,
-            gps_data: None,
-            gps_acquired_at: None,
+            gps_data: gps.map(|fix| fix.position),
+            gps_acquired_at: gps.map(|fix| fix.measured_s),
             uwb_acquired_at: None,
             uwb_data: None,
             chamber_pressure: None,
             tank_pressure: None,
         };
 
+        let faults = outputs.faults();
+        if fsm.get_state().output_faults != faults {
+            fsm.get_state_mut().output_faults = faults;
+        }
+
         // Step the flight state machine (also writes this tick to the MCAP recording)
         let control_output = fsm.step(&sensor_data);
-        actuators.apply(&ActuatorCommand::from_step(control_output), mission_time);
-        
+        let command = ActuatorCommand::from_step(control_output);
+        if control_output.is_some() {
+            outputs.set_valves(&fsm.get_state().valve_overrides);
+            outputs.apply(&command, mission_time);
+        } else {
+            outputs.safe(mission_time);
+        }
+        if !outputs.any_connected() {
+            printed_commands.apply(&command, mission_time);
+        }
+
         // Drain FSM diagnostic messages once for the ground station (step() already recorded them)
         let diagnostics: Vec<String> = fsm.take_diagnostics();
 
@@ -273,7 +368,7 @@ fn main() {
         }
         
         if fsm.get_state().flight_terminated {
-            actuators.safe(mission_time);
+            outputs.safe(mission_time);
             let reason = fsm.get_state().termination_reason.clone().unwrap_or_else(|| "Unknown".to_string());
             let msg = format!("Flight terminated - zeroing controls. Reason: {}", reason);
             println!("{}", msg);
@@ -282,7 +377,7 @@ fn main() {
         }
         
         if fsm.get_state().flight_phase == state::FlightPhase::Landed {
-            actuators.safe(mission_time);
+            outputs.safe(mission_time);
             println!("Landed successfully at {:.2}m altitude!", fsm.get_state().vehicle_state.position.z);
             fsm.record_diagnostic(mission_time, "Landed successfully!");
             break;
@@ -308,8 +403,15 @@ fn main() {
         }
     }
 
-    actuators.safe(clock.elapsed_secs());
+    outputs.safe(clock.elapsed_secs());
     // Finish logging and flush
     let _ = fsm.stop_recording();
+    if outputs.any_connected() && !STOP.load(Ordering::Relaxed) {
+        // The kernel does not promise what a GPIO line does once nobody holds it.
+        println!("Holding the outputs safe. 'quit' or Ctrl-C lets go of them and exits.");
+        while !STOP.load(Ordering::Relaxed) && !stdin_rx.try_iter().any(|line| line == "quit") {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     println!("FSM execution ended");
 }

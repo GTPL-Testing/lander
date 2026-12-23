@@ -323,6 +323,7 @@ impl FlightStateMachine {
         } else if now - s.last_pressure_time > PREFLIGHT_SENSOR_MAX_AGE_S {
             faults.push(format!("no chamber and tank pressure for {:.2}s", now - s.last_pressure_time));
         }
+        faults.extend(s.output_faults.iter().cloned());
         let tilt = self.tilt_from_vertical();
         if tilt > self.limits.max_tilt_deg.to_radians() {
             faults.push(format!("tilt {:.1} deg exceeds {} deg", tilt.to_degrees(), self.limits.max_tilt_deg));
@@ -606,6 +607,11 @@ impl FlightStateMachine {
         self.state.jog_setpoint = None;
         self.state.diagnostics_queue.push(format!("Flight phase transition: {:?} -> {:?}", from, to));
         self.autopilot.set_flight_phase(to);
+        if from == FlightPhase::Standby && to != FlightPhase::Standby {
+            // From here on the roll thrusters belong to the roll controller.
+            self.state.valve_overrides.remove("RCS1");
+            self.state.valve_overrides.remove("RCS2");
+        }
         self.aligner.restart();
         self.touchdown.reset();
         self.in_contact = false;

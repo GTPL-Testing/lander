@@ -243,9 +243,13 @@ pub struct ControlLoopState {
     pub control_mode: ControlMode,
     pub jog_setpoint: Option<JogSetpoint>,
     /// Operator valve commands from the ground station, keyed by P&ID tag ("OMV", "O-ISO", ...).
-    /// TODO: nothing actuates these yet. Lander has no valve hardware layer; this is where one
-    ///       should read its commands from. For now they are only echoed back in stand telemetry.
+    /// They only change in Standby and hold through the flight, except RCS1 and RCS2, which belong to
+    /// the roll controller from arming on.
     pub valve_overrides: BTreeMap<&'static str, bool>,
+    /// The valves that have an output on this computer. None when nobody says (the simulator).
+    pub connected_valves: Option<Vec<String>>,
+    /// Faults of the outputs, set by the flight loop. They block arming and launch.
+    pub output_faults: Vec<String>,
 }
 
 impl Default for ControlLoopState {
@@ -285,6 +289,8 @@ impl Default for ControlLoopState {
             control_mode: ControlMode::Auto,
             jog_setpoint: None,
             valve_overrides: BTreeMap::new(),
+            connected_valves: None,
+            output_faults: Vec::new(),
         }
     }
 }

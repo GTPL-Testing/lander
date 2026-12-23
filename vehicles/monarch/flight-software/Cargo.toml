@@ -26,6 +26,8 @@ planner_f.workspace = true
 MPC.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
+# hardware.toml (src/hardware).
+toml.workspace = true
 mcap = "0.25.0"
 libc = "0.2"
 # Ground-station wire protocol (telemetry downlink / command uplink), see src/telemetry.rs.
