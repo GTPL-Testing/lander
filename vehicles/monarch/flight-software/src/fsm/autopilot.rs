@@ -21,8 +21,8 @@ fn advance_sequence(sequence: &[Array1<f64>], nodes: f64) -> Vec<Array1<f64>> {
 }
 
 /// Sink rate after a landing plan ends without a touchdown [m/s] (the paper's simulations use the same).
-/// Above `LANDED_SPEED_M_S`, so the engine is cut by contact with the pad and not by passing the
-/// Landed altitude on the way down.
+/// It carries on through the height navigation believes is the pad, so the vehicle always reaches the
+/// real one, and unloads the engine once there, which is how touchdown is detected (`fsm::touchdown`).
 const FINAL_SINK_M_S: f64 = 0.3;
 
 /// MPC attitude, body rate and [theta, phi, thrust] references
@@ -344,7 +344,7 @@ impl Autopilot {
                 if let Some(&last_pos) = trajectory.positions.last() {
                     interp_p = last_pos;
                     interp_v = [0.0, 0.0, 0.0];
-                    if trajectory.planner == Planner::CopSocp {
+                    if state.flight_phase == FlightPhase::Descent {
                         // The plan is over and the vehicle still flies: sink onto the pad instead of
                         // hovering at the height navigation believes is the pad.
                         interp_p[2] -= FINAL_SINK_M_S * (t_target - trajectory.time_of_flight_s);
@@ -537,12 +537,18 @@ mod tests {
     #[test]
     fn a_landing_plan_that_ran_out_sinks_onto_the_pad() {
         let mut plan = trajectory([0.0, 0.0, 9.81]);
-        plan.planner = Planner::CopSocp;
-        let state = ControlLoopState::default();
+        let mut state = ControlLoopState::default();
+        for planner in [Planner::CopSocp, Planner::Lcvx] {
+            plan.planner = planner;
+            state.flight_phase = FlightPhase::Descent;
+            let (xref, _) = Autopilot::new().generate_mpc_reference(&state, &plan, plan.time_of_flight_s + 1.0);
+            assert!((xref[0][2] - (10.0 - FINAL_SINK_M_S)).abs() < 1e-9);
+            assert_eq!(xref[0][9], -FINAL_SINK_M_S);
+        }
+        // An ascent plan that ran out holds its end point.
+        state.flight_phase = FlightPhase::Ascent;
         let (xref, _) = Autopilot::new().generate_mpc_reference(&state, &plan, plan.time_of_flight_s + 1.0);
-        assert!((xref[0][2] - (10.0 - FINAL_SINK_M_S)).abs() < 1e-9);
-        assert_eq!(xref[0][9], -FINAL_SINK_M_S);
-        assert!(FINAL_SINK_M_S > crate::state::LANDED_SPEED_M_S);
+        assert_eq!((xref[0][2], xref[0][9]), (10.0, 0.0));
     }
 
     #[test]

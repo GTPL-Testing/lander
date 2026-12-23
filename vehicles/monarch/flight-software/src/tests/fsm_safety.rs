@@ -146,3 +146,31 @@ fn small_pitch_does_not_terminate() {
     run(&mut fsm, 0.02, 0.03, |t| sensors(t, attitude));
     assert!(!fsm.get_state().flight_terminated, "{:?}", fsm.get_state().termination_reason);
 }
+
+#[test]
+fn the_engine_is_cut_by_contact_and_not_by_height() {
+    let mut fsm = ready_fsm();
+    let mut start = Array1::zeros(16);
+    (start[2], start[6]) = (crate::state::PAD_COM_HEIGHT_M + 0.05, 1.0);
+    fsm.autopilot_mut().navigator_mut().inject_state(start, Array2::eye(15) * 1e-6, Array2::eye(15) * 1e-9);
+    fsm.set_flight_phase(FlightPhase::Descent, 0.02);
+    // Still flying: the accelerometer reads what the engine gives, a little under the weight. Slow and
+    // 5 cm above the pad, where the engine used to be cut.
+    let mut t = 0.02;
+    while t < 0.6 {
+        t += DT;
+        let thrust = fsm.get_state().last_thrust / fsm.get_state().mass;
+        fsm.step(&SensorData { gps_data: None, imu_data: Some(ImuSample::new(t, [0.0, 0.0, thrust], [0.0; 3])), ..level(t) });
+        assert!(!fsm.get_state().flight_terminated, "{:?}", fsm.get_state().termination_reason);
+        assert_eq!(fsm.get_state().flight_phase, FlightPhase::Descent, "t = {t}");
+    }
+    // On the pad: 1 g whatever the engine does, and the engine is told to give less than the weight.
+    while t < 3.0 && fsm.get_state().flight_phase == FlightPhase::Descent {
+        t += DT;
+        fsm.get_state_mut().last_thrust = 450.0;
+        fsm.step(&SensorData { gps_data: None, ..level(t) });
+    }
+    assert_eq!(fsm.get_state().flight_phase, FlightPhase::Landed);
+    let out = fsm.step(&SensorData { gps_data: None, ..level(t + DT) }).unwrap();
+    assert_eq!(out[2], 0.0);
+}

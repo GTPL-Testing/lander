@@ -11,16 +11,21 @@ use ndarray::{Array1, Array2};
 mod scheduler;
 mod actuator;
 mod autopilot;
+mod touchdown;
 
 pub use scheduler::Scheduler;
 pub use actuator::ActuatorController;
 pub use autopilot::Autopilot;
+pub use touchdown::{TouchdownDetector, TouchdownInput};
 
 pub struct FlightStateMachine {
     autopilot: Autopilot,
     actuator_controller: ActuatorController,
     scheduler: Scheduler,
     state: ControlLoopState,
+    touchdown: TouchdownDetector,
+    /// The ground carries the vehicle (see `touchdown`). Only set in Descent.
+    in_contact: bool,
     goal: [f64; 3],
     limits: FlightLimits,
     vehicle: Vehicle,
@@ -36,6 +41,8 @@ impl FlightStateMachine {
             actuator_controller: ActuatorController::new(),
             scheduler: Scheduler::new(500.0, 1.0, 50.0),
             state: ControlLoopState::default(),
+            touchdown: TouchdownDetector::default(),
+            in_contact: false,
             goal: [0.0, 0.0, 50.0], // The ascent target. The descent targets the pad at the origin, CoM at PAD_COM_HEIGHT_M.
             limits: FlightLimits::default(),
             vehicle: Vehicle::default(),
@@ -59,6 +66,8 @@ impl FlightStateMachine {
             actuator_controller: ActuatorController::new(),
             scheduler: Scheduler::new(500.0, 1.0, 50.0),
             state: ControlLoopState::default(),
+            touchdown: TouchdownDetector::default(),
+            in_contact: false,
             goal: [0.0, 0.0, 50.0],
             limits: FlightLimits::default(),
             vehicle: Vehicle::default(),
@@ -550,11 +559,7 @@ impl FlightStateMachine {
                 }
             },
             FlightPhase::Descent => {
-                let v = &self.state.vehicle_state.velocity;
-                let speed = (v.x.powi(2) + v.y.powi(2) + v.z.powi(2)).sqrt();
-                if current_altitude <= crate::state::PAD_COM_HEIGHT_M + crate::state::LANDED_ALTITUDE_TOLERANCE_M
-                    && speed < crate::state::LANDED_SPEED_M_S
-                {
+                if self.in_contact {
                     FlightPhase::Landed
                 } else {
                     FlightPhase::Descent
@@ -574,6 +579,8 @@ impl FlightStateMachine {
         self.state.jog_setpoint = None;
         self.state.diagnostics_queue.push(format!("Flight phase transition: {:?} -> {:?}", from, to));
         self.autopilot.set_flight_phase(to);
+        self.touchdown.reset();
+        self.in_contact = false;
         // Plan for the new phase now instead of at the next 1 Hz guidance tick. Armed -> Ascent drops
         // the plan made on the pad, whose clock started when it was made, not at liftoff.
         if to == FlightPhase::Ascent || to == FlightPhase::Descent {
@@ -679,6 +686,7 @@ impl FlightStateMachine {
             }
         }
 
+        self.watch_for_touchdown(sensor_data);
         let old_phase = self.state.flight_phase;
         let new_phase = self.next_phase(self.goal, now);
         if new_phase != old_phase {
@@ -740,6 +748,27 @@ impl FlightStateMachine {
         Some(control_signals)
     }
     
+    /// In Descent, feed the touchdown detector. `sensor_data` is validated.
+    fn watch_for_touchdown(&mut self, sensor_data: &SensorData) {
+        let Some(imu) = sensor_data.imu_data.as_ref().filter(|_| self.state.flight_phase == FlightPhase::Descent) else {
+            return;
+        };
+        self.in_contact = self.touchdown.update(&TouchdownInput {
+            imu_time: imu.timestamp_s,
+            accel: imu.accel.into(),
+            gyro: imu.gyro.into(),
+            thrust_n: self.state.last_thrust,
+            mass_kg: self.state.mass,
+            height_m: self.state.vehicle_state.position.z,
+        });
+        if self.in_contact {
+            self.state.diagnostics_queue.push(format!(
+                "Touchdown: the pad carries the vehicle (thrust command {:.0} N, estimated height {:.2} m). Engine cut.",
+                self.state.last_thrust, self.state.vehicle_state.position.z
+            ));
+        }
+    }
+
     fn is_flight_phase(phase: FlightPhase) -> bool {
         matches!(phase, FlightPhase::Ascent | FlightPhase::Hover | FlightPhase::Descent)
     }
