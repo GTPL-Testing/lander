@@ -27,7 +27,7 @@
 //! assert!((sample.accel[2] - 9.81).abs() < 1e-5);
 //! ```
 
-use super::protocol::{common, crc16, group, imu, Packet, MAX_PACKET_LEN, SYNC};
+use super::protocol::{common, crc16, gnss, group, imu, Packet, MAX_PACKET_LEN, SYNC};
 use super::ByteSource;
 use crate::{ImuSample, Mounting};
 
@@ -87,11 +87,13 @@ impl Encoded {
 ///   and acceleration, INS status.
 /// - IMU group: uncompensated magnetometer, accelerometer and gyroscope, temperature, pressure,
 ///   delta-theta (needs `delta_time_s` too), delta-velocity, compensated magnetometer.
+/// - GNSS1 group: time of week, satellites, fix type, position, velocity, position uncertainty.
 ///
 /// Decoding the result gives back `p`. A packet with no fields at all is not valid VectorNav output.
 pub fn encode(p: &Packet) -> Encoded {
     let mut common_mask = 0u16;
     let mut imu_mask = 0u16;
+    let mut gnss_mask = 0u16;
     let set = |present: bool, mask: &mut u16, bit: u16| {
         if present {
             *mask |= bit;
@@ -114,12 +116,22 @@ pub fn encode(p: &Packet) -> Encoded {
     set(p.delta_velocity.is_some(), &mut imu_mask, imu::DELTA_VEL);
     set(p.mag_gauss.is_some(), &mut imu_mask, imu::MAG);
 
+    set(p.gnss_tow_ns.is_some(), &mut gnss_mask, gnss::TOW);
+    set(p.gnss_num_sats.is_some(), &mut gnss_mask, gnss::NUM_SATS);
+    set(p.gnss_fix.is_some(), &mut gnss_mask, gnss::FIX);
+    set(p.gnss_lla.is_some(), &mut gnss_mask, gnss::POS_LLA);
+    set(p.gnss_vel_ned.is_some(), &mut gnss_mask, gnss::VEL_NED);
+    set(p.gnss_pos_sigma_ned.is_some(), &mut gnss_mask, gnss::POS_U);
+
     let mut groups = 0u8;
     if common_mask != 0 {
         groups |= group::COMMON;
     }
     if imu_mask != 0 {
         groups |= group::IMU;
+    }
+    if gnss_mask != 0 {
+        groups |= group::GNSS1;
     }
 
     let mut out = Encoded { buf: [0; MAX_PACKET_LEN], len: 0 };
@@ -130,8 +142,11 @@ pub fn encode(p: &Packet) -> Encoded {
     if imu_mask != 0 {
         out.put(&imu_mask.to_le_bytes());
     }
+    if gnss_mask != 0 {
+        out.put(&gnss_mask.to_le_bytes());
+    }
 
-    // Payload: Common fields, then IMU fields, each in ascending bit order.
+    // Payload: Common, IMU, then GNSS1 fields, each in ascending bit order.
     if let Some(t) = p.time_startup_ns {
         out.put(&t.to_le_bytes());
     }
@@ -177,6 +192,24 @@ pub fn encode(p: &Packet) -> Encoded {
     }
     if let Some(m) = p.mag_gauss {
         out.f32s(&m);
+    }
+    if let Some(t) = p.gnss_tow_ns {
+        out.put(&t.to_le_bytes());
+    }
+    if let Some(n) = p.gnss_num_sats {
+        out.put(&[n]);
+    }
+    if let Some(fix) = p.gnss_fix {
+        out.put(&[fix]);
+    }
+    for value in p.gnss_lla.iter().flatten() {
+        out.put(&value.to_le_bytes());
+    }
+    if let Some(v) = p.gnss_vel_ned {
+        out.f32s(&v);
+    }
+    if let Some(s) = p.gnss_pos_sigma_ned {
+        out.f32s(&s);
     }
 
     let crc = crc16(&out.buf[1..out.len]);

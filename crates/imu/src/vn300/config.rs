@@ -9,7 +9,7 @@
 
 use core::fmt::Write;
 
-use super::protocol::{common, group, imu};
+use super::protocol::{common, gnss, group, imu};
 
 /// Longest command this module builds, in bytes.
 pub const MAX_COMMAND_LEN: usize = 96;
@@ -95,6 +95,8 @@ pub struct BinaryOutput {
     pub time: u16,
     /// IMU group field mask (0 = group off).
     pub imu: u16,
+    /// GNSS1 group field mask (0 = group off).
+    pub gnss1: u16,
 }
 
 impl BinaryOutput {
@@ -116,7 +118,26 @@ impl BinaryOutput {
                 | common::INS_STATUS,
             time: 0,
             imu: imu::UNCOMP_ACCEL | imu::UNCOMP_GYRO,
+            gnss1: 0,
         }
+    }
+
+    /// The GNSS fix for navigation, sent as its own slow output next to [`recommended`](Self::recommended):
+    /// GPS time (to tell how old the fix is), time of week, satellites, fix type, position, velocity
+    /// and position uncertainty. 74 bytes per packet.
+    pub const fn gnss_fix(async_mode: u8, rate_divisor: u16) -> Self {
+        Self {
+            async_mode,
+            rate_divisor,
+            common: common::TIME_GPS,
+            time: 0,
+            imu: 0,
+            gnss1: gnss::TOW | gnss::NUM_SATS | gnss::FIX | gnss::POS_LLA | gnss::VEL_NED | gnss::POS_U,
+        }
+    }
+
+    fn masks(&self) -> [u16; 4] {
+        [self.common, self.time, self.imu, self.gnss1]
     }
 
     /// `groups` byte implied by the non-zero masks.
@@ -131,14 +152,17 @@ impl BinaryOutput {
         if self.imu != 0 {
             g |= group::IMU;
         }
+        if self.gnss1 != 0 {
+            g |= group::GNSS1;
+        }
         g
     }
 
     /// Bytes per packet, header and CRC included.
     pub fn packet_len(&self) -> usize {
-        let masks = [self.common, self.time, self.imu];
-        let present: [u16; 3] = {
-            let mut out = [0u16; 3];
+        let masks = self.masks();
+        let present: [u16; 4] = {
+            let mut out = [0u16; 4];
             let mut n = 0;
             for m in masks {
                 if m != 0 {
@@ -157,7 +181,7 @@ impl BinaryOutput {
     pub fn command(&self, register: u8) -> Option<Command> {
         let mut body = Command { buf: [0; MAX_COMMAND_LEN], len: 0 };
         write!(body, "VNWRG,{},{},{},{:02X}", register, self.async_mode, self.rate_divisor, self.groups()).ok()?;
-        for mask in [self.common, self.time, self.imu] {
+        for mask in self.masks() {
             if mask != 0 {
                 write!(body, ",{:04X}", mask).ok()?;
             }
@@ -188,6 +212,13 @@ mod tests {
         let body = "VNWRG,75,1,4,05,1C11,000C";
         assert_eq!(c.as_str(), std::format!("${}*{:02X}\r\n", body, checksum(body.as_bytes())));
         assert_eq!(out.packet_len(), 106);
+    }
+
+    #[test]
+    fn gnss_output_register_write() {
+        let out = BinaryOutput::gnss_fix(3, 80);
+        assert!(out.command(76).unwrap().as_str().starts_with("$VNWRG,76,3,80,09,0002,02BA*"));
+        assert_eq!(out.packet_len(), 74);
     }
 
     #[test]

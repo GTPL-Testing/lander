@@ -151,12 +151,70 @@ fn newest_packet_wins_and_seq_shows_the_dropped_one() {
 }
 
 #[test]
-fn gnss_groups_are_reported_unsupported_not_misparsed() {
+fn undecoded_groups_are_reported_unsupported_not_misparsed() {
     let mut vn = driver(Mounting::IDENTITY);
-    feed(&mut vn, &packet(group::GNSS1, &[0x0001], &[0u8; 8]));
+    feed(&mut vn, &packet(group::GNSS2, &[0x0001], &[0u8; 8]));
     assert_eq!(vn.read(0.0), Ok(None));
     assert!(vn.stats().unsupported >= 1);
     assert_eq!(vn.stats().packets, 0);
+}
+
+fn fix_packet(tow_ns: u64, time_gps_ns: u64, height: f64) -> Packet {
+    Packet {
+        time_gps_ns: Some(time_gps_ns),
+        gnss_tow_ns: Some(tow_ns),
+        gnss_num_sats: Some(17),
+        gnss_fix: Some(3),
+        gnss_lla: Some([33.7, -84.4, height]),
+        gnss_vel_ned: Some([1.0, 2.0, 3.0]),
+        gnss_pos_sigma_ned: Some([0.5, 0.6, 1.2]),
+        ..Packet::default()
+    }
+}
+
+#[test]
+fn gnss_fixes_come_out_once_and_leave_the_imu_stream_alone() {
+    let mut vn = driver(Mounting::IDENTITY);
+    let week = 7 * 24 * 3600 * 1_000_000_000u64;
+    let tow = 1_000_000_000u64;
+    let imu = common_packet(1, [0.0, 0.0, 9.81], [0.0; 3]);
+    let fix = emulator::encode(&fix_packet(tow, 2400 * week + tow + 80_000_000, 300.0));
+    // The fix arrives last, in the same read as an IMU packet: both are used.
+    feed(&mut vn, &imu);
+    feed(&mut vn, fix.as_bytes());
+    assert!(vn.read(5.0).unwrap().is_some());
+    let got = vn.take_gnss().expect("a fix");
+    assert_eq!((got.received_s, got.tow_ns, got.is_3d, got.num_sats), (5.0, tow, true, Some(17)));
+    assert!(close(got.age_s.unwrap(), 0.08));
+    assert_eq!((got.latitude_deg, got.longitude_deg, got.height_m), (33.7, -84.4, 300.0));
+    assert_eq!(got.velocity_ned, Some([1.0, 2.0, 3.0]));
+    assert!(vn.take_gnss().is_none());
+    assert_eq!((vn.stats().superseded, vn.stats().incomplete, vn.stats().packets), (0, 0, 2));
+
+    // The sensor repeats a fix until the receiver has a new one.
+    feed(&mut vn, fix.as_bytes());
+    assert_eq!(vn.read(5.1), Ok(None));
+    assert!(vn.take_gnss().is_none());
+
+    // A GPS time that does not fit the fix gives no age.
+    feed(&mut vn, emulator::encode(&fix_packet(tow + 200_000_000, 0, 300.0)).as_bytes());
+    assert_eq!(vn.read(5.2), Ok(None));
+    assert_eq!(vn.take_gnss().unwrap().age_s, None);
+}
+
+#[test]
+fn every_gnss_field_is_stepped_over_correctly() {
+    // All fields of the group, each byte of a field set to its bit number, then an odd length check.
+    let sizes = [8usize, 8, 2, 1, 1, 24, 24, 12, 12, 12, 4, 4, 2, 28];
+    let payload: Vec<u8> = sizes.iter().enumerate().flat_map(|(bit, n)| std::iter::repeat(bit as u8).take(*n)).collect();
+    let bytes = packet(group::GNSS1, &[0x3FFF], &payload);
+    let protocol::Frame::Packet { packet: p, len } = protocol::parse_frame(&bytes) else { panic!("not decoded") };
+    assert_eq!(len, bytes.len());
+    assert_eq!(p.gnss_tow_ns, Some(u64::from_le_bytes([1; 8])));
+    assert_eq!((p.gnss_num_sats, p.gnss_fix), (Some(3), Some(4)));
+    assert_eq!(p.gnss_lla, Some([f64::from_le_bytes([5; 8]); 3]));
+    assert_eq!(p.gnss_vel_ned, Some([f32::from_le_bytes([7; 4]); 3]));
+    assert_eq!(p.gnss_pos_sigma_ned, Some([f32::from_le_bytes([9; 4]); 3]));
 }
 
 #[test]
