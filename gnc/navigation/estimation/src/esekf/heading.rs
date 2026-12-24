@@ -58,6 +58,7 @@ impl Esekf {
     /// Returns false, changing nothing but `rejected`, for a non-finite or zero reading, a reading or
     /// reference with no horizontal component, or an outlier by the 1-DOF gate.
     pub fn update_mag_heading(&mut self, m_meas: &V3, m_ref: &V3, sigma_heading: f64) -> bool {
+        self.last_nis = None;
         if !(sigma_heading > 0.0) || !sigma_heading.is_finite() {
             return false;
         }
@@ -75,6 +76,7 @@ impl Esekf {
         let r = sigma_heading * sigma_heading;
         let pht = self.p * h.transpose();
         let s = (h * pht)[(0, 0)] + r;
+        self.last_nis = Some(y * y / s);
         if !(y * y <= GATE_1DOF * s) {
             self.rejected += 1;
             return false;

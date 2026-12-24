@@ -104,6 +104,7 @@ impl Esekf {
     /// outside [min_range, max_range] or the beam is more than max_tilt from straight down (not counted:
     /// these are readings the sensor can't give, not outliers); or if the 1-DOF gate rejects it.
     pub fn update_lidar(&mut self, range: f64, sigma: f64, cfg: &LidarConfig) -> bool {
+        self.last_nis = None;
         if !range.is_finite() || range <= 0.0 {
             self.rejected += 1;
             return false;

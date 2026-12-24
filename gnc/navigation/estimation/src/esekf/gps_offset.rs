@@ -29,6 +29,7 @@ impl Esekf {
     /// finite (not counted in `rejected`: these are not readings), or if the fix is not finite or is
     /// an outlier by the 3-DOF gate (counted, as for `update_gps`).
     pub fn update_gps_offset(&mut self, z: &V3, sigma: &V3, antenna_offset: &V3) -> bool {
+        self.last_nis = None;
         let sigma_ok = sigma.iter().all(|s| s.is_finite() && *s > 0.0);
         if !sigma_ok || !antenna_offset.iter().all(|v| v.is_finite()) {
             return false;

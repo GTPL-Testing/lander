@@ -5,11 +5,15 @@ pub struct Esekf {
     pub p: Mat<15, 15>, // covariance of the error state
     pub spec: ImuSpec,  // IMU noise parameters, for Q
     pub rejected: u32,  // measurements refused by the gate
+    /// Normalized innovation squared of the last measurement: its distance from the prediction, in units
+    /// of the filter's own uncertainty, which is what the gate compares. None if the last update refused
+    /// the reading before it got that far. For logs; the filter does not use it.
+    pub last_nis: Option<f64>,
 }
 
 impl Esekf {
     pub fn new(x: Nominal, p: Mat<15, 15>, spec: ImuSpec) -> Self {
-        Esekf { x, p, spec, rejected: 0 }
+        Esekf { x, p, spec, rejected: 0, last_nis: None }
     }
 
     /// IMU step: nominal state through the strapdown equations, covariance through F.

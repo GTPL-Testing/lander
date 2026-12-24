@@ -11,6 +11,7 @@ impl Esekf {
     /// Only the direction is used: the reading is normalised first, and sigma is the per-axis noise of
     /// that unit direction (0.02 is about 1 degree). A zero or non-finite reading is refused.
     pub fn update_mag(&mut self, m_meas: &V3, m_ref: &V3, sigma: f64) -> bool {
+        self.last_nis = None;
         let n = m_meas.norm();
         if !(n > 1e-12) || !n.is_finite() {
             self.rejected += 1;

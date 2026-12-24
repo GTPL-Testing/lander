@@ -15,6 +15,7 @@ impl Esekf {
     /// Returns false, changing nothing but `rejected`, if y is not finite or the NIS exceeds `gate`
     /// (or false with no change at all if S is not positive definite).
     pub fn update<const M: usize>(&mut self, y: &Vector<M>, h: &Mat<M, 15>, r: &Mat<M, M>, gate: f64) -> bool {
+        self.last_nis = None;
         if !y.iter().all(|v| v.is_finite()) {
             self.rejected += 1; // a NaN or infinite reading: refuse it like an outlier
             return false;
@@ -26,6 +27,7 @@ impl Esekf {
             None => return false,
         };
         let nis = y.dot(&s_inv_y);
+        self.last_nis = Some(nis);
         if !(nis <= gate) {
             // written so that a NaN NIS is refused too (every comparison with NaN is false)
             self.rejected += 1;
