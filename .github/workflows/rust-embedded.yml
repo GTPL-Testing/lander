@@ -6,14 +6,14 @@ on:
     paths:
       - vehicles/monoprop/firmware/**
       - gnc/navigation/estimation/**
-      - crates/sensors/**
       - .github/workflows/rust-embedded.yml
+      - crates/sensors/**
   pull_request:
     paths:
       - vehicles/monoprop/firmware/**
       - gnc/navigation/estimation/**
-      - crates/sensors/**
       - .github/workflows/rust-embedded.yml
+      - crates/sensors/**
   workflow_dispatch:
 
 concurrency:
