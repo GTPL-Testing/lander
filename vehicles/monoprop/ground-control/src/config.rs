@@ -171,17 +171,32 @@ impl Vehicle {
         Ok(())
     }
 
+    /// ESC fraction for a thrust [N]. Held at the ends of the curve.
+    pub fn esc_fraction(&self, thrust_n: f64) -> f64 {
+        interpolate(&self.thrust_curve, 1, 0, thrust_n)
+    }
+
+    /// Thrust [N] at an ESC fraction. Held at the ends of the curve.
+    pub fn thrust_at(&self, esc_fraction: f64) -> f64 {
+        interpolate(&self.thrust_curve, 0, 1, esc_fraction)
+    }
+
     pub fn throttle(&self, thrust_n: f64) -> Result<f32> {
         ensure!(
             thrust_n.is_finite() && thrust_n >= 0.0 && thrust_n <= self.max_thrust_n + 1e-6,
             "invalid MPC thrust"
         );
-        for pair in self.thrust_curve.windows(2) {
-            if thrust_n <= pair[1][1] {
-                let fraction = (thrust_n - pair[0][1]) / (pair[1][1] - pair[0][1]);
-                return Ok((pair[0][0] + fraction * (pair[1][0] - pair[0][0])) as f32);
-            }
-        }
-        anyhow::bail!("thrust outside calibration curve")
+        Ok(self.esc_fraction(thrust_n) as f32)
     }
+}
+
+/// Column `to` of a strictly increasing `curve` where column `from` is `x`.
+fn interpolate(curve: &[[f64; 2]], from: usize, to: usize, x: f64) -> f64 {
+    for pair in curve.windows(2) {
+        if x <= pair[1][from] {
+            let fraction = ((x - pair[0][from]) / (pair[1][from] - pair[0][from])).max(0.0);
+            return pair[0][to] + fraction * (pair[1][to] - pair[0][to]);
+        }
+    }
+    curve[curve.len() - 1][to]
 }

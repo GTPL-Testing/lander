@@ -25,6 +25,22 @@ fn advance_sequence(sequence: &[Array1<f64>], nodes: f64) -> Vec<Array1<f64>> {
 /// Landed altitude on the way down.
 const FINAL_SINK_M_S: f64 = 0.3;
 
+/// Deceleration while there is no plan to follow [m/s^2]. Asking for an instant stop instead makes the
+/// MPC tip the vehicle over: at minimum throttle, leaning is the only way left to lose climb rate.
+const BRAKING_M_S2: f64 = 2.0;
+
+/// Position, velocity and acceleration `t` seconds into braking to a stop at `BRAKING_M_S2`.
+fn braking(p: nalgebra::Vector3<f64>, v: nalgebra::Vector3<f64>, t: f64) -> (nalgebra::Vector3<f64>, nalgebra::Vector3<f64>, nalgebra::Vector3<f64>) {
+    let stop = v.norm() / BRAKING_M_S2;
+    if !(stop > 1e-6) {
+        return (p, nalgebra::Vector3::zeros(), nalgebra::Vector3::zeros());
+    }
+    let a = -v / stop;
+    let moving = t.min(stop);
+    let now = if t < stop { a } else { nalgebra::Vector3::zeros() };
+    (p + v * moving + a * (0.5 * moving * moving), v + a * moving, now)
+}
+
 /// MPC attitude, body rate and [theta, phi, thrust] references
 /// for a planned pose. No twist about the thrust axis, like `thrust_attitude`. None if degenerate.
 fn pose_reference(pose: &PoseNode) -> Option<(nalgebra::Quaternion<f64>, nalgebra::Vector3<f64>, [f64; 3])> {
@@ -123,6 +139,12 @@ impl Autopilot {
     pub fn set_flight_phase(&mut self, phase: FlightPhase) {
         self.phase_id = self.phase_id.wrapping_add(1);
         self.guidance_pending = false;
+        self.controller.set_flight_phase(phase);
+    }
+
+    /// Put the controller back on its weights for `phase`. Unlike `set_flight_phase` this keeps the
+    /// guidance plan: the phase did not change.
+    pub fn reapply_phase_weights(&mut self, phase: FlightPhase) {
         self.controller.set_flight_phase(phase);
     }
 
@@ -249,25 +271,28 @@ impl Autopilot {
             self.generate_mpc_reference(state, trajectory, now)
         } else if matches!(state.flight_phase, FlightPhase::Hover | FlightPhase::Ascent | FlightPhase::Descent) {
             // Hover holds the goal. Ascent and Descent without a trajectory (waiting for the first plan
-            // of the phase, or after a failed solve) hold the current position, so the vehicle stays
-            // under closed-loop attitude and position control instead of freezing its actuators.
-            let goal = if state.flight_phase == FlightPhase::Hover {
-                goal
+            // of the phase, or after a failed solve) brake to a stop, so the vehicle stays under
+            // closed-loop attitude and position control instead of freezing its actuators.
+            let hover = state.flight_phase == FlightPhase::Hover;
+            let (start, velocity) = if hover {
+                (nalgebra::Vector3::from(goal), nalgebra::Vector3::zeros())
             } else {
-                let p = state.vehicle_state.position;
-                [p.x, p.y, p.z]
+                (state.vehicle_state.position, state.vehicle_state.velocity)
             };
             let horizon_steps = self.controller.get_horizon_steps();
             let mut xrefs = Vec::new();
             let mut urefs = Vec::new();
-            for _ in 0..=horizon_steps {
+            for i in 0..=horizon_steps {
+                let (p, v, a) = braking(start, velocity, i as f64 * self.controller.get_time_step());
+                let u = a + nalgebra::Vector3::new(0.0, 0.0, STANDARD_GRAVITY_M_S2);
+                let q = self.thrust_attitude(u.into());
                 xrefs.push(Array1::from(vec![
-                    goal[0], goal[1], goal[2],
-                    0.0, 0.0, 0.0, 1.0,
-                    0.0, 0.0, 0.0,
+                    p.x, p.y, p.z,
+                    q.i, q.j, q.k, q.w,
+                    v.x, v.y, v.z,
                     0.0, 0.0, 0.0
                 ]));
-                urefs.push(Array1::from(vec![0.0, 0.0, state.mass * STANDARD_GRAVITY_M_S2]));
+                urefs.push(Array1::from(vec![0.0, 0.0, state.mass * u.norm()]));
             }
             urefs.truncate(horizon_steps);
             (xrefs, urefs)
@@ -494,6 +519,18 @@ mod tests {
             time_of_flight_s: 10.0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn braking_comes_to_rest_and_stays_there() {
+        let (p, v) = (nalgebra::Vector3::new(1.0, 2.0, 20.0), nalgebra::Vector3::new(0.0, 0.0, 8.0));
+        assert_eq!(braking(p, v, 0.0), (p, v, nalgebra::Vector3::new(0.0, 0.0, -BRAKING_M_S2)));
+        let top = 20.0 + 8.0 * 8.0 / (2.0 * BRAKING_M_S2);
+        for t in [8.0 / BRAKING_M_S2, 100.0] {
+            let (p, v, a) = braking(p, v, t);
+            assert!((p - nalgebra::Vector3::new(1.0, 2.0, top)).norm() < 1e-9 && v.norm() < 1e-9 && a.norm() < 1e-9);
+        }
+        assert_eq!(braking(p, nalgebra::Vector3::zeros(), 1.0).0, p);
     }
 
     #[test]
