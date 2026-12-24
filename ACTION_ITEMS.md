@@ -44,7 +44,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 |---|---|---|---|
 | P1 | Measure eps (the centre-of-percussion offset, J_t / (m L)) at full, half and empty propellant. | The landing guidance depends on it. The new mass properties give about 0.54 m, not the 1.35 m the paper used. | `vehicles/monarch/vehicle.toml`, `gnc/guidance/planner_f` |
 | P1 | Choose the guidance Isp: 180 s (paper) or 209.5 s (vehicle file). | It changes planned fuel by about 16% (3.65 kg vs 3.16 kg on the example landing). | `vehicles/monarch/vehicle.toml` |
-| P1 | Measure the real gimbal slew rate and add slew limits to the vehicle file. | Guidance assumes 100 deg/s; the sim plant manages about 86 deg/s. | `vehicles/monarch/vehicle.toml` |
+| P1 | Measure Monarch's gimbal linkage and its actuators' speed, and put them in the vehicle file. | Guidance assumes 100 deg/s. The sim plant manages about 86 deg/s, from a guessed 100 mm lever and 149.86 mm/s. | `actuator_speed` and `linkage` in `vehicles/monarch/vehicle.toml` |
 | P1 | Set the magnetic reference field for the test site (World Magnetic Model). | Without it the simulator's field is used, and the pad alignment refuses a site that differs too much. | `mag_field_enu_t` in `vehicles/monarch/hardware.toml` |
 | P2 | Fill in Monarch's per-component mass model (frame, N2, nitrous tank, engine) from CAD. | The optional `monarch()` profile still uses the old frame inertia (6.65 kg m2); the vehicle file says 25.1. The default profile reads the vehicle file, so this only matters once the component model is used. | `vehicles/monarch/flight-software/src/vehicle/profiles/monarch.rs` |
 | P2 | Characterize the flight IMU's noise (Allan variance) and replace the datasheet values. | Filter tuning. | `gnc/navigation/estimation` |
@@ -56,6 +56,7 @@ Priority: **P0** before anything is powered or fired again, **P1** before the ne
 | P | Action | Why | Where |
 |---|---|---|---|
 | P0 | Record Monarch's outputs and fill in `hardware.toml`: gimbal actuators, throttle valve servos, valve driver pins and polarity, safe positions. | None of it is written down, so arming is blocked. | `vehicles/monarch/hardware.toml` |
+| P1 | Measure the throttle table (thrust fraction to valve servo pulse) in a hotfire. | The code reads and checks a table, but `hardware.toml` has none yet. | `vehicles/monarch/hardware.toml` |
 | P0 | Choose what drives the gimbal. | The Orin's header has three PWM pins, and the stand's throttle valve uses two of them (`ground/stand/config.toml` names other PWM chips for pins 32 and 33 than NVIDIA's current table, so check those too), so two gimbal axes do not fit. Its PWM also has only 256 steps per period: 78 us at 50 Hz, several degrees on most servos. A separate servo driver board or actuators with a digital interface would avoid both. | `vehicles/monarch/flight-software/src/hardware` |
 | P0 | Decide how the chamber and tank pressures reach the flight computer, then write that driver. | The stand reads them with an NI-9203, which does not fly. Arming needs them. | `vehicles/monarch/flight-software/src/main.rs` |
 | P0 | Write the engine start sequence (torch, main oxidizer valve, throttle). | Launch goes straight to thrust commands. Nothing opens the oxidizer valve or lights the engine. | `vehicles/monarch/flight-software/src/fsm/mod.rs` |

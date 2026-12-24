@@ -109,9 +109,11 @@ is graded on touchdown distance and speed, max tilt, hover RMS error, flight tim
 
 1. Actuators. The gimbal's actuators move at their own top speed, through the linkage in
    `vehicle.toml` (`crates/actuation`): about 1.5 rad/s per axis with the gimbal centred, a little
-   more further out. Both numbers are guesses, not measured on Monarch. The gimbal stops at `tvc_range` (15 deg). The main throttle valve slews toward the angle the
-   commanded thrust needs (about 34 deg/s) and the engine gets the thrust the valve passes at its
-   actual angle.
+   more further out. Both numbers are guesses, not measured on Monarch. In 100 flights calm and 100 in
+   wind this changes little against `--no-linkage`: 99 and 100 soft landings against 99 and 99, with
+   the same median touchdown speed to 0.02 m/s. The gimbal stops at `tvc_range` (15 deg). The main
+   throttle valve slews toward the angle the commanded thrust needs (about 34 deg/s) and the engine
+   gets the thrust the valve passes at its actual angle.
 2. Propellant (`fluid_dynamics.rs`). The flow solver burns oxidizer and regresses the fuel grain
    port. N2 from the storage tanks keeps the run-tank ullage at the regulator set point. The flow
    stops when the N2O runs out.
