@@ -39,7 +39,12 @@ max_gimbal_deg = 15.0
 # Distance from the gimbal point to the CoM along the thrust axis (frame_com_to_gimbal - com_offset).
 lever_arm_wet_m = 0.580
 lever_arm_dry_m = 0.543
-# The plant slews the gimbal at most 1.5 rad/s per axis (actuator 0.14986 m/s on a 0.1 m lever).
+# NOT MEASURED. The simulator's guess at the actuators: 5.9 in/s without load, on a 0.1 m lever, which
+# is about 1.5 rad/s per axis. Only the simulator reads these. What drives the real gimbal goes in
+# hardware.toml.
+actuator_speed = 149.86 # mm/s
+linkage.theta = { kind = "linear", gimbal_arm_mm = 100.0 }
+linkage.phi = { kind = "linear", gimbal_arm_mm = 100.0 }
 
 [rcs]
 # device_sim.rs `RCS::default`; placeholders there until load-cell data exists.

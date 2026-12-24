@@ -3,6 +3,7 @@
 //! Everything is optional. What the file leaves out is not driven, and the outputs a flight needs
 //! block arming until they are there. A table that is present must be complete and make sense.
 
+pub use actuation::{Curve, Linkage};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -52,7 +53,50 @@ pub struct ServoConfig {
     pub channel: u32,
     pub hz: f64,
     /// Measured points: [gimbal angle in degrees or valve opening in percent, pulse in microseconds].
+    /// With a `linkage`: [actuator travel, pulse].
     pub pulse_us: Curve,
+    /// Gimbal only. What sits between the actuator and the gimbal, for when the actuator is
+    /// calibrated on its own. Travel is then degrees of horn (servo) or millimetres (linear).
+    pub linkage: Option<Linkage>,
+    /// The actuator sits on the side that a positive gimbal angle moves toward it.
+    #[serde(default)]
+    pub mirrored: bool,
+}
+
+impl ServoConfig {
+    /// Where on the `pulse_us` axis a gimbal angle [deg] or valve opening [%] is.
+    pub fn travel(&self, command: f64) -> f64 {
+        let Some(linkage) = &self.linkage else { return command };
+        let travel = linkage.travel(if self.mirrored { -command } else { command }.to_radians());
+        match linkage {
+            Linkage::Servo(_) => travel.to_degrees(),
+            Linkage::Linear(_) => travel,
+        }
+    }
+
+    /// Largest change of the command for one microsecond of pulse, up to `limit` either way.
+    pub fn command_per_us(&self, limit: f64) -> f64 {
+        const STEPS: i32 = 100;
+        let pulse = |i: i32| self.pulse_us.at(self.travel(limit * i as f64 / STEPS as f64));
+        let least = (-STEPS..STEPS).map(|i| (pulse(i + 1) - pulse(i)).abs()).fold(f64::INFINITY, f64::min);
+        limit / STEPS as f64 / least
+    }
+
+    fn check_gimbal(&self, max_gimbal_deg: f64) -> Result<(), String> {
+        if let Some(linkage) = &self.linkage {
+            linkage.check(max_gimbal_deg.to_radians())?;
+        } else if self.mirrored {
+            return Err("mirrored needs a linkage; without one, swap the pulses".to_string());
+        }
+        let (a, b) = (self.travel(-max_gimbal_deg), self.travel(max_gimbal_deg));
+        if self.pulse_us.first()[0] > a.min(b) || self.pulse_us.last()[0] < a.max(b) {
+            return Err(match self.linkage {
+                None => format!("the calibration must cover -{max_gimbal_deg} to {max_gimbal_deg} deg"),
+                Some(_) => format!("the calibration must cover the travel from {:.2} to {:.2} that the linkage needs for {max_gimbal_deg} deg", a.min(b), a.max(b)),
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -89,60 +133,6 @@ pub enum ValvePosition {
     Closed,
 }
 
-/// Straight lines between measured points. Holds the end values outside them.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(try_from = "Vec<[f64; 2]>")]
-pub struct Curve(Vec<[f64; 2]>);
-
-impl TryFrom<Vec<[f64; 2]>> for Curve {
-    type Error = String;
-
-    fn try_from(points: Vec<[f64; 2]>) -> Result<Self, String> {
-        if points.len() < 2 {
-            return Err("a calibration needs at least two points".to_string());
-        }
-        if !points.iter().flatten().all(|v| v.is_finite()) {
-            return Err("a calibration point is not a number".to_string());
-        }
-        let steps = || points.windows(2).map(|p| [p[1][0] - p[0][0], p[1][1] - p[0][1]]);
-        if !steps().all(|[x, _]| x > 0.0) {
-            return Err("calibration points must be in rising order".to_string());
-        }
-        if !(steps().all(|[_, y]| y > 0.0) || steps().all(|[_, y]| y < 0.0)) {
-            return Err("a calibration must rise all the way or fall all the way".to_string());
-        }
-        Ok(Self(points))
-    }
-}
-
-impl Curve {
-    pub fn at(&self, x: f64) -> f64 {
-        let points = &self.0;
-        if !(x > points[0][0]) {
-            return points[0][1];
-        }
-        for p in points.windows(2) {
-            if x <= p[1][0] {
-                return p[0][1] + (p[1][1] - p[0][1]) * (x - p[0][0]) / (p[1][0] - p[0][0]);
-            }
-        }
-        points[points.len() - 1][1]
-    }
-
-    pub fn first(&self) -> [f64; 2] {
-        self.0[0]
-    }
-
-    pub fn last(&self) -> [f64; 2] {
-        self.0[self.0.len() - 1]
-    }
-
-    /// Largest change of the input for one unit of output, over all segments.
-    pub fn input_per_output(&self) -> f64 {
-        self.0.windows(2).map(|p| ((p[1][0] - p[0][0]) / (p[1][1] - p[0][1])).abs()).fold(0.0, f64::max)
-    }
-}
-
 impl HardwareConfig {
     /// The file named by `MONARCH_HARDWARE`, or the `hardware.toml` this program was built with.
     pub fn load(max_gimbal_deg: f64, max_thrust_n: f64) -> Result<Self, String> {
@@ -165,21 +155,17 @@ impl HardwareConfig {
     fn check(&self, max_gimbal_deg: f64, max_thrust_n: f64) -> Result<(), String> {
         let gimbal = [("gimbal.theta", &self.gimbal.theta), ("gimbal.phi", &self.gimbal.phi)];
         for (name, servo) in gimbal.iter().filter_map(|(n, s)| s.as_ref().map(|s| (n, s))) {
-            if servo.pulse_us.first()[0] > -max_gimbal_deg || servo.pulse_us.last()[0] < max_gimbal_deg {
-                return Err(format!("{name}: the calibration must cover -{max_gimbal_deg} to {max_gimbal_deg} deg"));
-            }
+            servo.check_gimbal(max_gimbal_deg).map_err(|e| format!("{name}: {e}"))?;
         }
         if let Some(throttle) = &self.throttle {
             if throttle.servos.is_empty() {
                 return Err("throttle: no servos".to_string());
             }
-            if throttle.opening_percent.first() != [0.0, 0.0] {
-                return Err("throttle: the opening must start at [0, 0], valve closed for no thrust".to_string());
-            }
-            if throttle.opening_percent.last()[0] < max_thrust_n || throttle.opening_percent.last()[1] > 100.0 {
-                return Err(format!("throttle: the opening must cover 0 to {max_thrust_n} N, within 100 %"));
-            }
+            throttle.opening_percent.check_throttle(max_thrust_n).map_err(|e| format!("throttle: {e}"))?;
             for servo in &throttle.servos {
+                if servo.linkage.is_some() || servo.mirrored {
+                    return Err("throttle: a linkage is for the gimbal; calibrate the pulse against the opening".to_string());
+                }
                 if servo.pulse_us.first()[0] != 0.0 || servo.pulse_us.last()[0] < throttle.opening_percent.last()[1] {
                     return Err("throttle: a servo's calibration must start at 0 % and cover the opening used".to_string());
                 }

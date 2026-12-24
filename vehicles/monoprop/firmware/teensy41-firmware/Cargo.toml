@@ -14,7 +14,6 @@ cortex-m-rt.workspace = true
 cortex-m = "0.7"
 teensy4-bsp.workspace = true
 embedded-hal = "0.2.7"
-libm = "0.2"
 imxrt-log = { version = "0.1", default-features = false, features = ["log", "usbd"] }
 log = { version = "0.4", default-features = false }
 rtic = { version = "2", features = ["thumbv7-backend"] }
@@ -22,3 +21,7 @@ rtic-monotonics = { version = "1", default-features = false, features = ["cortex
 teensy4-panic = { version = "0.2", features = ["log"] }
 usb-device = "0.2.9"
 usbd-serial = "0.1.1"
+actuation.workspace = true
+
+[build-dependencies]
+toml = "0.8"

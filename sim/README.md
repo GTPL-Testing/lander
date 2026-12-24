@@ -49,6 +49,7 @@ cargo run --release -- --plant monoprop    # Monoprop electric test vehicle
 | `--hover` | Start in Hover at 49 m instead of Ascent from the pad. |
 | `--duration <s>` | Stop after this much sim time (default 60). |
 | `--no-sensor-noise` | Zero every sensor noise sigma. |
+| `--no-linkage` | Slew the gimbal at the same rate at every angle instead of through the linkage in `vehicle.toml`, to see what the linkage changes. Works with `--monte-carlo` too. |
 | `--mcap <file>` | Name of the MCAP recording (default `flight_log.mcap`). |
 | `--ground-station [--port N] [--loop] [--rerun]` | Real time, on the pad in Standby, commanded from the ground-station GUI over UDP (default port 8888). `--loop` goes back to Standby after each flight. `--rerun` also draws to a running viewer. |
 | `--monte-carlo <n>` | Fly n headless flights from the pad with sensor-noise seeds 0 to n-1, in parallel. Writes `monte_carlo.csv` and prints a summary. Add `--wind` for gusts, `--pad` to start standing still and let the flight software align, arm and launch itself. |
@@ -121,10 +122,13 @@ is worth repeating, and the control team has not agreed on one yet.
 
 `Rocket::step` advances one tick (10 ms):
 
-1. Actuators. The gimbal slews toward its command at the actuator limit (about 1.5 rad/s per
-   axis) and stops at `tvc_range` (15 deg). The main throttle valve slews toward the angle the
-   commanded thrust needs (about 34 deg/s) and the engine gets the thrust the valve passes at its
-   actual angle.
+1. Actuators. The gimbal's actuators move at their own top speed, through the linkage in
+   `vehicle.toml` (`crates/actuation`): about 1.5 rad/s per axis with the gimbal centred, a little
+   more further out. Both numbers are guesses, not measured on Monarch. In 100 flights calm and 100 in
+   wind this changes little against `--no-linkage`: 99 and 100 soft landings against 99 and 99, with
+   the same median touchdown speed to 0.02 m/s. The gimbal stops at `tvc_range` (15 deg). The main
+   throttle valve slews toward the angle the commanded thrust needs (about 34 deg/s) and the engine
+   gets the thrust the valve passes at its actual angle.
 2. Propellant (`fluid_dynamics.rs`). The flow solver burns oxidizer and regresses the fuel grain
    port. N2 from the storage tanks keeps the run-tank ullage at the regulator set point. The flow
    stops when the N2O runs out.

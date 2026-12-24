@@ -30,3 +30,8 @@ max_thrust_n = 16.0
 [tvc]
 max_gimbal_deg = 15.0
 # TODO: measure the gimbal-to-CoM distance.
+# From the dimensioned drawing (firmware/docs/tvc-kinematics.md), ball joint centre to ball joint
+# centre. The Teensy firmware is built with these.
+# Theta: X channel, bottom servo, pin 8. Phi: Y channel, top servo, pin 7.
+linkage.theta = { kind = "servo", gimbal_arm_mm = 42.8, horn_mm = 55.2, rod_mm = 55.8 }
+linkage.phi = { kind = "servo", gimbal_arm_mm = 42.8, horn_mm = 43.1, rod_mm = 73.1 }

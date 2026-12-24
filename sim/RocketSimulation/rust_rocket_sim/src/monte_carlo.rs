@@ -32,21 +32,25 @@ pub struct FlightResult {
     pub descent_s: f64,
 }
 
+#[cfg(test)]
 pub fn fly(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
     fly_with(seed, duration_s, wind, |_| {})
 }
 
 /// `fly` from a standing start: the vehicle stands at a random heading, up to 1 deg off vertical, with
 /// IMU biases. The flight software aligns itself, is armed and launched as soon as it lets us.
+#[cfg(test)]
 pub fn fly_from_pad(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
-    fly_with(seed, duration_s, wind, |sim| {
-        let random = |channel| Vector3::from(crate::noise::standard_3d(seed, 0.0, channel).map(|v| (v / 2.0).clamp(-1.0, 1.0)));
-        let (tilt, heading, accel, gyro) = (random(101), seed as f64 * 2.399963, random(102), random(103));
-        sim.rocket.imu.accel_offset = accel * 0.03; // 3 mg
-        sim.rocket.imu.gyro_drift = gyro * 1e-3; // 0.06 deg/s
-        let tilt = 1f64.to_radians() * tilt;
-        sim.start_on_pad(nalgebra::UnitQuaternion::from_euler_angles(tilt.x / 1.5, tilt.y / 1.5, heading));
-    })
+    fly_with(seed, duration_s, wind, |sim| stand_on_pad(sim, seed))
+}
+
+fn stand_on_pad(sim: &mut Simulation, seed: u64) {
+    let random = |channel| Vector3::from(crate::noise::standard_3d(seed, 0.0, channel).map(|v| (v / 2.0).clamp(-1.0, 1.0)));
+    let (tilt, heading, accel, gyro) = (random(101), seed as f64 * 2.399963, random(102), random(103));
+    sim.rocket.imu.accel_offset = accel * 0.03; // 3 mg
+    sim.rocket.imu.gyro_drift = gyro * 1e-3; // 0.06 deg/s
+    let tilt = 1f64.to_radians() * tilt;
+    sim.start_on_pad(nalgebra::UnitQuaternion::from_euler_angles(tilt.x / 1.5, tilt.y / 1.5, heading));
 }
 
 /// `fly`, with the simulation changed by `setup` before it starts.
@@ -118,9 +122,16 @@ fn fly_descending_with(seed: u64, duration_s: f64, wind: bool, setup: impl Fn(&m
     }
 }
 
-pub fn run(flights: u64, duration_s: f64, wind: bool, pad: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(flights: u64, duration_s: f64, wind: bool, pad: bool, linkage: bool) -> Result<(), Box<dyn std::error::Error>> {
     let results: Vec<FlightResult> = (0..flights).into_par_iter().map(|seed| {
-        if pad { fly_from_pad(seed, duration_s, wind) } else { fly(seed, duration_s, wind) }
+        fly_with(seed, duration_s, wind, |sim| {
+            if pad {
+                stand_on_pad(sim, seed);
+            }
+            if !linkage {
+                sim.rocket.tvc.linkage = None;
+            }
+        })
     }).collect();
     let mut csv = std::io::BufWriter::new(std::fs::File::create("monte_carlo.csv")?);
     writeln!(csv, "seed,landed_soft,time_s,max_tilt_deg,max_altitude_m,hover_sag_m,miss_m,touchdown_mps,touchdown_tilt_deg,used_kg,descent_used_kg,descent_s,outcome")?;

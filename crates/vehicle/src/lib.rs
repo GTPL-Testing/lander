@@ -5,6 +5,7 @@
 //! assert!(v.mass.dry_kg < v.mass.wet_kg);
 //! ```
 
+pub use actuation::Linkage;
 use serde::Deserialize;
 
 const FULL_SCALE_TOML: &str = include_str!("../../../vehicles/monarch/vehicle.toml");
@@ -77,6 +78,20 @@ pub struct Tvc {
     /// Gimbal point to CoM along the thrust axis with no propellant, m.
     #[serde(default)]
     pub lever_arm_dry_m: Option<f64>,
+    /// What tilts each axis.
+    #[serde(default)]
+    pub linkage: Option<GimbalLinkages>,
+    /// Fastest the actuators move: mm/s for a linear actuator, deg/s of horn for a servo.
+    #[serde(default)]
+    pub actuator_speed: Option<f64>,
+}
+
+/// Theta turns the thrust toward body +x, phi toward body +y.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GimbalLinkages {
+    pub theta: Linkage,
+    pub phi: Linkage,
 }
 
 impl Tvc {
@@ -132,6 +147,9 @@ mod tests {
         assert!(v.propulsion.min_thrust_n >= 0.0);
         assert!(v.propulsion.min_thrust_n < v.propulsion.max_thrust_n);
         assert!(v.tvc.max_gimbal_deg > 0.0 && v.tvc.max_gimbal_deg < 90.0);
+        let linkage = v.tvc.linkage.expect("both vehicles describe their linkages");
+        linkage.theta.check(v.tvc.max_gimbal_rad()).unwrap();
+        linkage.phi.check(v.tvc.max_gimbal_rad()).unwrap();
         // Both vehicles must be able to hover when wet.
         assert!(v.propulsion.max_thrust_n > v.mass.wet_kg * G0);
     }

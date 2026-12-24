@@ -4,6 +4,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/actuation",
     "crates/imu",
     "crates/sensors",
     "gnc/navigation/estimation",
@@ -30,6 +31,7 @@ repository = "https://github.com/GTPL-Testing/lander"
 
 [workspace.dependencies]
 # In-tree crates
+actuation = { path = "crates/actuation" }
 imu = { path = "crates/imu" }
 sensors = { path = "crates/sensors" }
 Estimation = { path = "gnc/navigation/estimation" }

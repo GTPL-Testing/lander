@@ -2,6 +2,7 @@ use nalgebra::{Matrix3, Vector2, Vector3, UnitQuaternion};
 use rand::prelude::*;
 use rand_distr::{Normal, Distribution};
 use crate::fluid_dynamics::*;
+use vehicle::{GimbalLinkages, Linkage};
 
 #[derive(Debug, Clone)]
 pub struct RefreshUpdater {
@@ -512,7 +513,7 @@ impl MTV {
 ///
 /// Gimbal angles follow the controller's convention, `[x, y]` with the thrust direction
 /// `gimbal_rotation([x, y]) * z = (cos y sin x, sin y, cos y cos x)`. Each axis slews toward
-/// its command at most `max_slew_rate` and stops at `range`.
+/// its command as fast as its actuator moves, and stops at `range`.
 #[derive(Debug, Clone)]
 pub struct TVC {
     pub mtv: MTV,
@@ -520,8 +521,11 @@ pub struct TVC {
     pub angles: Vector2<f64>,
     /// Gimbal angle rates [rad/s]
     pub rates: Vector2<f64>,
-    /// Slew limit per axis [rad/s]
-    pub max_slew_rate: f64,
+    /// Slew limit per axis with the gimbal centred [rad/s]
+    pub max_slew_rate: Vector2<f64>,
+    /// How each actuator is connected: the slew limit then changes with the angle, because it is the
+    /// actuator whose speed is limited. None: the same limit at every angle.
+    pub linkage: Option<GimbalLinkages>,
     /// Engine angular velocity relative to the body last tick, body frame [rad/s]
     engine_rel_ang_vel: Vector3<f64>,
 }
@@ -533,21 +537,27 @@ pub struct TVCEffect {
 }
 
 impl TVC {
-    pub fn new(mtv: MTV, max_slew_rate: f64) -> Self {
+    pub fn new(mtv: MTV, max_slew_rate: Vector2<f64>, linkage: Option<GimbalLinkages>) -> Self {
         Self {
             mtv,
             angles: Vector2::zeros(),
             rates: Vector2::zeros(),
             max_slew_rate,
+            linkage,
             engine_rel_ang_vel: Vector3::zeros(),
         }
     }
 
+    /// The actuators of `vehicles/monarch/vehicle.toml`.
     pub fn default() -> Self {
-        // Actuator no-load speed 0.14986 m/s (5.9 in/s) on a 0.1 m lever arm about the pivot
-        let actuator_unloaded_speed = 0.14986;
-        let actuator_lever_arm = 0.1;
-        Self::new(MTV::default(), actuator_unloaded_speed / actuator_lever_arm)
+        let tvc = vehicle::full_scale().tvc;
+        let linkage = tvc.linkage.expect("vehicle.toml describes the gimbal linkages");
+        let speed = tvc.actuator_speed.expect("vehicle.toml gives the gimbal actuator speed");
+        let rate = |axis: Linkage| {
+            let travel = if matches!(axis, Linkage::Servo(_)) { speed.to_radians() } else { speed };
+            travel / axis.travel_per_rad(0.0)
+        };
+        Self::new(MTV::default(), Vector2::new(rate(linkage.theta), rate(linkage.phi)), Some(linkage))
     }
 
     /// Body-frame orientation the plant applies to both the engine and its thrust.
@@ -572,8 +582,14 @@ impl TVC {
     /// Returns the engine's angular acceleration relative to the body this tick (body frame).
     pub fn step_gimbal(&mut self, command: Vector2<f64>, range: f64, dt: f64) -> Vector3<f64> {
         let target = command.map(|c| c.clamp(-range, range));
-        let max_step = self.max_slew_rate * dt;
-        let step = (target - self.angles).map(|d| d.clamp(-max_step, max_step));
+        let slew = |axis: Option<Linkage>, angle: f64, target: f64, rate: f64| match axis {
+            Some(l) => l.step_toward(angle, target, rate * dt * l.travel_per_rad(0.0)) - angle,
+            None => (target - angle).clamp(-rate * dt, rate * dt),
+        };
+        let step = Vector2::new(
+            slew(self.linkage.map(|l| l.theta), self.angles.x, target.x, self.max_slew_rate.x),
+            slew(self.linkage.map(|l| l.phi), self.angles.y, target.y, self.max_slew_rate.y),
+        );
         self.angles += step;
         self.rates = step / dt;
         let rel = Self::relative_ang_vel(self.angles, self.rates);
@@ -941,9 +957,19 @@ mod actuator_tests {
         let mut tvc = TVC::default();
         let dt = 0.01;
         let range = 15_f64.to_radians();
-        tvc.step_gimbal(Vector2::new(0.5, -0.5), range, dt);
-        assert!((tvc.angles.x - tvc.max_slew_rate * dt).abs() < 1e-12);
-        assert!((tvc.angles.y + tvc.max_slew_rate * dt).abs() < 1e-12);
+        // The actuator covers the same length every tick, which turns the gimbal faster further out.
+        let step = |tvc: &mut TVC| {
+            let before = tvc.angles.x;
+            tvc.step_gimbal(Vector2::new(0.5, -0.5), range, dt);
+            assert_eq!(tvc.angles.x, -tvc.angles.y);
+            (100.0 * (tvc.angles.x.sin() - before.sin()), tvc.angles.x - before)
+        };
+        let steps: Vec<_> = (0..15).map(|_| step(&mut tvc)).collect();
+        assert!(steps.iter().all(|(mm, _)| (mm - 1.4986).abs() < 1e-6), "{steps:?}");
+        assert!(steps[14].1 > 1.02 * steps[0].1);
+        let mut constant = TVC { linkage: None, ..TVC::default() };
+        constant.step_gimbal(Vector2::new(0.5, -0.5), range, dt);
+        assert!((constant.angles.x - 0.014986).abs() < 1e-9 && constant.angles.y == -constant.angles.x);
         for _ in 0..100 {
             tvc.step_gimbal(Vector2::new(0.5, -0.5), range, dt);
         }

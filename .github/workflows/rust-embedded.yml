@@ -5,13 +5,17 @@ on:
     branches: [main]
     paths:
       - vehicles/monoprop/firmware/**
+      - vehicles/monoprop/vehicle.toml
       - gnc/navigation/estimation/**
+      - crates/actuation/**
       - .github/workflows/rust-embedded.yml
       - crates/sensors/**
   pull_request:
     paths:
       - vehicles/monoprop/firmware/**
+      - vehicles/monoprop/vehicle.toml
       - gnc/navigation/estimation/**
+      - crates/actuation/**
       - .github/workflows/rust-embedded.yml
       - crates/sensors/**
   workflow_dispatch:

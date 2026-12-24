@@ -856,7 +856,8 @@ The USB CDC link does not actually depend on baud rate, but terminal tools usual
   - `MonopropNavigator` adapts the current `Monoprop/Drone` navigator and uses the `#![no_std]` `Estimation` 15-state ES-EKF at the same upstream revision, `7a956b612d71d02ea7ea9811ab0a9aafbddfb239`.
 - `teensy41-firmware/src/actuators.rs` provides `MonopropActuators`, combining the contra-rotating dual ESC PWM outputs (`FLEXPWM2` submodule 3 on lower `p36` / upper `p37` with one collective pulse width for both motors; no differential mixing) and the 2-axis TVC gimbal servo PWM outputs (`FLEXPWM1` submodule 3 on `p8`/`p7`, limited to a 15 degree command-vector radius).
 
-TVC linkage dimensions live in `teensy41-firmware/src/config.rs`: the top servo with the
+TVC linkage dimensions live in `vehicles/monoprop/vehicle.toml` (`[tvc] linkage`) and are built into the
+firmware; the geometry is `crates/actuation`, shared with Monarch and the simulator. The top servo with the
 longer 73.1 mm pushrod is Y (`p7`), and the bottom servo with the 55.8 mm pushrod is X (`p8`).
 Each axis uses its own horn radius and pushrod length;
 the gimbal arm length is shared. `tvc-smoke` logs the selected dimensions at startup.

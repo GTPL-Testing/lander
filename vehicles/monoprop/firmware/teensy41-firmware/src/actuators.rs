@@ -373,12 +373,8 @@ impl TvcServoConfig {
         }
     }
 
-    /// Solve one planar linkage. At neutral, both arms point along +x and the rod along +y,
-    /// with the servo pivot at `(gimbal_arm - servo_horn, -pushrod_length)`.
-    /// Different horn/rod lengths therefore give each servo its own inferred pivot position.
-    /// Arbitrary mounting offsets or non-parallel neutral arms are not represented by this model.
-    ///
-    /// Use the parallel-rod approximation for absent/short rod dimensions, as in the original solver.
+    /// One axis through the shared linkage geometry, clamped to the gimbal and horn limits.
+    /// An absent or very short pushrod selects the parallel-rod approximation.
     fn linkage_gimbal_deg_to_servo_deg(
         &self,
         gimbal_deg: f32,
@@ -388,42 +384,25 @@ impl TvcServoConfig {
         if !gimbal_deg.is_finite() || gimbal_deg == 0.0 {
             return 0.0;
         }
-        let clamped_gimbal_deg = gimbal_deg.clamp(-self.max_angle_deg, self.max_angle_deg);
-        let r_g = self.gimbal_arm_length_mm;
-        let r_h = servo_horn_length_mm;
-        if !r_g.is_finite() || !r_h.is_finite() || r_g <= 0.0 || r_h <= 0.0 {
-            return clamped_gimbal_deg.clamp(-self.max_servo_horn_deg, self.max_servo_horn_deg);
-        }
-
-        const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
-        const RAD_TO_DEG: f32 = 180.0 / core::f32::consts::PI;
-        let theta = clamped_gimbal_deg * DEG_TO_RAD;
-        let sin_t = libm::sinf(theta);
-        let cos_t = libm::cosf(theta);
-
-        let l_rod = pushrod_length_mm;
-        let servo_rad = if l_rod.is_finite() && l_rod > (r_g + r_h) * 0.25 {
-            // Exact 4-bar linkage solver (neutral at theta = 0 -> alpha = 0):
-            // Gimbal pin: P_g = (r_g * cos(theta), r_g * sin(theta))
-            // Servo pivot: S_0 = (r_g - r_h, -l_rod)
-            let dx = r_g * cos_t - (r_g - r_h);
-            let dy = r_g * sin_t + l_rod;
-            let d_sq = dx * dx + dy * dy;
-            let d = libm::sqrtf(d_sq);
-            if d > 1.0e-5 {
-                let phi = libm::atan2f(dy, dx);
-                let cos_psi =
-                    ((r_h * r_h + d_sq - l_rod * l_rod) / (2.0 * r_h * d)).clamp(-1.0, 1.0);
-                phi - libm::acosf(cos_psi)
-            } else {
-                libm::asinf(((r_g / r_h) * sin_t).clamp(-1.0, 1.0))
-            }
+        let gimbal_deg = gimbal_deg.clamp(-self.max_angle_deg, self.max_angle_deg);
+        let (arm, horn, rod) = (
+            self.gimbal_arm_length_mm,
+            servo_horn_length_mm,
+            pushrod_length_mm,
+        );
+        let servo_deg = if arm.is_finite() && horn.is_finite() && arm > 0.0 && horn > 0.0 {
+            let linkage = actuation::ServoLinkage {
+                gimbal_arm_mm: arm.into(),
+                horn_mm: horn.into(),
+                rod_mm: (rod.is_finite() && rod > (arm + horn) * 0.25).then_some(rod.into()),
+            };
+            linkage
+                .horn_rad(f64::from(gimbal_deg).to_radians())
+                .to_degrees() as f32
         } else {
-            // Parallel-pushrod lever-arm inverse kinematics: R_h * sin(alpha) = R_g * sin(theta)
-            libm::asinf(((r_g / r_h) * sin_t).clamp(-1.0, 1.0))
+            gimbal_deg
         };
-
-        (servo_rad * RAD_TO_DEG).clamp(-self.max_servo_horn_deg, self.max_servo_horn_deg)
+        servo_deg.clamp(-self.max_servo_horn_deg, self.max_servo_horn_deg)
     }
 }
 
