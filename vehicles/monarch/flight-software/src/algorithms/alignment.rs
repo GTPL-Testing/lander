@@ -313,6 +313,7 @@ mod tests {
             gps_acquired_at: None,
             uwb_acquired_at: None,
             uwb_data: None,
+            lidar: None,
             chamber_pressure: None,
             tank_pressure: None,
         }

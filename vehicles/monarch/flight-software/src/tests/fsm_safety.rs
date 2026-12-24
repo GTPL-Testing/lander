@@ -17,6 +17,7 @@ fn sensors(t: f64, attitude: UnitQuaternion<f64>) -> SensorData {
         gps_acquired_at: None,
         uwb_acquired_at: None,
         uwb_data: None,
+        lidar: None,
         chamber_pressure: Some(15.0),
         tank_pressure: Some(300.0),
     }

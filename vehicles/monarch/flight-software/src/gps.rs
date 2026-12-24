@@ -9,7 +9,7 @@
 //! navigator takes the antenna's offset from the CoM off.
 
 use crate::state::PAD_COM_HEIGHT_M;
-use imu::vn300::GnssFix;
+use sensors::GnssFix;
 use nalgebra::{UnitQuaternion, Vector3};
 
 /// Fixes averaged before the first position is given out (about 5 s at 5 Hz).
@@ -129,6 +129,7 @@ mod tests {
             height_m: lla[2],
             velocity_ned: None,
             sigma_ned_m: Some([1.0, 1.0, 2.0]),
+            velocity_sigma_mps: None,
         }
     }
 

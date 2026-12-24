@@ -8,6 +8,8 @@ description = "Vehicle-independent IMU sample type and driver trait (no_std)"
 serde = ["dep:serde"]
 
 [dependencies]
+# The GNSS fix type and trait: the VN-300 is a receiver too.
+sensors = { path = "../sensors" }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]

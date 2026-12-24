@@ -52,7 +52,7 @@ pub struct NavigationLog {
 /// One measurement offered to the navigation filter (`telemetry/navigation_updates`).
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct MeasurementLog {
-    /// "gps", "uwb" or "magnetometer".
+    /// "gps", "uwb", "lidar" or "magnetometer".
     pub sensor: &'static str,
     /// False: refused, by the innovation gate or because the reading was unusable.
     pub fused: bool,

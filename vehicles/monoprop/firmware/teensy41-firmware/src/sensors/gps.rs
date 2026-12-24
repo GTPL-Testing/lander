@@ -23,6 +23,23 @@ pub struct GpsStream {
     uart_errors: u32,
 }
 
+pub struct M10<'a> {
+    stream: &'a mut GpsStream,
+    tick_us: u32,
+}
+
+impl sensors::Gnss for M10<'_> {
+    type Error = core::convert::Infallible;
+
+    /// Drains the same mailbox as `take_fix`: use one or the other.
+    fn read(&mut self, now_s: f64) -> Result<Option<sensors::GnssFix>, Self::Error> {
+        Ok(self.stream.latest.take().map(|(pvt, received)| {
+            let age_s = f64::from(self.tick_us.wrapping_sub(received)) * 1e-6;
+            pvt.gnss_fix(now_s - age_s)
+        }))
+    }
+}
+
 impl Default for GpsStream {
     fn default() -> Self {
         Self::new()
@@ -53,6 +70,14 @@ impl GpsStream {
         self.uart_errors = self.uart_errors.saturating_add(1);
         self.parser.reset_stream();
         self.latest = None;
+    }
+
+    /// The receiver as a [`sensors::Gnss`] for one read. `tick_us` as in `take_fix`.
+    pub fn at_tick(&mut self, tick_us: u32) -> M10<'_> {
+        M10 {
+            stream: self,
+            tick_us,
+        }
     }
 
     /// Drain once; a fix must never be replayed as a new 100 Hz sample.

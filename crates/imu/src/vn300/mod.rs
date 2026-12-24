@@ -47,6 +47,7 @@ pub mod protocol;
 use crate::units::{deg_to_rad, gauss_to_tesla, g_to_mps2, kpa_to_pa};
 use crate::{Capabilities, DeltaIntegrals, Imu, ImuInfo, ImuSample, ImuStatus, Mounting, NoiseSpec};
 use protocol::{Frame, FrameError, Packet, SYNC};
+pub use sensors::GnssFix;
 
 /// Non-blocking byte input, implemented by vehicle firmware for its serial port.
 pub trait ByteSource {
@@ -60,27 +61,6 @@ pub trait ByteSource {
 /// Receive buffer size: more than one maximum-size packet, so one always fits.
 const RX_LEN: usize = 1024;
 const _: () = assert!(RX_LEN > protocol::MAX_PACKET_LEN);
-
-/// One fix of the VN-300's GNSS receiver, at its antenna.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GnssFix {
-    /// When it was read from the port, on the caller's clock [s].
-    pub received_s: f64,
-    /// How old the fix already was when the sensor sent it [s]. None without a valid GPS time.
-    pub age_s: Option<f64>,
-    /// GPS time of week of the measurement [ns].
-    pub tow_ns: u64,
-    /// 3D position fix, not 2D, time only or none.
-    pub is_3d: bool,
-    pub num_sats: Option<u8>,
-    pub latitude_deg: f64,
-    pub longitude_deg: f64,
-    /// Above the ellipsoid [m].
-    pub height_m: f64,
-    pub velocity_ned: Option<[f64; 3]>,
-    /// The receiver's own uncertainty: north, east, down [m].
-    pub sigma_ned_m: Option<[f64; 3]>,
-}
 
 const WEEK_NS: u64 = 7 * 24 * 3600 * 1_000_000_000;
 /// An older fix than this means the two GPS times do not belong together.
@@ -106,6 +86,7 @@ pub fn to_gnss_fix(p: &Packet, now_s: f64) -> Option<GnssFix> {
         height_m: lla[2],
         velocity_ned: p.gnss_vel_ned.map(v3),
         sigma_ned_m: p.gnss_pos_sigma_ned.map(v3),
+        velocity_sigma_mps: None,
     })
 }
 
@@ -253,6 +234,15 @@ impl<S: ByteSource> Vn300<S> {
         self.rx.copy_within(i..self.rx_len, 0);
         self.rx_len -= i;
         newest
+    }
+}
+
+/// [`Imu::read`] reads the port and sets the fixes aside, so it has to be called too.
+impl<S: ByteSource> sensors::Gnss for Vn300<S> {
+    type Error = S::Error;
+
+    fn read(&mut self, _now_s: f64) -> Result<Option<GnssFix>, S::Error> {
+        Ok(self.take_gnss())
     }
 }
 

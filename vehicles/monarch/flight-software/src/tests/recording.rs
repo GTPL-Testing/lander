@@ -11,6 +11,7 @@ fn sensors(t: f64) -> SensorData {
         gps_acquired_at: None,
         uwb_acquired_at: None,
         uwb_data: None,
+        lidar: None,
         chamber_pressure: None,
         tank_pressure: None,
     }

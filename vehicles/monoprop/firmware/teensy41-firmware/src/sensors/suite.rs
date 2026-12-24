@@ -5,6 +5,7 @@
 use embedded_hal::blocking::i2c::{Write as I2cWrite, WriteRead};
 use embedded_hal::blocking::spi::{Transfer, Write as SpiWrite};
 use monoprop_common::{ImuData, SensorData};
+use sensors::Lidar;
 
 use super::{Bmi323, Bmi323Config, Bmi323Sample, Vl53l1, Vl53l1Config, Vl53l1Error};
 
@@ -146,12 +147,11 @@ where
         let lidar_range_m = if !self.lidar_enabled {
             None
         } else {
-            match self.lidar.sample() {
+            match self.lidar.read(now_us as f64 * 1e-6) {
                 Ok(sample) => {
-                    if let Some(distance_m) = sample.distance_m {
-                        self.last_lidar_range_m = Some(distance_m);
-                    }
-                    sample.distance_m
+                    let range_m = sample.map(|s| s.range_m as f32);
+                    self.last_lidar_range_m = range_m.or(self.last_lidar_range_m);
+                    range_m
                 }
                 Err(Vl53l1Error::Transport) => {
                     self.recover_lidar();

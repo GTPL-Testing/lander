@@ -19,6 +19,7 @@ fn advance(vehicle: &mut Vehicle, thrust: f64, dt: f64, phase: FlightPhase) {
         gps_acquired_at: None,
         uwb_acquired_at: None,
         uwb_data: None,
+        lidar: None,
         chamber_pressure: None,
         tank_pressure: None,
     };
@@ -239,6 +240,7 @@ fn explicit_legacy_initial_mass_survives_prelaunch() {
         gps_acquired_at: None,
         uwb_acquired_at: Some(0.002),
         uwb_data: Some([0.0; 3]),
+        lidar: None,
         chamber_pressure: Some(1.0),
         tank_pressure: Some(1.0),
     });

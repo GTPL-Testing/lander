@@ -31,5 +31,7 @@ serde = { version = "1.0", default-features = false, features = ["derive"] }
 postcard = { version = "1.1", default-features = false }
 cortex-m-rt = "0.7"
 teensy4-bsp = { version = "0.5", features = ["rt"] }
+# Lidar and GNSS driver traits, shared with Monarch.
+sensors = { path = "../../../crates/sensors" }
 # Shared no_std ES-EKF (gnc/navigation/estimation; originally Monoprop/Estimation at commit 7a956b6).
 Estimation = { path = "../../../gnc/navigation/estimation" }

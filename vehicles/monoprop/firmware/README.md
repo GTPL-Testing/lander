@@ -1028,6 +1028,9 @@ separate from device settings.
 | `board.rs` | Teensy pin ownership, bus constructors, timing and recovery |
 | `suite.rs` | `SensorSuite` adapters and shared `SensorData` assembly |
 
+The lidar driver implements `sensors::Lidar` and the M10 stream `sensors::Gnss` (`crates/sensors`),
+so another vehicle can use them. The estimator here keeps its own input types; `crates/sensors` says why.
+
 `sensors.rs` exposes the public API and retains the existing root import paths.
 The smoke tests and runtime use the same driver configuration types:
 

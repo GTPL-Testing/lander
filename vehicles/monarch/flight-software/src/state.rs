@@ -5,6 +5,7 @@ use std::ops::{Deref, RangeBounds};
 
 /// IMU data in SI units and the Z-up body frame, from any IMU driver (see the `imu` crate).
 pub use imu::ImuSample;
+pub use sensors::{GnssFix, LidarSample, UwbFix};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SensorData {
@@ -18,8 +19,17 @@ pub struct SensorData {
     /// Successful acquisition time on the same monotonic clock as timestamp.
     pub uwb_acquired_at: Option<f64>,
     pub uwb_data: Option<[f64; 3]>,
+    /// A held reading may be passed again: its own time tells the navigator that it is not new.
+    pub lidar: Option<LidarSample>,
     pub chamber_pressure: Option<f64>,
     pub tank_pressure: Option<f64>,
+}
+
+impl SensorData {
+    pub fn set_uwb(&mut self, fix: &UwbFix) {
+        self.uwb_data = Some(fix.position_m);
+        self.uwb_acquired_at = Some(fix.measured_s);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]

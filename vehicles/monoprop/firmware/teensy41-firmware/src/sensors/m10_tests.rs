@@ -245,3 +245,29 @@ fn truncation_timeout_wraparound_and_oversize_recover() {
     parser.reset_stream(); // UART overrun recovery.
     assert_eq!(feed(&mut parser, &valid, 306).len(), 1);
 }
+
+#[test]
+fn m10_and_flight_fix_agree_through_the_shared_interface() {
+    use crate::sensors::gps::GpsStream;
+    use sensors::Gnss;
+    let mut stream = GpsStream::new();
+    for byte in packet(1, 7, &fixture()) {
+        stream.feed(byte, u32::MAX - 200);
+    }
+    let shared = stream.at_tick(299).read(2.0).unwrap().unwrap();
+    assert_eq!(stream.at_tick(300).read(2.1), Ok(None), "given out once");
+    let ours = decode(&fixture()).navigation_fix(1_999_500).unwrap();
+    assert!((shared.received_s - 1.9995).abs() < 1e-9 && shared.is_3d);
+    assert_eq!(shared.tow_ns, 345_678_000_000_000);
+    assert_eq!(
+        (shared.latitude_deg, shared.longitude_deg, shared.height_m),
+        (ours.latitude_deg, ours.longitude_deg, ours.ellipsoid_height_m)
+    );
+    assert_eq!(shared.velocity_ned, Some(ours.velocity_ned_mps));
+    assert_eq!(shared.sigma_ned_m, Some([1.234, 1.234, 2.345]));
+    assert_eq!(shared.velocity_sigma_mps, Some(0.15));
+
+    let mut flat = fixture();
+    flat[20] = 2;
+    assert!(!decode(&flat).gnss_fix(0.0).is_3d);
+}
