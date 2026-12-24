@@ -100,6 +100,21 @@ x,y,z
 A single flight launches at t = 1 s, climbs to a 1 m hover, gets the land command at t = 10 s, and lands. Each flight
 is graded on touchdown distance and speed, max tilt, hover RMS error, flight time and peak thrust.
 
+### What the tuner found
+
+`--tune 40 10 100` found weights that score better on the vertical descent (9.9 against 12.3, lower is
+better) and land worse in whole flights, so the flight code keeps its weights:
+
+| 100 flights each | Soft landings | Touchdown speed, median / largest | Propellant for the descent |
+|---|---|---|---|
+| Current, calm | 100 | 0.34 / 1.07 m/s | 3.68 kg |
+| Tuned, calm | 80 | 0.45 / 5.16 m/s | 4.51 kg |
+| Current, wind | 99 | 0.33 / 1.08 m/s | 3.71 kg |
+| Tuned, wind | 77 | 0.50 / 5.12 m/s | 4.42 kg |
+
+So a good score on this descent does not mean good landings. The scoring has to change before a search
+is worth repeating, and the control team has not agreed on one yet.
+
 ## The plants
 
 ### Hybrid lander (`rocket_dynamics.rs` and friends)
