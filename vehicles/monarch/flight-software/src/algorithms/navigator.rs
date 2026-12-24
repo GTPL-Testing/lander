@@ -61,7 +61,7 @@ impl Default for NavigatorConfig {
             use_magnetometer: true,
             uwb_sigma_m: 0.1,
             uwb_max_age_s: 0.25,
-            gps_max_age_s: 0.5,
+            gps_max_age_s: crate::state::MAX_POSITION_AGE_S,
             max_rejected_position_fixes: 5,
             // Same variance as before (0.2 m^2 per axis).
             gps_sigma_m: [0.2_f64.sqrt(); 3],
@@ -285,7 +285,19 @@ impl Navigator {
         assert_eq!(initial_nominal.len(), 16, "nominal state must be 16D");
         assert_eq!(initial_p.dim(), (15, 15), "covariance must be 15x15");
         assert_eq!(q.dim(), (15, 15), "process noise density must be 15x15");
-        let n = &initial_nominal;
+        self.align(initial_nominal, initial_p);
+        self.process_noise_density = Mat::<15, 15>::from_fn(|r, c| q[(r, c)]);
+        // Forget the update clock, the IMU clock and the last fused UWB stamp, so the first tick
+        // after an injection is processed and a fix from before it cannot block a fresh one.
+        self.reset_history();
+    }
+
+    /// Replace the estimate and its covariance (as in `inject_state`), keeping the process noise and
+    /// the clocks. For alignment on the pad, where the IMU and fixes keep coming.
+    pub fn align(&mut self, nominal: Array1<f64>, p: Array2<f64>) {
+        assert_eq!(nominal.len(), 16, "nominal state must be 16D");
+        assert_eq!(p.dim(), (15, 15), "covariance must be 15x15");
+        let n = &nominal;
         let attitude = UnitQuaternion::new_normalize(Quaternion::new(n[6], n[7], n[8], n[9]));
         self.filter.x = Nominal {
             p: V3::new(n[0], n[1], n[2]),
@@ -294,11 +306,8 @@ impl Navigator {
             ab: V3::new(n[10], n[11], n[12]),
             wb: V3::new(n[13], n[14], n[15]),
         };
-        self.filter.p = Mat::<15, 15>::from_fn(|r, c| initial_p[(r, c)]);
-        self.process_noise_density = Mat::<15, 15>::from_fn(|r, c| q[(r, c)]);
-        // Forget the update clock, the IMU clock and the last fused UWB stamp, so the first tick
-        // after an injection is processed and a fix from before it cannot block a fresh one.
-        self.reset_history();
+        self.filter.p = Mat::<15, 15>::from_fn(|r, c| p[(r, c)]);
+        self.rejected_position_fixes = 0;
     }
 
     fn reset_history(&mut self) {
@@ -340,6 +349,10 @@ impl super::Navigator for Navigator {
     fn inject_state(&mut self, initial_nominal: Array1<f64>, initial_p: Array2<f64>, q: Array2<f64>) {
         // Dynamic dispatch must initialize the same filter as the concrete API.
         Navigator::inject_state(self, initial_nominal, initial_p, q);
+    }
+
+    fn align(&mut self, nominal: Array1<f64>, p: Array2<f64>) {
+        Navigator::align(self, nominal, p);
     }
 
     fn update(&mut self, sensor_data: &SensorData, dt: f64, in_prelaunch: bool) -> Option<VehicleState> {

@@ -19,9 +19,11 @@ pub struct FlightResult {
     /// Largest distance below the hover altitude while in Hover [m].
     pub hover_sag_m: f64,
     pub miss_m: f64,
-    /// Speed and tilt just before the last contact with the pad. NaN if there was none.
+    /// Speed and tilt just before the descent's hardest contact with the pad. NaN if there was none.
     pub touchdown_mps: f64,
     pub touchdown_tilt_deg: f64,
+    /// From the first contact to the engine cut [s].
+    pub cutoff_s: f64,
     /// Propellant and pressurant used, from liftoff to the end of the run [kg].
     pub used_kg: f64,
     /// The part of it used after Descent began [kg], and how long the descent took [s].
@@ -30,15 +32,43 @@ pub struct FlightResult {
 }
 
 pub fn fly(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
+    fly_with(seed, duration_s, wind, |_| {})
+}
+
+/// `fly` from a standing start: the vehicle stands at a random heading, up to 1 deg off vertical, with
+/// IMU biases. The flight software aligns itself, is armed and launched as soon as it lets us.
+pub fn fly_from_pad(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
+    fly_with(seed, duration_s, wind, |sim| {
+        let random = |channel| Vector3::from(crate::noise::standard_3d(seed, 0.0, channel).map(|v| (v / 2.0).clamp(-1.0, 1.0)));
+        let (tilt, heading, accel, gyro) = (random(101), seed as f64 * 2.399963, random(102), random(103));
+        sim.rocket.imu.accel_offset = accel * 0.03; // 3 mg
+        sim.rocket.imu.gyro_drift = gyro * 1e-3; // 0.06 deg/s
+        let tilt = 1f64.to_radians() * tilt;
+        sim.start_on_pad(nalgebra::UnitQuaternion::from_euler_angles(tilt.x / 1.5, tilt.y / 1.5, heading));
+    })
+}
+
+/// `fly`, with the simulation changed by `setup` before it starts.
+fn fly_with(seed: u64, duration_s: f64, wind: bool, setup: impl Fn(&mut Simulation)) -> FlightResult {
     let mut sim = Simulation::default();
     sim.rocket.set_sensor_noise_seed(Some(seed));
     sim.rocket.wind_model = wind.then(|| crate::wind_sim::WindModel::seeded(seed));
+    setup(&mut sim);
     sim.init();
     let goal = sim.fsm.goal()[2];
     let start_mass = sim.rocket.get_mass();
     let mut descent_start = None;
     let (mut max_tilt, mut max_altitude, mut sag) = (0.0_f64, 0.0_f64, 0.0_f64);
     while sim.current_time < duration_s && sim.step() {
+        if sim.on_pad() {
+            let now = sim.current_time;
+            let _ = match sim.fsm.get_state().flight_phase {
+                Lander::state::FlightPhase::Standby => sim.fsm.arm(now),
+                Lander::state::FlightPhase::Armed => sim.fsm.launch(now),
+                _ => Ok(()),
+            };
+            sim.min_time = now + 5.0;
+        }
         let tilt = (sim.rocket.attitude * Vector3::z()).z.clamp(-1.0, 1.0).acos().to_degrees();
         max_tilt = max_tilt.max(tilt);
         max_altitude = max_altitude.max(sim.rocket.position.z);
@@ -51,13 +81,10 @@ pub fn fly(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
         }
     }
     let outcome = sim.outcome_summary();
-    let landed_soft = match sim.stop_reason() {
-        Some(SimulationStopReason::LandedPhase) => true,
-        Some(SimulationStopReason::PhysicalContact { .. }) => outcome.starts_with("Outcome: soft"),
-        _ => false,
-    };
+    // Landed means the engine was cut too: a soft contact with the engine left running is not a landing.
+    let landed_soft = matches!(sim.stop_reason(), Some(SimulationStopReason::LandedPhase)) && outcome.starts_with("Outcome: soft");
     let p = sim.rocket.position;
-    let (touchdown_mps, touchdown_tilt_deg) = sim.rocket.contact_events().last().map_or((f64::NAN, f64::NAN), |event| {
+    let (touchdown_mps, touchdown_tilt_deg) = sim.touchdown().map_or((f64::NAN, f64::NAN), |event| {
         let [vx, vy, vz] = event.pre_clamp_state.velocity_world_mps;
         let [qx, qy, _, _] = event.pre_clamp_state.orientation_xyzw;
         (Vector3::new(vx, vy, vz).norm(), (1.0 - 2.0 * (qx * qx + qy * qy)).clamp(-1.0, 1.0).acos().to_degrees())
@@ -75,14 +102,17 @@ pub fn fly(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
         miss_m: p.x.hypot(p.y),
         touchdown_mps,
         touchdown_tilt_deg,
+        cutoff_s: sim.time_since_touchdown().unwrap_or(f64::NAN),
         used_kg: start_mass - end_mass,
         descent_used_kg,
         descent_s,
     }
 }
 
-pub fn run(flights: u64, duration_s: f64, wind: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let results: Vec<FlightResult> = (0..flights).into_par_iter().map(|seed| fly(seed, duration_s, wind)).collect();
+pub fn run(flights: u64, duration_s: f64, wind: bool, pad: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let results: Vec<FlightResult> = (0..flights).into_par_iter().map(|seed| {
+        if pad { fly_from_pad(seed, duration_s, wind) } else { fly(seed, duration_s, wind) }
+    }).collect();
     let mut csv = std::io::BufWriter::new(std::fs::File::create("monte_carlo.csv")?);
     writeln!(csv, "seed,landed_soft,time_s,max_tilt_deg,max_altitude_m,hover_sag_m,miss_m,touchdown_mps,touchdown_tilt_deg,used_kg,descent_used_kg,descent_s,outcome")?;
     for r in &results {
@@ -99,6 +129,7 @@ pub fn run(flights: u64, duration_s: f64, wind: bool) -> Result<(), Box<dyn std:
         ("miss [m]", (|r| r.miss_m) as fn(&FlightResult) -> f64),
         ("touchdown speed [m/s]", |r| r.touchdown_mps),
         ("touchdown tilt [deg]", |r| r.touchdown_tilt_deg),
+        ("contact to engine cut [s]", |r| r.cutoff_s),
         ("largest tilt [deg]", |r| r.max_tilt_deg),
         ("descent time [s]", |r| r.descent_s),
         ("descent propellant [kg]", |r| r.descent_used_kg),
@@ -124,6 +155,49 @@ mod tests {
         let results: Vec<FlightResult> = (0..8u64).into_par_iter().map(|seed| fly(seed, 90.0, seed % 2 == 1)).collect();
         for r in &results {
             assert!(r.landed_soft && r.miss_m < 2.0, "seed {}: {} (miss {:.2} m)", r.seed, r.outcome, r.miss_m);
+        }
+    }
+
+    /// The whole flight with nothing handed to the flight software: alignment, arming, launch, landing.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+    fn flights_that_align_on_the_pad_land_softly() {
+        let results: Vec<FlightResult> = (0..6u64).into_par_iter().map(|seed| fly_from_pad(seed, 100.0, false)).collect();
+        for r in &results {
+            assert!(r.landed_soft && r.miss_m < 2.0, "seed {}: {} (miss {:.2} m)", r.seed, r.outcome, r.miss_m);
+        }
+    }
+
+    /// The engine is cut by contact even when the height is metres off. How hard the vehicle lands is
+    /// another matter: thinking it is 1 m higher than it is, it hits at about 2.5 m/s.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+    fn a_wrong_height_still_ends_with_the_engine_cut_on_the_pad() {
+        let results: Vec<(f64, FlightResult)> = [-3.0, -1.0, -0.5, 0.5, 1.0, 2.0, 2.5, 3.0, 5.0].into_par_iter().map(|offset| {
+            (offset, fly_with(1, 90.0, false, |sim| {
+                sim.rocket.gps.pos_offset.z = offset;
+                sim.rocket.uwb.pos_offset.z = offset;
+            }))
+        }).collect();
+        for (offset, r) in &results {
+            println!("height off by {offset} m: {}", r.outcome);
+            assert!(r.outcome.contains("engine cut"), "height off by {offset} m: {}", r.outcome);
+        }
+    }
+
+    /// A shaking accelerometer delays the cut but neither prevents it nor brings it forward into the air.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+    fn an_accelerometer_that_shakes_does_not_keep_the_engine_running() {
+        // Noise density [m/s^2/sqrt(Hz)]; the default is 0.00137.
+        let results: Vec<(f64, FlightResult)> = [0.05, 0.1, 0.2].into_par_iter().flat_map(|noise| {
+            (0..4u64).into_par_iter().map(move |seed| {
+                (noise, fly_with(seed, 90.0, false, |sim| sim.rocket.imu.accel_noise_sigma = Vector3::repeat(noise)))
+            })
+        }).collect();
+        for (noise, r) in &results {
+            println!("noise {noise}, seed {}: {}", r.seed, r.outcome);
+            assert!(r.outcome.contains("engine cut"), "noise {noise}, seed {}: {}", r.seed, r.outcome);
         }
     }
 

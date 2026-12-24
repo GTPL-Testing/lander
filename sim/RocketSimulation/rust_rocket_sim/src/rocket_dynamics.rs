@@ -379,6 +379,7 @@ impl Rocket {
         dt: f64,
     ) -> Result<bool, MassPropertiesError> {
         let start_state = self.truth_snapshot();
+        let start_velocity = self.velocity;
         let step_start_time_s = self.system_time;
         let start_bottom = self.position + self.attitude.transform_vector(&self.com_to_ground);
         // Actuators first: the gimbal slews toward its command, the throttle valve toward the
@@ -639,15 +640,16 @@ impl Rocket {
                 termination_reason: PhysicalContactReason::GroundPlanePenetration,
             });
             // Rigid, high-friction pad: put the legs back on the surface and let the ground
-            // carry whatever the engine does not. The vehicle is then at rest, so the
-            // accelerometer reads 1 g up (specific force = 0 - gravity) and the gyro reads zero.
+            // carry whatever the engine does not. The acceleration is the velocity change over the
+            // step, ground included: the stop itself on the first contact step (the accelerometer
+            // feels the hit), then zero at rest, where it reads 1 g up and the gyro reads zero.
             self.position.z -= rocket_bottom.z;
             self.velocity.x = 0.0;
             self.velocity.y = 0.0;
             if self.velocity.z < 0.0 {
                 self.velocity.z = 0.0;
             }
-            self.accel = Vector3::zeros();
+            self.accel = (self.velocity - start_velocity) / dt;
             self.ang_vel = Vector3::zeros();
             self.ang_accel = Vector3::zeros();
             return Ok(false);

@@ -34,6 +34,17 @@ pub struct Simulation {
     /// MCAP recording of what the flight software saw and did (`--mcap`), written with
     /// Lander's own logger so the file matches a flight log.
     pub mcap: Option<Lander::mcap_logger::McapLogger>,
+    /// The hardest pad contact of the descent (index into `Rocket::contact_events`) and when the first one was.
+    touchdown: Option<(usize, f64)>,
+    /// Attitude the hold-down clamps keep the vehicle in (start state "pad"). None once released.
+    clamped: Option<UnitQuaternion<f64>>,
+}
+
+/// The flight software must have cut the engine this long after the first contact [s].
+const CUTOFF_LIMIT_S: f64 = 5.0;
+
+fn impact_speed(event: &crate::contact::PhysicalContactEvent) -> f64 {
+    Vector3::from(event.pre_clamp_state.velocity_world_mps).norm()
 }
 
 /// The flight binary's algorithms, with guidance's solve time simulated instead of run on a thread.
@@ -69,6 +80,8 @@ impl Default for Simulation {
             end_stage: 0,
             rec: None,
             mcap: None,
+            touchdown: None,
+            clamped: None,
         }
     }
 }
@@ -85,30 +98,84 @@ impl Simulation {
         use crate::contact::SimulationStopReason;
         let phase = self.fsm.get_state().flight_phase;
         match self.stop_reason() {
-            Some(SimulationStopReason::LandedPhase) => {
-                format!("Outcome: landed (FSM reached Landed) at t = {:.2} s, position [{:.2}, {:.2}, {:.2}] m",
-                    self.current_time, self.rocket.position.x, self.rocket.position.y, self.rocket.position.z)
-            }
+            Some(SimulationStopReason::LandedPhase) => match self.touchdown {
+                Some((index, first)) => format!("{}, engine cut {:.2} s after contact", self.describe_contact(index), self.current_time - first),
+                None => format!("Outcome: landed (FSM reached Landed) at t = {:.2} s, position [{:.2}, {:.2}, {:.2}] m",
+                    self.current_time, self.rocket.position.x, self.rocket.position.y, self.rocket.position.z),
+            },
             Some(SimulationStopReason::FlightTerminated { reason }) => {
                 format!("Outcome: flight terminated at t = {:.2} s in {:?}: {}",
                     self.current_time, phase, reason.as_deref().unwrap_or("no reason given"))
             }
-            Some(SimulationStopReason::PhysicalContact { event_index }) => {
-                let event = &self.rocket.contact_events()[*event_index];
-                let v = event.pre_clamp_state.velocity_world_mps;
-                let q = event.pre_clamp_state.orientation_xyzw;
-                let attitude = UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(q[3], q[0], q[1], q[2]));
-                let tilt = (attitude * Vector3::z()).z.clamp(-1.0, 1.0).acos().to_degrees();
-                let lateral = (v[0] * v[0] + v[1] * v[1]).sqrt();
-                let soft = v[2] > -2.0 && lateral < 1.0 && tilt < 10.0;
-                let p = event.pre_clamp_state.position_world_m;
-                format!("Outcome: {} touchdown at t = {:.2} s in {:?}: vz {:.2} m/s, lateral {:.2} m/s, tilt {:.1} deg, {:.2} m from the pad",
-                    if soft { "soft" } else { "hard" }, event.step_end_time_s, phase, v[2], lateral, tilt,
-                    (p[0] * p[0] + p[1] * p[1]).sqrt())
-            }
+            Some(SimulationStopReason::PhysicalContact { event_index }) => match self.touchdown {
+                Some(_) => format!("Outcome: engine still running {CUTOFF_LIMIT_S} s after contact, at t = {:.2} s in {phase:?}", self.current_time),
+                None => self.describe_contact(*event_index),
+            },
             None => format!("Outcome: still flying at t = {:.2} s in {:?}, position [{:.2}, {:.2}, {:.2}] m",
                 self.current_time, phase, self.rocket.position.x, self.rocket.position.y, self.rocket.position.z),
         }
+    }
+
+    /// The descent's hardest contact with the pad.
+    pub fn touchdown(&self) -> Option<&crate::contact::PhysicalContactEvent> {
+        self.touchdown.map(|(index, _)| &self.rocket.contact_events()[index])
+    }
+
+    /// From the first contact of the descent to now [s].
+    pub fn time_since_touchdown(&self) -> Option<f64> {
+        self.touchdown.map(|(_, first)| self.current_time - first)
+    }
+
+    fn describe_contact(&self, index: usize) -> String {
+        let event = &self.rocket.contact_events()[index];
+        let v = event.pre_clamp_state.velocity_world_mps;
+        let q = event.pre_clamp_state.orientation_xyzw;
+        let attitude = UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(q[3], q[0], q[1], q[2]));
+        let tilt = (attitude * Vector3::z()).z.clamp(-1.0, 1.0).acos().to_degrees();
+        let lateral = (v[0] * v[0] + v[1] * v[1]).sqrt();
+        let soft = v[2] > -2.0 && lateral < 1.0 && tilt < 10.0;
+        let p = event.pre_clamp_state.position_world_m;
+        format!("Outcome: {} touchdown at t = {:.2} s in {:?}: vz {:.2} m/s, lateral {:.2} m/s, tilt {:.1} deg, {:.2} m from the pad",
+            if soft { "soft" } else { "hard" }, event.step_end_time_s, self.fsm.get_state().flight_phase, v[2], lateral, tilt,
+            (p[0] * p[0] + p[1] * p[1]).sqrt())
+    }
+
+    /// Start clamped to the pad at `attitude`, the flight software in Standby knowing nothing about
+    /// it: it has to align itself before it can be armed. The clamps release at liftoff. Call before `init`.
+    pub fn start_on_pad(&mut self, attitude: UnitQuaternion<f64>) {
+        self.start_state = "pad".to_string();
+        // A clamped vehicle touches the ground for as long as the operator likes.
+        self.min_time = f64::INFINITY;
+        self.clamped = Some(attitude);
+        self.hold_on_pad();
+    }
+
+    /// Hold-down clamps: at rest with the legs on the pad, so the IMU reads 1 g up. They release once
+    /// the engine carries the vehicle (thrust > weight); the FSM ramps the thrust up from zero over
+    /// the first fraction of a second of Ascent.
+    fn hold_on_pad(&mut self) {
+        use Lander::state::FlightPhase::{Armed, Ascent, Standby};
+        let Some(attitude) = self.clamped else { return };
+        let rocket = &mut self.rocket;
+        let held = match self.fsm.get_state().flight_phase {
+            Standby | Armed => true,
+            Ascent => rocket.thrust_vector.z <= rocket.get_mass() * vehicle::G0,
+            _ => false,
+        };
+        if !held {
+            self.clamped = None;
+            return;
+        }
+        rocket.position = -(attitude * rocket.com_to_ground);
+        rocket.velocity = Vector3::zeros();
+        rocket.accel = Vector3::zeros();
+        rocket.attitude = attitude;
+        rocket.ang_vel = Vector3::zeros();
+        rocket.ang_accel = Vector3::zeros();
+    }
+
+    pub fn on_pad(&self) -> bool {
+        self.clamped.is_some()
     }
 
     pub fn init(&mut self) {
@@ -138,7 +205,7 @@ impl Simulation {
         self.rocket.gps.last_reading.position = self.rocket.position;
         self.rocket.uwb.last_reading.position = self.rocket.position;
         
-        // The flight computer starts from the true state, as after an alignment on the pad.
+        // The flight computer starts from the true state, except on the pad (below).
         let start = Lander::state::VehicleState {
             position: self.rocket.position,
             velocity: self.rocket.velocity,
@@ -163,8 +230,9 @@ impl Simulation {
                 self.start_in_air();
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Descent, 0.0);
             }
-            "standby" => {
-                // On the pad, waiting for Arm / Launch from the ground station (see ground_station.rs)
+            "pad" => {
+                // Waiting for the alignment, then Arm and Launch (ground_station.rs, monte_carlo.rs).
+                self.fsm.initialize();
             }
             _ => {
                 self.fsm.set_flight_phase(Lander::state::FlightPhase::Ascent, 0.0);
@@ -230,8 +298,7 @@ impl Simulation {
             println!("Simulation stopped: FSM terminated. Reason: {:?}", self.fsm.get_state().termination_reason);
             return Ok(false);
         }
-        // The FSM calls it landed, and cuts the engine, up to 0.2 m above the pad. Fly the drop too:
-        // it is part of the touchdown.
+        // If the FSM calls it landed above the pad, fly the drop too: it is part of the touchdown.
         let feet = self.rocket.position + self.rocket.attitude * self.rocket.com_to_ground;
         let feet_down = feet.z <= 1e-9;
         if self.fsm.get_state().flight_phase == Lander::state::FlightPhase::Landed && feet_down {
@@ -289,11 +356,22 @@ impl Simulation {
         let outside_forces = Vector3::new(0.0, 0.0, 0.0);
         let outside_torques = Vector3::new(0.0, 0.0, 0.0);
 
-        if !self.rocket.step(control_input, outside_forces, outside_torques, self.dt)? && self.current_time > self.min_time {
-            self.rocket.record_simulation_stop(Some(crate::contact::SimulationStopReason::PhysicalContact {
-                event_index: self.rocket.contact_events().len() - 1,
-            }));
-            return Ok(false);
+        if !self.rocket.step(control_input, outside_forces, outside_torques, self.dt)? {
+            let index = self.rocket.contact_events().len() - 1;
+            use Lander::state::FlightPhase::{Descent, Landed};
+            let landing = matches!(self.fsm.get_state().flight_phase, Descent | Landed);
+            if landing {
+                // Keep flying: the flight software has to notice the pad and cut the engine.
+                let (hardest, first) = self.touchdown.unwrap_or((index, self.current_time));
+                let events = self.rocket.contact_events();
+                let hardest = if impact_speed(&events[index]) > impact_speed(&events[hardest]) { index } else { hardest };
+                self.touchdown = Some((hardest, first));
+            }
+            let cut_overdue = self.time_since_touchdown().is_some_and(|t| t > CUTOFF_LIMIT_S);
+            if (cut_overdue || !landing) && self.current_time > self.min_time {
+                self.rocket.record_simulation_stop(Some(crate::contact::SimulationStopReason::PhysicalContact { event_index: index }));
+                return Ok(false);
+            }
         }
         
         if self.debug {
@@ -323,6 +401,7 @@ impl Simulation {
             }
         }
 
+        self.hold_on_pad();
         self.current_time += self.dt;
         Ok(true)
     }

@@ -13,9 +13,12 @@
 //!   byte. Running it over the payload *and* the appended CRC yields 0.
 //!
 //! This parser decodes the Common, Time and IMU groups, which hold everything an [`ImuSample`]
-//! needs. The GNSS, Attitude and INS groups are not decoded: a packet that contains them is
-//! reported as [`FrameError::UnsupportedGroup`] rather than misparsed. Supporting them means
-//! adding their field-size tables here.
+//! needs, and GNSS1, the receiver on antenna A, for position. The Attitude, INS and GNSS2 groups are
+//! not decoded: a packet that contains them is reported as [`FrameError::UnsupportedGroup`] rather
+//! than misparsed. Supporting them means adding their field-size tables here.
+//!
+//! The GNSS1 field sizes and order match VectorNav's SDK. Its units ([`Packet`]) are from the
+//! VN-200/300 manual as remembered and must be confirmed against the interface document or the unit.
 //!
 //! [`ImuSample`]: crate::ImuSample
 
@@ -32,7 +35,7 @@ pub mod group {
     pub const INS: u8 = 1 << 5;
     pub const GNSS2: u8 = 1 << 6;
     /// The groups this parser decodes.
-    pub const SUPPORTED: u8 = COMMON | TIME | IMU;
+    pub const SUPPORTED: u8 = COMMON | TIME | IMU | GNSS1;
 }
 
 /// Field bits of the Common group (group 1).
@@ -85,13 +88,36 @@ pub mod imu {
     pub const ANGULAR_RATE: u16 = 1 << 10;
 }
 
+/// Field bits of the GNSS1 group (group 4).
+pub mod gnss {
+    pub const UTC: u16 = 1 << 0;
+    pub const TOW: u16 = 1 << 1;
+    pub const WEEK: u16 = 1 << 2;
+    pub const NUM_SATS: u16 = 1 << 3;
+    pub const FIX: u16 = 1 << 4;
+    pub const POS_LLA: u16 = 1 << 5;
+    pub const POS_ECEF: u16 = 1 << 6;
+    pub const VEL_NED: u16 = 1 << 7;
+    pub const VEL_ECEF: u16 = 1 << 8;
+    pub const POS_U: u16 = 1 << 9;
+    pub const VEL_U: u16 = 1 << 10;
+    pub const TIME_U: u16 = 1 << 11;
+    pub const TIME_INFO: u16 = 1 << 12;
+    pub const DOP: u16 = 1 << 13;
+}
+
 /// Payload bytes per field bit. 0 marks a reserved bit, which this parser rejects.
 const COMMON_SIZES: [u8; 16] = [8, 8, 8, 12, 16, 12, 24, 12, 12, 24, 20, 28, 2, 4, 8, 0];
 const TIME_SIZES: [u8; 16] = [8, 8, 8, 2, 8, 8, 8, 4, 4, 1, 0, 0, 0, 0, 0, 0];
 const IMU_SIZES: [u8; 16] = [2, 12, 12, 12, 4, 4, 16, 12, 12, 12, 12, 0, 0, 0, 0, 0];
 
-/// Largest packet the supported groups can produce: header, every field of all three groups, CRC.
-pub const MAX_PACKET_LEN: usize = 2 + 2 * 3 + 198 + 59 + 110 + 2;
+const GNSS_SIZES: [u8; 16] = [8, 8, 2, 1, 1, 24, 24, 12, 12, 12, 4, 4, 2, 28, 0, 0];
+
+/// Groups this parser decodes, so masks a packet can have.
+const MAX_GROUPS: usize = group::SUPPORTED.count_ones() as usize;
+
+/// Largest packet the supported groups can produce: header, every field of every group, CRC.
+pub const MAX_PACKET_LEN: usize = 2 + 2 * MAX_GROUPS + 198 + 59 + 110 + 142 + 2;
 
 /// One decoded packet, in the VN-300's own units and sensor axes. `None` = field not in the packet.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -128,6 +154,17 @@ pub struct Packet {
     pub delta_velocity: Option<[f32; 3]>,
     /// Raw INS status word.
     pub ins_status: Option<u16>,
+    /// GPS time of week of the GNSS fix [ns].
+    pub gnss_tow_ns: Option<u64>,
+    pub gnss_num_sats: Option<u8>,
+    /// 0 none, 1 time only, 2 2D, 3 3D, above that 3D with corrections.
+    pub gnss_fix: Option<u8>,
+    /// Antenna latitude [deg], longitude [deg], height above the ellipsoid [m].
+    pub gnss_lla: Option<[f64; 3]>,
+    /// North, east, down [m/s].
+    pub gnss_vel_ned: Option<[f32; 3]>,
+    /// The receiver's own position uncertainty: north, east, down [m].
+    pub gnss_pos_sigma_ned: Option<[f32; 3]>,
 }
 
 /// Why bytes starting at a sync byte are not a usable packet.
@@ -172,6 +209,7 @@ fn sizes_for(group_bit: u8) -> Option<&'static [u8; 16]> {
         group::COMMON => Some(&COMMON_SIZES),
         group::TIME => Some(&TIME_SIZES),
         group::IMU => Some(&IMU_SIZES),
+        group::GNSS1 => Some(&GNSS_SIZES),
         _ => None,
     }
 }
@@ -216,7 +254,7 @@ pub fn parse_frame(buf: &[u8]) -> Frame {
     if buf.len() < header {
         return Frame::Incomplete;
     }
-    let mut masks = [0u16; 3];
+    let mut masks = [0u16; MAX_GROUPS];
     for (i, mask) in masks.iter_mut().enumerate().take(n_groups) {
         *mask = u16::from_le_bytes([buf[2 + 2 * i], buf[3 + 2 * i]]);
     }
@@ -256,6 +294,12 @@ impl Reader<'_> {
     }
     fn u64(&mut self) -> u64 {
         u64::from_le_bytes(self.take())
+    }
+    fn u8(&mut self) -> u8 {
+        self.take::<1>()[0]
+    }
+    fn f64(&mut self) -> f64 {
+        f64::from_le_bytes(self.take())
     }
     fn f32(&mut self) -> f32 {
         f32::from_le_bytes(self.take())
@@ -320,7 +364,13 @@ fn decode(groups: u8, masks: &[u16], payload: &[u8]) -> Packet {
                 }
                 (group::IMU, imu::DELTA_VEL) => p.delta_velocity = Some(r.f32x3()),
                 (group::IMU, imu::MAG) => p.mag_gauss = Some(r.f32x3()),
-                // Present but not needed for an ImuSample: step over it.
+                (group::GNSS1, gnss::TOW) => p.gnss_tow_ns = Some(r.u64()),
+                (group::GNSS1, gnss::NUM_SATS) => p.gnss_num_sats = Some(r.u8()),
+                (group::GNSS1, gnss::FIX) => p.gnss_fix = Some(r.u8()),
+                (group::GNSS1, gnss::POS_LLA) => p.gnss_lla = Some([r.f64(), r.f64(), r.f64()]),
+                (group::GNSS1, gnss::VEL_NED) => p.gnss_vel_ned = Some(r.f32x3()),
+                (group::GNSS1, gnss::POS_U) => p.gnss_pos_sigma_ned = Some(r.f32x3()),
+                // Present but not needed: step over it.
                 _ => r.skip(sizes[bit as usize] as usize),
             }
         }

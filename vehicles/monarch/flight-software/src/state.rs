@@ -90,12 +90,10 @@ pub struct JogSetpoint {
 
 pub const JOG_TIMEOUT_S: f64 = 0.5;
 /// Height of the centre of mass above the pad with the vehicle standing on its legs [m]. Navigation
-/// positions are of the CoM, so this is both the descent target and the Landed altitude.
+/// positions are of the CoM, so this is the descent target and the middle of the height band in which
+/// touchdown is looked for (`fsm::touchdown`).
 /// TODO: measure on the real vehicle (the simulator uses 1.5 m).
 pub const PAD_COM_HEIGHT_M: f64 = 1.5;
-/// Landed when the CoM is within this of `PAD_COM_HEIGHT_M` and slower than `LANDED_SPEED_M_S`.
-pub const LANDED_ALTITUDE_TOLERANCE_M: f64 = 0.1;
-pub const LANDED_SPEED_M_S: f64 = 0.2;
 /// How long the FSM tolerates having no valid IMU sample [s]. The IMU is flight
 /// critical, but drivers return no sample on ticks where nothing new has arrived, so a single empty
 /// tick must not end the flight. Within this window the last valid sample is held.
@@ -107,6 +105,12 @@ pub const PRESSURE_TIMEOUT_S: f64 = 0.5;
 pub const POSITION_TIMEOUT_S: f64 = 15.0;
 /// On the pad: arming needs a position fix and pressure readings at least this recent [s].
 pub const PREFLIGHT_SENSOR_MAX_AGE_S: f64 = 1.0;
+/// On the pad the CoM is `PAD_COM_HEIGHT_M` up. If GPS or UWB says otherwise by more than this [m],
+/// arming is refused: the descent would aim that far above or below the real pad. In the simulator
+/// 0.5 m still lands softly and 1 m does not.
+pub const PAD_HEIGHT_TOLERANCE_M: f64 = 0.5;
+/// The same, horizontally [m]: the flight climbs over and lands at the origin.
+pub const PAD_POSITION_TOLERANCE_M: f64 = 3.0;
 
 /// Standard gravity: the reference for specific impulse and the hover thrust. Same value everywhere
 /// (`vehicle::G0`).
@@ -217,6 +221,11 @@ pub struct ControlLoopState {
     pub position_seen: bool,
     /// Reasons the vehicle cannot arm right now, refreshed every step on the pad (Standby/Armed).
     pub preflight_faults: Vec<String>,
+    /// The pad alignment holds (see `algorithms::alignment`): the attitude, position and gyro bias
+    /// navigation started from were measured, or handed over by the caller.
+    pub aligned: bool,
+    /// Heading (yaw, counter-clockwise from navigation +x) at launch [rad]. The flight keeps it.
+    pub launch_heading_rad: f64,
     pub start_time: f64,
     pub vehicle_state: VehicleState,
     pub flight_terminated: bool,
@@ -234,9 +243,13 @@ pub struct ControlLoopState {
     pub control_mode: ControlMode,
     pub jog_setpoint: Option<JogSetpoint>,
     /// Operator valve commands from the ground station, keyed by P&ID tag ("OMV", "O-ISO", ...).
-    /// TODO: nothing actuates these yet. Lander has no valve hardware layer; this is where one
-    ///       should read its commands from. For now they are only echoed back in stand telemetry.
+    /// They only change in Standby and hold through the flight, except RCS1 and RCS2, which belong to
+    /// the roll controller from arming on.
     pub valve_overrides: BTreeMap<&'static str, bool>,
+    /// The valves that have an output on this computer. None when nobody says (the simulator).
+    pub connected_valves: Option<Vec<String>>,
+    /// Faults of the outputs, set by the flight loop. They block arming and launch.
+    pub output_faults: Vec<String>,
 }
 
 impl Default for ControlLoopState {
@@ -258,6 +271,8 @@ impl Default for ControlLoopState {
             pressure_seen: false,
             position_seen: false,
             preflight_faults: Vec::new(),
+            aligned: false,
+            launch_heading_rad: 0.0,
             start_time: 0.0,
             vehicle_state,
             flight_terminated: false,
@@ -274,6 +289,8 @@ impl Default for ControlLoopState {
             control_mode: ControlMode::Auto,
             jog_setpoint: None,
             valve_overrides: BTreeMap::new(),
+            connected_valves: None,
+            output_faults: Vec::new(),
         }
     }
 }
@@ -288,3 +305,6 @@ mod gravity_tests {
         assert_eq!(super::STANDARD_GRAVITY_M_S2, vehicle::G0);
     }
 }
+
+/// A position measured longer ago than this is not used, and does not count as having a position [s].
+pub const MAX_POSITION_AGE_S: f64 = 0.5;

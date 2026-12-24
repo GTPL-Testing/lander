@@ -6,7 +6,8 @@ untethered 10 m powered descent, then a 50 m hop.
 | Path | What it is |
 |---|---|
 | [`vehicle.toml`](vehicle.toml) | Masses, inertia, thrust range, Isp, gimbal limit and lever arm. The source for the flight software, MPC, guidance and simulator. |
-| [`flight-software/`](flight-software) | `Lander`: the flight software for the Jetson (state machine, estimator, guidance thread, MPC, RCS, MCAP logging, ground link). Runs against the simulator today; hardware drivers are still to write. |
+| [`hardware.toml`](hardware.toml) | Wiring and calibration of the servos and valves, sensor mounting, site constants. Nothing is recorded yet, so it is a commented template. |
+| [`flight-software/`](flight-software) | `Lander`: the flight software for the Jetson (state machine, estimator, guidance thread, MPC, RCS, MCAP logging, ground link). Flies in the simulator. Drivers for the VN-300, servos and valves exist but have not touched hardware; the pressure transducers have none. |
 | [`propulsion/`](propulsion) | Engine design: the `gtpl_prop` Python package (CEA, engine sizing, nozzle heat flux, relief sizing, injector), scripts, MATLAB, Fluent setups, P&ID, design literature. |
 | [`export.toml`](export.toml) | What `tools/export_vehicle.py monarch` bundles. |
 

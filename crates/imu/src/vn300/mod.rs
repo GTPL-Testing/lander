@@ -11,6 +11,8 @@
 //!   packets (kept until the rest arrives).
 //! - Converts the newest packet into an [`ImuSample`]: SI units, rotated into the vehicle body frame
 //!   by the [`Mounting`] it was given.
+//! - Hands out the fixes of its GNSS receiver ([`Vn300::take_gnss`]), sent as a second, slower output
+//!   ([`config::BinaryOutput::gnss_fix`]).
 //!
 //! # What vehicle firmware supplies
 //!
@@ -56,8 +58,56 @@ pub trait ByteSource {
 }
 
 /// Receive buffer size: more than one maximum-size packet, so one always fits.
-const RX_LEN: usize = 512;
+const RX_LEN: usize = 1024;
 const _: () = assert!(RX_LEN > protocol::MAX_PACKET_LEN);
+
+/// One fix of the VN-300's GNSS receiver, at its antenna.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GnssFix {
+    /// When it was read from the port, on the caller's clock [s].
+    pub received_s: f64,
+    /// How old the fix already was when the sensor sent it [s]. None without a valid GPS time.
+    pub age_s: Option<f64>,
+    /// GPS time of week of the measurement [ns].
+    pub tow_ns: u64,
+    /// 3D position fix, not 2D, time only or none.
+    pub is_3d: bool,
+    pub num_sats: Option<u8>,
+    pub latitude_deg: f64,
+    pub longitude_deg: f64,
+    /// Above the ellipsoid [m].
+    pub height_m: f64,
+    pub velocity_ned: Option<[f64; 3]>,
+    /// The receiver's own uncertainty: north, east, down [m].
+    pub sigma_ned_m: Option<[f64; 3]>,
+}
+
+const WEEK_NS: u64 = 7 * 24 * 3600 * 1_000_000_000;
+/// An older fix than this means the two GPS times do not belong together.
+const MAX_FIX_AGE_NS: u64 = 5_000_000_000;
+
+/// None if the packet carries no position or no measurement time.
+pub fn to_gnss_fix(p: &Packet, now_s: f64) -> Option<GnssFix> {
+    let (lla, tow_ns) = (p.gnss_lla?, p.gnss_tow_ns?);
+    let age_s = p
+        .time_gps_ns
+        .map(|t| (t % WEEK_NS + WEEK_NS - tow_ns % WEEK_NS) % WEEK_NS)
+        .filter(|age| *age <= MAX_FIX_AGE_NS)
+        .map(|age| age as f64 * 1e-9);
+    Some(GnssFix {
+        received_s: now_s,
+        age_s,
+        tow_ns,
+        // 3 is a plain 3D fix; higher values are 3D fixes with corrections (SBAS, RTK).
+        is_3d: p.gnss_fix.is_some_and(|fix| fix >= 3),
+        num_sats: p.gnss_num_sats,
+        latitude_deg: lla[0],
+        longitude_deg: lla[1],
+        height_m: lla[2],
+        velocity_ned: p.gnss_vel_ned.map(v3),
+        sigma_ned_m: p.gnss_pos_sigma_ned.map(v3),
+    })
+}
 
 /// Counters for link health. They only increase.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -85,6 +135,9 @@ pub struct Vn300<S> {
     rx_len: usize,
     next_seq: u32,
     last_packet: Option<Packet>,
+    gnss_packet: Option<Packet>,
+    gnss: Option<GnssFix>,
+    last_tow_ns: Option<u64>,
     stats: Stats,
 }
 
@@ -126,6 +179,9 @@ impl<S: ByteSource> Vn300<S> {
             rx_len: 0,
             next_seq: 0,
             last_packet: None,
+            gnss_packet: None,
+            gnss: None,
+            last_tow_ns: None,
             stats: Stats::default(),
         }
     }
@@ -140,12 +196,19 @@ impl<S: ByteSource> Vn300<S> {
         self.last_packet.as_ref()
     }
 
+    /// The newest GNSS fix read since the last call. `read` collects them; each fix is given out once,
+    /// also when the sensor repeats it.
+    pub fn take_gnss(&mut self) -> Option<GnssFix> {
+        self.gnss.take()
+    }
+
     /// The serial port, for sending [`config`] commands.
     pub fn source_mut(&mut self) -> &mut S {
         &mut self.source
     }
 
     /// Scan the receive buffer for packets. Returns the newest valid one and its sequence number.
+    /// GNSS fixes are set aside, and packets with nothing else are not counted as IMU packets.
     fn parse_buffered(&mut self) -> Option<(Packet, u32)> {
         let mut newest = None;
         let mut i = 0;
@@ -169,13 +232,20 @@ impl<S: ByteSource> Vn300<S> {
                     self.stats.bytes_skipped += 1;
                 }
                 Frame::Packet { packet, len } => {
+                    self.stats.packets += 1;
+                    i += len;
+                    if packet.gnss_lla.is_some() {
+                        self.gnss_packet = Some(packet);
+                        let has_imu = packet.uncomp_accel.or(packet.accel).is_some();
+                        if !has_imu {
+                            continue;
+                        }
+                    }
                     if newest.is_some() {
                         self.stats.superseded += 1;
                     }
                     newest = Some((packet, self.next_seq));
                     self.next_seq = self.next_seq.wrapping_add(1);
-                    self.stats.packets += 1;
-                    i += len;
                 }
             }
         }
@@ -218,6 +288,13 @@ impl<S: ByteSource> Imu for Vn300<S> {
             }
             if n == 0 {
                 break;
+            }
+        }
+
+        if let Some(fix) = self.gnss_packet.take().and_then(|p| to_gnss_fix(&p, now_s)) {
+            if self.last_tow_ns != Some(fix.tow_ns) {
+                self.last_tow_ns = Some(fix.tow_ns);
+                self.gnss = Some(fix);
             }
         }
 

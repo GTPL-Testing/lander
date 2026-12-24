@@ -95,7 +95,9 @@ impl ActuatorController {
         let rcs_command = if in_flight(phase) {
             let (_, _, roll) = state.vehicle_state.attitude.euler_angles();
             let roll_rate = state.vehicle_state.angular_velocity.z;
-            self.rcs_controller.update(roll, roll_rate, now)
+            // Hold the heading the vehicle had at launch, the short way round.
+            let error = Estimation::wrap_angle(roll - state.launch_heading_rad);
+            self.rcs_controller.update(error, roll_rate, now)
         } else {
             0.0
         };

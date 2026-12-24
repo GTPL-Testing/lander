@@ -76,18 +76,9 @@ pub fn run(options: Options) {
 fn pad_simulation(rerun: bool) -> Simulation {
     let mut sim = Simulation::default();
     sim.debug = rerun;
-    sim.start_state = "standby".to_string();
-    // `Simulation::step` ends the run once the rocket touches the ground after `min_time`.
-    // Here the rocket sits on the ground for as long as the operator likes.
-    sim.min_time = f64::INFINITY;
-    sim.rocket.position = pad_position(&sim.rocket);
+    sim.start_on_pad(UnitQuaternion::identity());
     sim.init();
     sim
-}
-
-/// CoM position with the rocket standing on the pad (the floor check keeps the bottom at z = 0)
-fn pad_position(rocket: &Rocket) -> Vector3<f64> {
-    Vector3::new(0.0, 0.0, -rocket.com_to_ground.z)
 }
 
 /// Runs one flight: Standby on the pad until the operator flies it, then until Landed or
@@ -96,7 +87,6 @@ fn run_flight(sim: &mut Simulation, link: &mut GroundLink) -> Pacer {
     let mut pacer = Pacer::new(sim.current_time);
     let mut flight_over_at: Option<f64> = None;
     let mut steps: u64 = 0;
-    let mut lifted_off = false;
 
     loop {
         link.handle_commands(&mut sim.fsm, sim.current_time);
@@ -124,21 +114,6 @@ fn run_flight(sim: &mut Simulation, link: &mut GroundLink) -> Pacer {
                 eprintln!("Simulation stopped: invalid mass properties: {error}");
                 return pacer;
             }
-            // Hold-down clamps release once the engine carries the vehicle (thrust > weight);
-            // the FSM ramps thrust up from zero over the first fraction of a second of Ascent.
-            if phase == FlightPhase::Ascent && sim.rocket.thrust_vector.z > sim.rocket.get_mass() * vehicle::G0 {
-                lifted_off = true;
-            }
-            if phase == FlightPhase::Standby || phase == FlightPhase::Armed || (phase == FlightPhase::Ascent && !lifted_off) {
-                hold_on_pad(&mut sim.rocket);
-            } else if phase == FlightPhase::Descent && has_touched_down(&sim.rocket) {
-                // The FSM's own Landed check (estimated altitude <= 0.1 m) cannot trigger in the sim:
-                // positions are of the CoM, which is 1.5 m above the ground at touchdown (the descent
-                // trajectory also targets z = 1.5). The sim knows the legs are on the ground, so it
-                // acts as the touchdown sensor.
-                println!("Touchdown at t = {:.2}s (estimated vertical speed {:.2} m/s)", sim.current_time, sim.fsm.get_state().vehicle_state.velocity.z);
-                sim.fsm.set_flight_phase(FlightPhase::Landed, sim.current_time);
-            }
         }
 
         let now = sim.current_time;
@@ -157,23 +132,6 @@ fn run_flight(sim: &mut Simulation, link: &mut GroundLink) -> Pacer {
 
         pacer.wait_until(now);
     }
-}
-
-/// Hold-down clamps. `Rocket` has no ground reaction force (the floor check only clips the
-/// position), so an unclamped rocket on the pad is in free fall as far as its IMU can tell.
-/// Pinning it with zero acceleration makes the IMU read 1 g up, like a vehicle at rest.
-fn hold_on_pad(rocket: &mut Rocket) {
-    rocket.position = pad_position(rocket);
-    rocket.velocity = Vector3::zeros();
-    rocket.accel = Vector3::zeros();
-    rocket.attitude = UnitQuaternion::identity();
-    rocket.ang_vel = Vector3::zeros();
-    rocket.ang_accel = Vector3::zeros();
-}
-
-fn has_touched_down(rocket: &Rocket) -> bool {
-    let bottom = rocket.position + rocket.attitude.transform_vector(&rocket.com_to_ground);
-    bottom.z <= 1e-3
 }
 
 /// The sim stands in for the valve hardware layer Lander does not have yet: operator valve

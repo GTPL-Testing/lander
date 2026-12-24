@@ -11,10 +11,11 @@
 //! | `VN300_PORT` | `/dev/ttyUSB0` | Serial device (`COM3` on Windows) |
 //! | `VN300_BAUD` | `115200` | Baud rate the sensor is currently set to (factory default 115200) |
 //! | `VN300_RATE_DIVISOR` | `4` | Binary output rate = the sensor's IMU rate / this |
+//! | `VN300_GNSS_RATE_DIVISOR` | `80` | GNSS fix output rate = the sensor's IMU rate / this (5 Hz from 400 Hz). `0` turns it off |
 //! | `VN300_CONFIGURE` | `1` | `0` skips the start-up configuration (sensor already set up and saved) |
 //!
-//! At 115200 baud the recommended 106-byte packet fits about 100 times a second. For faster output,
-//! set the sensor to a higher baud once (see `imu::vn300::config::set_baud_rate`), save it, and set
+//! At 115200 baud the 106-byte IMU packet 100 times a second and the 74-byte GNSS packet 5 times a
+//! second just fit (10970 of 11520 bytes/s). For faster output, set the sensor to a higher baud once (see `imu::vn300::config::set_baud_rate`), save it, and set
 //! `VN300_BAUD` to match.
 
 use imu::vn300::config::{self, BinaryOutput};
@@ -51,6 +52,8 @@ pub struct Vn300Config {
     pub port: String,
     pub baud: u32,
     pub rate_divisor: u16,
+    /// 0: no GNSS output.
+    pub gnss_rate_divisor: u16,
     /// Send the binary output configuration at start-up.
     pub configure: bool,
     /// How the unit is mounted. Per-vehicle mounting configuration is a later integration step;
@@ -64,6 +67,7 @@ impl Default for Vn300Config {
             port: "/dev/ttyUSB0".to_string(),
             baud: 115_200,
             rate_divisor: 4,
+            gnss_rate_divisor: 80,
             configure: true,
             mounting: Mounting::Z_DOWN_TO_Z_UP,
         }
@@ -88,6 +92,9 @@ impl Vn300Config {
         if let Some(div) = get("VN300_RATE_DIVISOR").and_then(|v| v.parse().ok()).filter(|d: &u16| *d > 0) {
             c.rate_divisor = div;
         }
+        if let Some(div) = get("VN300_GNSS_RATE_DIVISOR").and_then(|v| v.parse().ok()) {
+            c.gnss_rate_divisor = div;
+        }
         if let Some(flag) = get("VN300_CONFIGURE") {
             c.configure = flag != "0";
         }
@@ -103,11 +110,16 @@ pub fn open_vn300(cfg: &Vn300Config) -> Result<Vn300<SerialByteSource>, String> 
         .map_err(|e| format!("could not open {} at {} baud: {}", cfg.port, cfg.baud, e.to_string().trim_end_matches('.')))?;
 
     if cfg.configure {
-        // Volatile register writes: they last until the sensor power-cycles. Binary output 1 is
-        // sent on both of the sensor's serial ports so it reaches whichever one is wired.
+        // Volatile register writes: they last until the sensor power-cycles. Binary output 1 (IMU)
+        // and 2 (GNSS) are sent on both of the sensor's serial ports so they reach whichever one is wired.
         let output = BinaryOutput::recommended(3, cfg.rate_divisor);
         let binary = output.command(75).ok_or("binary output command too long")?;
-        for cmd in [config::disable_ascii_output(), binary] {
+        let gnss = match cfg.gnss_rate_divisor {
+            0 => BinaryOutput::gnss_fix(0, 80),
+            divisor => BinaryOutput::gnss_fix(3, divisor),
+        };
+        let gnss = gnss.command(76).ok_or("GNSS output command too long")?;
+        for cmd in [config::disable_ascii_output(), binary, gnss] {
             port.write_all(cmd.as_bytes()).map_err(|e| format!("could not write to {}: {}", cfg.port, e))?;
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -134,6 +146,7 @@ mod tests {
                 "VN300_PORT" => Some("COM5"),
                 "VN300_BAUD" => Some(" 921600 "),
                 "VN300_RATE_DIVISOR" => Some("2"),
+                "VN300_GNSS_RATE_DIVISOR" => Some("0"),
                 "VN300_CONFIGURE" => Some("0"),
                 _ => None,
             }
@@ -141,7 +154,7 @@ mod tests {
         });
         assert_eq!(c.port, "COM5");
         assert_eq!(c.baud, 921_600);
-        assert_eq!(c.rate_divisor, 2);
+        assert_eq!((c.rate_divisor, c.gnss_rate_divisor), (2, 0));
         assert!(!c.configure);
     }
 

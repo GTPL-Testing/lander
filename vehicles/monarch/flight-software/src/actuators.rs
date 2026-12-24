@@ -1,8 +1,9 @@
 //! Where the flight loop's commands go.
 //!
-//! TODO(hardware): there are no actuator drivers yet. A gimbal servo driver, a main throttle valve
-//! driver (thrust in N to valve position needs a calibration table) and RCS valve drivers should each
-//! implement `ActuatorSink`, and the flight binary should use them instead of `LoggingActuatorSink`.
+//! `hardware::HardwareOutputs` drives the Jetson's pins. `LoggingActuatorSink` prints instead, when
+//! nothing is wired.
+
+use std::collections::BTreeMap;
 
 /// One tick's actuator command, after the FSM's slew and absolute limits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,13 +34,15 @@ impl ActuatorCommand {
 pub trait ActuatorSink {
     /// Apply this tick's command at mission time `now` [s].
     fn apply(&mut self, command: &ActuatorCommand, now: f64);
+    /// Operator commands for the on/off valves by P&ID tag, `true` for open (`ControlLoopState::valve_overrides`).
+    fn set_valves(&mut self, _commanded: &BTreeMap<&'static str, bool>) {}
     /// Put every actuator in its safe state (on termination, landing and shutdown).
     fn safe(&mut self, now: f64) {
         self.apply(&ActuatorCommand::SAFE, now);
     }
 }
 
-/// Records commands instead of driving hardware. The flight binary uses it until drivers exist.
+/// Records commands instead of driving hardware.
 /// Prints a line whenever the command changes by more than a small amount, at most every
 /// `print_interval_s`.
 pub struct LoggingActuatorSink {

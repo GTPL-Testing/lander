@@ -40,6 +40,10 @@ const VALVE_TAGS: [(ValveId, &str); 15] = [
     (ValveId::Rcs2, "RCS2"),
 ];
 
+pub fn is_valve_tag(tag: &str) -> bool {
+    VALVE_TAGS.iter().any(|(_, t)| *t == tag)
+}
+
 pub fn valve_tag(id: ValveId) -> &'static str {
     VALVE_TAGS.iter().find(|(v, _)| *v == id).map(|(_, tag)| *tag).unwrap_or("?")
 }
@@ -254,6 +258,9 @@ pub fn apply_command(fsm: &mut FlightStateMachine, cmd: &Uplink, now: f64) -> Re
                 return Err(format!("valve commands only allowed in Standby (currently {:?})", phase));
             }
             let state = fsm.get_state_mut();
+            if state.connected_valves.as_ref().is_some_and(|connected| !connected.iter().any(|t| t == valve_tag(*id))) {
+                return Err(format!("valve {} is not connected to the flight computer", valve_tag(*id)));
+            }
             state.valve_overrides.insert(valve_tag(*id), *open);
             state.diagnostics_queue.push(format!("Valve {} commanded {}", valve_tag(*id), if *open { "OPEN" } else { "CLOSED" }));
             Ok(())
@@ -437,10 +444,10 @@ mod tests {
         SensorData {
             timestamp: t,
             imu_data: Some(ImuSample::new(t, [0.1, 0.2, 9.81], [0.01, 0.02, 0.03]).with_mag([-2.0e-6, 22.0e-6, -44.3e-6])), // the EKF's world field [T], level vehicle
-            gps_data: Some([0.0, 0.0, 0.0]),
+            gps_data: Some([0.0, 0.0, crate::state::PAD_COM_HEIGHT_M]),
             gps_acquired_at: None,
             uwb_acquired_at: None,
-            uwb_data: Some([0.0, 0.0, 0.0]),
+            uwb_data: Some([0.0, 0.0, crate::state::PAD_COM_HEIGHT_M]),
             chamber_pressure: Some(15.0),
             tank_pressure: Some(300.0),
         }
@@ -584,6 +591,8 @@ mod tests {
     #[test]
     fn arm_launch_interlocks() {
         let mut fsm = FlightStateMachine::new();
+        let standing = nalgebra::Vector3::new(0.0, 0.0, crate::state::PAD_COM_HEIGHT_M);
+        fsm.initialize_with_state(crate::state::VehicleState { position: standing, ..Default::default() }, 0.0);
         assert!(apply_command(&mut fsm, &cmd(CommandKind::Launch), 0.0).is_err());
         assert!(apply_command(&mut fsm, &cmd(CommandKind::Disarm), 0.0).is_err());
         // No sensor data yet: the preflight checks refuse arming.
@@ -668,7 +677,7 @@ mod tests {
 
         // Back to Auto, then any phase change keeps Auto and Jog is refused outside Standby
         assert!(apply_command(&mut fsm, &cmd(CommandKind::SetControlMode(gs_protocol::ControlMode::Auto)), 2.0).is_ok());
-        assert!(apply_command(&mut fsm, &cmd(CommandKind::Arm), 2.0).is_ok());
+        fsm.set_flight_phase(FlightPhase::Armed, 2.0);
         assert!(apply_command(&mut fsm, &jog_mode, 2.0).is_err());
         assert_eq!(fsm.control_mode(), ControlMode::Auto);
     }
@@ -755,6 +764,11 @@ mod tests {
         assert_eq!(state_of(ValveId::Rcs1), Some(ValveState::Open));
         assert_eq!(state_of(ValveId::Rcs2), Some(ValveState::Closed));
         assert_eq!(state_of(ValveId::Omv), None);
+
+        // With real outputs, a valve that is not wired is refused instead of shown as open.
+        fsm.get_state_mut().connected_valves = Some(vec!["OMV".to_string()]);
+        assert!(apply_command(&mut fsm, &open_iso, 0.0).unwrap_err().contains("O-ISO is not connected"));
+        fsm.get_state_mut().connected_valves = None;
 
         fsm.set_flight_phase(FlightPhase::Armed, 0.0);
         assert!(apply_command(&mut fsm, &open_iso, 0.0).is_err());
