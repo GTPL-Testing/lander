@@ -56,3 +56,22 @@ jobs:
 
       - name: Ground control against the prototype firmware
         run: cargo test -p GroundControl --features firmware-tests --locked
+
+  # Whole simulated landings. They are ignored in a debug build, where each takes minutes.
+  landings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libopenblas-dev pkg-config libfontconfig1-dev libfreetype6-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Landing tests
+        run: cargo test --release --locked -p planner_f -p rust_rocket_sim
