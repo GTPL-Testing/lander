@@ -246,7 +246,8 @@ fn run_hybrid_flight(args: &[String], headless: bool) -> std::result::Result<(),
         .and_then(|i| args.get(i + 1))
         .map(|name| name.as_str())
         .unwrap_or("flight_log.mcap");
-    sim.mcap = Some(Lander::mcap_logger::McapLogger::new(path).expect("couldn't start the MCAP recording"));
+    // The flight software writes it, as in flight.
+    sim.fsm.start_recording(path).expect("couldn't start the MCAP recording");
 
     println!("Recording flight to {}", path);
 
@@ -283,9 +284,7 @@ fn run_hybrid_flight(args: &[String], headless: bool) -> std::result::Result<(),
     controller_log.flush()?;
 
     sim.finish_sim();
-    if let Some(logger) = sim.mcap.take() {
-        logger.finish().expect("couldn't finish the MCAP recording");
-    }
+    sim.fsm.stop_recording().expect("couldn't finish the MCAP recording");
 
     export_imu_to_csv("flight_data.csv", &sim.rocket.debug_info.times, &sim.rocket.debug_info.imu_readings, &sim.rocket.debug_info.attitudes)?;
     println!("{}", sim.outcome_summary());
