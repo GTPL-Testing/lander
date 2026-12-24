@@ -21,6 +21,9 @@ pub use actuator::ActuatorController;
 pub use autopilot::Autopilot;
 pub use touchdown::{TouchdownDetector, TouchdownInput};
 
+/// How often the filter's biases and uncertainty are recorded.
+const NAVIGATION_LOG_RATE_HZ: f64 = 50.0;
+
 pub struct FlightStateMachine {
     autopilot: Autopilot,
     actuator_controller: ActuatorController,
@@ -36,6 +39,10 @@ pub struct FlightStateMachine {
     use_vehicle_masses: bool,
     /// MCAP recording, if one was started with `start_recording`
     recorder: Option<McapLogger>,
+    /// When the filter's internals were last recorded [s].
+    last_navigation_log: f64,
+    /// The last MPC solve gave no command.
+    mpc_failing: bool,
 }
 
 impl FlightStateMachine {
@@ -53,6 +60,8 @@ impl FlightStateMachine {
             vehicle: Vehicle::default(),
             use_vehicle_masses: false,
             recorder: None,
+            last_navigation_log: f64::NEG_INFINITY,
+            mpc_failing: false,
         }
     }
     
@@ -79,6 +88,8 @@ impl FlightStateMachine {
             vehicle: Vehicle::default(),
             use_vehicle_masses: false,
             recorder: None,
+            last_navigation_log: f64::NEG_INFINITY,
+            mpc_failing: false,
         }
     }
 
@@ -233,6 +244,8 @@ impl FlightStateMachine {
             ..ControlLoopState::default()
         };
         self.aligner.restart();
+        self.last_navigation_log = f64::NEG_INFINITY;
+        self.mpc_failing = false;
         self.autopilot.set_flight_phase(FlightPhase::Standby);
         self.autopilot.reset_control([0.0, 0.0, mass * STANDARD_GRAVITY_M_S2], mass, now);
         self.sync_mass_properties();
@@ -535,6 +548,7 @@ impl FlightStateMachine {
     /// Start recording telemetry to an MCAP file. Every `step()` is logged until `stop_recording`.
     pub fn start_recording(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.recorder = Some(McapLogger::new(path)?);
+        self.last_navigation_log = f64::NEG_INFINITY;
         // Start the recording with what is still queued from before it existed.
         let _ = self.state.diagnostics_queue.take_unrecorded();
         Ok(())
@@ -639,7 +653,8 @@ impl FlightStateMachine {
     }
 
     /// One flight software tick. Runs `step_inner` and, if a recording was started with
-    /// `start_recording`, logs this tick's sensors, diagnostics, command, state estimate and phase.
+    /// `start_recording`, logs this tick's sensors, diagnostics, command, state estimate and phase, and the internals of
+    /// navigation and the MPC.
     pub fn step(&mut self, sensor_data: &SensorData) -> Option<[f64; 4]> {
         let timestamp_ns = (sensor_data.timestamp * 1e9).round() as u64;
         if let Some(recorder) = self.recorder.as_mut() {
@@ -688,6 +703,7 @@ impl FlightStateMachine {
 
         if sensor_fusion_due {
             self.autopilot.update_navigator(&mut self.state, sensor_data, now, sensor_dt);
+            self.record_navigation(now);
         }
         
         // Feed actuators, engine dynamics, then component callbacks run at the fusion rate.
@@ -769,6 +785,7 @@ impl FlightStateMachine {
 
         // Run actuator controller (gimbal step/clamping, roll control, thrust clamping)
         let mut control_signals = self.actuator_controller.update(&mut self.state, mpc_control_output, now);
+        self.record_mpc(mpc_control_output, now);
 
         // Ground jog (Standby only): actuators follow the operator setpoint while it is fresh, zeros otherwise.
         if self.state.flight_phase == FlightPhase::Standby && self.state.control_mode == ControlMode::Jog {
@@ -789,6 +806,41 @@ impl FlightStateMachine {
         Some(control_signals)
     }
     
+    /// Every measurement the filter was just offered, and its own state at `NAVIGATION_LOG_RATE_HZ`.
+    fn record_navigation(&mut self, now: f64) {
+        let Some(recorder) = self.recorder.as_mut() else { return };
+        let timestamp_ns = (now * 1e9).round() as u64;
+        let navigator = self.autopilot.navigator_mut();
+        for measurement in navigator.take_measurements() {
+            recorder.log_measurement(timestamp_ns, measurement);
+        }
+        if now - self.last_navigation_log >= 1.0 / NAVIGATION_LOG_RATE_HZ - 1e-6 {
+            if let Some(log) = navigator.log() {
+                self.last_navigation_log = now;
+                recorder.log_navigation(timestamp_ns, log);
+            }
+        }
+    }
+
+    /// Record this tick's MPC solve, if there was one, next to what the actuators made of it, and tell
+    /// the operator when solves start or stop failing.
+    fn record_mpc(&mut self, requested: Option<[f64; 3]>, now: f64) {
+        let Some(mut log) = self.autopilot.take_mpc_log() else { return };
+        log.held_last_command = !requested.is_some_and(|u| u.iter().all(|v| v.is_finite()));
+        log.applied = [self.state.last_gimbal_theta, self.state.last_gimbal_phi, self.state.last_thrust];
+        if log.held_last_command != self.mpc_failing {
+            self.mpc_failing = log.held_last_command;
+            self.state.diagnostics_queue.push(if self.mpc_failing {
+                format!("Warning: the MPC gave no command, holding the last one: {}", log.error.as_deref().unwrap_or("not a number"))
+            } else {
+                "MPC is giving commands again".to_string()
+            });
+        }
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.log_mpc((now * 1e9).round() as u64, log);
+        }
+    }
+
     /// In Standby, keep navigation aligned with the averaged sensors. Arming freezes the alignment.
     fn align_on_pad(&mut self, sensor_data: &SensorData) {
         let site = match self.autopilot.ekf_mut() {

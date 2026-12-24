@@ -90,7 +90,20 @@ pub fn run() {
         let z = V3::new(f64::NAN, x0.p.y, x0.p.z);
         assert!(!gps(&mut f, &z, 0.5, GATE_3DOF), "should return false");
         assert_eq!(f.rejected, 1, "rejected counter");
+        assert_eq!(f.last_nis, None, "no NIS for a reading that is not a number");
         assert!(f.x == x0 && f.p == p_before, "state and covariance must be untouched");
         assert!(f.x.p.iter().all(|v| v.is_finite()), "no NaN may reach the state");
+    });
+    test("the NIS is kept for the last measurement, fused or not", || {
+        let mut f = Esekf::new(sample_state(), p0(), spec());
+        let s = f.p[(0, 0)] + 0.25;
+        let near = f.x.p + V3::new(0.1, 0.0, 0.0);
+        assert!(f.update_gps(&near, 0.5));
+        assert_close(f.last_nis.unwrap(), 0.01 / s, 1e-9, "NIS of a fused fix");
+        let far = f.x.p + V3::new(1000.0, 0.0, 0.0);
+        assert!(!f.update_gps(&far, 0.5));
+        assert!(f.last_nis.unwrap() > GATE_3DOF, "a refused fix keeps the NIS that refused it");
+        assert!(!f.update_mag_heading(&V3::zeros(), &mag_field_enu(), 0.02));
+        assert_eq!(f.last_nis, None, "no NIS left over from the measurement before");
     });
 }

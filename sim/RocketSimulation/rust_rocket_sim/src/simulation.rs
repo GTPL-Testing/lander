@@ -31,9 +31,6 @@ pub struct Simulation {
     pub end_state: String,
     pub end_stage: i32,
     pub rec: Option<RecordingStream>,
-    /// MCAP recording of what the flight software saw and did (`--mcap`), written with
-    /// Lander's own logger so the file matches a flight log.
-    pub mcap: Option<Lander::mcap_logger::McapLogger>,
     /// The hardest pad contact of the descent (index into `Rocket::contact_events`) and when the first one was.
     touchdown: Option<(usize, f64)>,
     /// Attitude the hold-down clamps keep the vehicle in (start state "pad"). None once released.
@@ -79,7 +76,6 @@ impl Default for Simulation {
             end_state: "none".to_string(),
             end_stage: 0,
             rec: None,
-            mcap: None,
             touchdown: None,
             clamped: None,
         }
@@ -341,17 +337,6 @@ impl Simulation {
         } else {
             Vector4::new(self.held_control.x, self.held_control.y, self.held_control.z, 0.0)
         };
-
-        // Record this tick to the MCAP file, if one is open
-        if let Some(logger) = self.mcap.as_mut() {
-            let timestamp_ns = (self.current_time * 1e9).round() as u64;
-            let _ = logger.log_sensor_data(timestamp_ns, &sensor_data);
-            if let Some(out) = control_input_opt {
-                let _ = logger.log_control_output(timestamp_ns, out[0], out[1], out[2]);
-            }
-            let _ = logger.log_vehicle_state(timestamp_ns, &self.fsm.get_state().vehicle_state);
-            let _ = logger.log_flight_phase(timestamp_ns, self.fsm.get_state().flight_phase, self.current_time);
-        }
 
         let outside_forces = Vector3::new(0.0, 0.0, 0.0);
         let outside_torques = Vector3::new(0.0, 0.0, 0.0);

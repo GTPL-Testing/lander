@@ -14,6 +14,7 @@ use nalgebra::{Quaternion, UnitQuaternion};
 use ndarray::{Array1, Array2};
 use Estimation::{Esekf, ImuDensities, Mat, Nominal, Quat, V3, horizontal_heading, initial_covariance};
 
+use crate::mcap_logger::{MeasurementLog, NavigationLog};
 use crate::state::{SensorData, VehicleState};
 
 /// Navigation tuning and site constants.
@@ -85,6 +86,8 @@ pub struct Navigator {
     pub position_recoveries: u32,
     last_imu_time: Option<f64>,
     last_gyro: V3,
+    /// Measurements the last update was offered, for the recording.
+    measurements: Vec<MeasurementLog>,
     degraded: bool,
     /// Reported in VehicleState; the FSM overwrites both with its own mass estimate.
     mass: f64,
@@ -113,6 +116,7 @@ impl Navigator {
             position_recoveries: 0,
             last_imu_time: None,
             last_gyro: V3::zeros(),
+            measurements: Vec::new(),
             degraded: true,
             mass: defaults.mass,
             dry_mass: defaults.dry_mass,
@@ -145,6 +149,7 @@ impl Navigator {
             }
         }
         self.last_update = Some(now);
+        self.measurements.clear();
 
         // 1. Prediction, only on a new IMU sample, over the time since the previous one.
         let mut new_imu = None;
@@ -197,14 +202,15 @@ impl Navigator {
             (None, None) => None,
         };
         if let Some((z, offset, sigma)) = fix {
-            if self.fuse_position(&z, &offset, &sigma) {
+            let sensor = if uwb.is_some() { "uwb" } else { "gps" };
+            if self.fuse_position(sensor, &z, &offset, &sigma) {
                 self.rejected_position_fixes = 0;
             } else {
                 self.rejected_position_fixes += 1;
                 let limit = self.config.max_rejected_position_fixes;
                 if limit > 0 && self.rejected_position_fixes >= limit {
                     self.reopen_position(&z, &offset);
-                    if self.fuse_position(&z, &offset, &sigma) {
+                    if self.fuse_position(sensor, &z, &offset, &sigma) {
                         self.rejected_position_fixes = 0;
                     }
                 }
@@ -218,7 +224,8 @@ impl Navigator {
                 let horizontal = (field.x * field.x + field.y * field.y).sqrt();
                 if horizontal_heading(&field).is_some() {
                     let sigma_heading = self.config.mag_noise_t / horizontal;
-                    self.filter.update_mag_heading(&V3::from(mag), &field, sigma_heading);
+                    let fused = self.filter.update_mag_heading(&V3::from(mag), &field, sigma_heading);
+                    self.note_measurement("magnetometer", fused);
                 }
             }
         }
@@ -234,12 +241,18 @@ impl Navigator {
         })
     }
 
-    fn fuse_position(&mut self, z: &V3, offset: &V3, sigma: &V3) -> bool {
-        if offset.norm() == 0.0 {
+    fn fuse_position(&mut self, sensor: &'static str, z: &V3, offset: &V3, sigma: &V3) -> bool {
+        let fused = if offset.norm() == 0.0 {
             self.filter.update_gps(z, sigma.max())
         } else {
             self.filter.update_gps_offset(z, sigma, offset)
-        }
+        };
+        self.note_measurement(sensor, fused);
+        fused
+    }
+
+    fn note_measurement(&mut self, sensor: &'static str, fused: bool) {
+        self.measurements.push(MeasurementLog { sensor, fused, nis: self.filter.last_nis });
     }
 
     /// The estimate has drifted outside its own uncertainty (fix after fix rejected). Widen the
@@ -365,6 +378,25 @@ impl super::Navigator for Navigator {
 
     fn is_degraded(&self) -> bool {
         self.degraded
+    }
+
+    fn log(&self) -> Option<NavigationLog> {
+        let sigma = |first: usize| [0, 1, 2].map(|i| self.filter.p[(first + i, first + i)].sqrt());
+        Some(NavigationLog {
+            accel_bias: self.filter.x.ab.into(),
+            gyro_bias: self.filter.x.wb.into(),
+            position_sigma_m: sigma(0),
+            velocity_sigma_m_s: sigma(3),
+            attitude_sigma_rad: sigma(6),
+            accel_bias_sigma: sigma(9),
+            gyro_bias_sigma: sigma(12),
+            degraded: self.degraded,
+            position_recoveries: self.position_recoveries,
+        })
+    }
+
+    fn take_measurements(&mut self) -> Vec<MeasurementLog> {
+        std::mem::take(&mut self.measurements)
     }
 }
 

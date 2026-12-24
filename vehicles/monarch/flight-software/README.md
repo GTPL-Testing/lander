@@ -151,6 +151,9 @@ During flight, the computer writes real-time telemetry into `flight_log_*.mcap` 
 *   **Logged Channels**:
     *   `telemetry/sensor_data` (500 Hz): Raw IMU, GPS, UWB, and pressure readings.
     *   `telemetry/vehicle_state` (500 Hz): Fused position, velocity, attitude (Euler & quaternion), angular velocity, and mass.
+    *   `telemetry/navigation` (50 Hz): The filter's accelerometer and gyro biases, and one standard deviation of every state.
+    *   `telemetry/navigation_updates` (per measurement): Whether each GPS, UWB and magnetometer measurement was fused, and its NIS (how surprising it was given the filter's own uncertainty). Position fixes are refused above 16.27, headings above 10.83.
+    *   `telemetry/mpc` (50 Hz): For every solve, the state and reference the MPC was given, the controls it planned, the states it predicts, the weights and the solve time, next to the command the actuators really got. `held_last_command` marks solves that gave nothing usable.
     *   `telemetry/control_output` (50 Hz / Event-driven): TVC gimbal angles, thrust, and RCS command inputs.
     *   `telemetry/flight_phase` (On-transition): Recorded only on flight phase transition updates to save disk space.
     *   `telemetry/diagnostics` (Event-driven): Phase transitions, solver alerts, fallbacks, and flight termination causes.
