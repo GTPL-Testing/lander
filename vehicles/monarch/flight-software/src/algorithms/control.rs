@@ -23,7 +23,7 @@ pub struct MPC {
     /// Propellant mass flow per newton of thrust, 1 / (Isp g0) [kg/(N s)].
     pub mdot_per_newton: f64,
     /// Outcome of the last solve.
-    pub last_status: mpc_crate::MpcStatus,
+    pub last_solve: mpc_crate::MPCDebugInfo,
     pub q: Array2<f64>,
     pub r: Array2<f64>,
     pub qn: Array2<f64>,
@@ -53,7 +53,7 @@ impl Clone for MPC {
             gimbal_lever_arm_m: self.gimbal_lever_arm_m,
             dry_mass_kg: self.dry_mass_kg,
             mdot_per_newton: self.mdot_per_newton,
-            last_status: self.last_status,
+            last_solve: self.last_solve.clone(),
             q: self.q.clone(),
             r: self.r.clone(),
             qn: self.qn.clone(),
@@ -124,7 +124,7 @@ impl MPC {
             gimbal_lever_arm_m: vehicle.tvc.lever_arm_m(1.0),
             dry_mass_kg: vehicle.dry_mass_kg(),
             mdot_per_newton: vehicle.engines[0].propulsion.alpha(),
-            last_status: mpc_crate::MpcStatus::Converged,
+            last_solve: mpc_crate::MPCDebugInfo::new(),
             q,
             r,
             qn,
@@ -220,8 +220,8 @@ impl MPC {
             &plant,
             self.dt,
         );
-        self.last_status = info.status;
-        match info.status {
+        self.last_solve = info;
+        match self.last_solve.status {
             // An accepted step, or (line search failed) the bound-projected warm start, which is
             // the previous plan advanced to now: both are flyable.
             mpc_crate::MpcStatus::Converged
@@ -229,7 +229,7 @@ impl MPC {
             | mpc_crate::MpcStatus::LineSearchFailed => {}
             // The caller holds the last command (see Autopilot::update_mpc).
             status => {
-                return Err(format!("MPC {:?}: {}", status, info.message.unwrap_or_default()));
+                return Err(format!("MPC {:?}: {}", status, self.last_solve.message.as_deref().unwrap_or_default()));
             }
         }
         if u_warm_seq.len() < self.n_steps.saturating_sub(1) || !u_apply.iter().all(|v| v.is_finite()) {
@@ -284,6 +284,20 @@ impl Controller for MPC {
     
     fn get_time_step(&self) -> f64 {
         self.dt
+    }
+
+    fn describe_solve(&self, log: &mut crate::mcap_logger::MpcLog) {
+        let solve = &self.last_solve;
+        log.status = format!("{:?}", solve.status);
+        log.solve_time_s = solve.solve_time_s;
+        log.iterations = solve.iterations;
+        log.cost_initial = solve.cost_initial;
+        log.cost_final = solve.cost_final;
+        log.predicted = crate::mcap_logger::rows(&solve.predicted_states);
+        let diagonal = |m: &Array2<f64>| m.diag().iter().map(|v| *v as f32).collect();
+        log.weights_q = diagonal(&self.q);
+        log.weights_r = diagonal(&self.r);
+        log.weights_qn = diagonal(&self.qn);
     }
 
     fn set_flight_phase(&mut self, phase: FlightPhase) {
@@ -384,6 +398,6 @@ mod hover_tests {
         let xref = vec![hover_state(50.0); mpc.n_steps + 1];
         let uref = vec![Array1::from(vec![0.0, 0.0, mass * 9.81]); mpc.n_steps];
         assert!(mpc.update(&bad, &xref, &uref, &uref, mass).is_err());
-        assert_eq!(mpc.last_status, mpc_crate::MpcStatus::InvalidInput);
+        assert_eq!(mpc.last_solve.status, mpc_crate::MpcStatus::InvalidInput);
     }
 }

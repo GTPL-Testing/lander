@@ -1,6 +1,7 @@
 use ndarray::{Array1, Array2};
 use std::any::Any;
 use nalgebra::{UnitQuaternion, Vector3};
+use crate::mcap_logger::{MeasurementLog, MpcLog, NavigationLog};
 use crate::state::{FlightPhase, SensorData, VehicleState};
 pub use trajectory::{Planner, PoseNode, Trajectory};
 
@@ -15,6 +16,14 @@ pub trait Navigator: Any {
     /// True when the estimate is not being propagated with fresh IMU data. Blocks arming.
     fn is_degraded(&self) -> bool {
         false
+    }
+    /// For the recording: the filter's biases and uncertainty. None if there is nothing to tell.
+    fn log(&self) -> Option<NavigationLog> {
+        None
+    }
+    /// For the recording: hands out the measurements the last `update` was offered, each once.
+    fn take_measurements(&mut self) -> Vec<MeasurementLog> {
+        Vec::new()
     }
 }
 
@@ -70,6 +79,8 @@ pub trait Controller: Any {
     fn get_horizon_steps(&self) -> usize;
     fn get_time_step(&self) -> f64;
     fn set_flight_phase(&mut self, _phase: crate::state::FlightPhase) {}
+    /// For the recording: fill in what the last solve reported (status, times, prediction, weights).
+    fn describe_solve(&self, _log: &mut MpcLog) {}
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 

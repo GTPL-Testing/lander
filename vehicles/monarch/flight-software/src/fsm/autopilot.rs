@@ -5,6 +5,7 @@ use crate::algorithms::navigator;
 use crate::algorithms::guidance::{FlightGuidance, Lossless};
 use crate::algorithms::landing::CopLanding;
 use crate::algorithms::control::MPC;
+use crate::mcap_logger::{rows, MpcLog};
 use crate::vehicle::{MassProperties, VehicleParameters};
 
 /// `sequence` as seen `nodes` horizon steps later, interpolated between nodes and holding the last one.
@@ -75,6 +76,8 @@ pub struct Autopilot {
     /// Counts phase changes, so guidance can tell a new descent from the last one.
     phase_id: u32,
     guidance_pending: bool,
+    /// The last MPC solve, until `take_mpc_log`. `applied` and `held_last_command` are the FSM's to fill in.
+    mpc_log: Option<MpcLog>,
 }
 
 impl Autopilot {
@@ -92,6 +95,7 @@ impl Autopilot {
             vehicle_parameters,
             phase_id: 0,
             guidance_pending: false,
+            mpc_log: None,
         }
     }
 
@@ -111,6 +115,7 @@ impl Autopilot {
             vehicle_parameters,
             phase_id: 0,
             guidance_pending: false,
+            mpc_log: None,
         }
     }
 
@@ -322,7 +327,21 @@ impl Autopilot {
         // plan is advanced by the time that actually passed, not by a whole node per call.
         let elapsed = self.previous_control_time.map_or(0.0, |t| now - t);
         let warm_start = advance_sequence(&self.previous_control, elapsed / self.controller.get_time_step());
-        if let Ok(control_sequence) = self.controller.update(&mpc_state, &xref_traj, &uref_traj, &warm_start, state.mass) {
+        let result = self.controller.update(&mpc_state, &xref_traj, &uref_traj, &warm_start, state.mass);
+        let mut log = MpcLog {
+            launch_heading_rad: state.launch_heading_rad,
+            step_s: self.controller.get_time_step(),
+            mass_kg: state.mass,
+            state: mpc_state.iter().map(|v| *v as f32).collect(),
+            reference: rows(&xref_traj),
+            reference_control: rows(&uref_traj),
+            plan: result.as_ref().map_or(Vec::new(), |plan| rows(plan)),
+            error: result.as_ref().err().cloned(),
+            ..MpcLog::default()
+        };
+        self.controller.describe_solve(&mut log);
+        self.mpc_log = Some(log);
+        if let Ok(control_sequence) = result {
             if let Some(first_control) = control_sequence.first() {
                 let out = [first_control[0], first_control[1], first_control[2]];
                 self.previous_control = control_sequence;
@@ -331,6 +350,10 @@ impl Autopilot {
             }
         }
         None
+    }
+
+    pub fn take_mpc_log(&mut self) -> Option<MpcLog> {
+        self.mpc_log.take()
     }
 
     fn vehicle_state_to_mpc_state(&self, state: &ControlLoopState) -> Array1<f64> {
