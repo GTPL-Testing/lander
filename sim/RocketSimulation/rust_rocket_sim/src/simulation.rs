@@ -34,12 +34,12 @@ pub struct Simulation {
     /// MCAP recording of what the flight software saw and did (`--mcap`), written with
     /// Lander's own logger so the file matches a flight log.
     pub mcap: Option<Lander::mcap_logger::McapLogger>,
-    /// Feed the FSW the true state instead of its navigator's estimate (MPC-only tuning)
-    pub truth_state: bool,
     /// The hardest pad contact of the descent (index into `Rocket::contact_events`) and when the first one was.
     touchdown: Option<(usize, f64)>,
     /// Attitude the hold-down clamps keep the vehicle in (start state "pad"). None once released.
     clamped: Option<UnitQuaternion<f64>>,
+    /// Feed the FSW the true state instead of its navigator's estimate (MPC-only tuning)
+    pub truth_state: bool,
 }
 
 /// The flight software must have cut the engine this long after the first contact [s].
