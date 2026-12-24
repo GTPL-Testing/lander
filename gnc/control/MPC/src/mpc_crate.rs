@@ -83,6 +83,9 @@ pub struct MPCDebugInfo {
     pub solve_time_s: f64,
     /// Human-readable detail for `InvalidInput` / `SolverFailed`.
     pub message: Option<String>,
+    /// The states the model predicts under the returned sequence, from the current one on (N + 1).
+    /// Filled by [`mpc_step`]; empty on `InvalidInput`.
+    pub predicted_states: Vec<Array1<f64>>,
 }
 
 impl MPCDebugInfo {
@@ -704,12 +707,13 @@ fn nmpc_step(x0: &Array1<f64>, U_init: &[Array1<f64>], xref_traj: &[Array1<f64>]
 /// On `InvalidInput` the warm start is returned projected but unshifted and `u_apply` is its
 /// first element (or zeros when the horizon is empty): check `info.status` before flying it.
 pub fn mpc_step(x: &Array1<f64>, U_warm: &mut Vec<Array1<f64>>, xref_traj: &Vec<Array1<f64>>, Q: &Array2<f64>, R: &Array2<f64>, QN: &Array2<f64>, u_min: &Array1<f64>, u_max: &Array1<f64>, sqp_iters: usize, plant: &PlantModel, dt: f64) -> (Vec<Array1<f64>>, Array1<f64>, Array1<f64>, MPCDebugInfo) {
-    let (U, _xs, info) = nmpc_step(x, U_warm, xref_traj, Q, R, QN, u_min, u_max, sqp_iters, plant, dt);
+    let (U, xs, mut info) = nmpc_step(x, U_warm, xref_traj, Q, R, QN, u_min, u_max, sqp_iters, plant, dt);
     if info.status == MpcStatus::InvalidInput || U.is_empty() {
         let u_apply = U.first().cloned().unwrap_or_else(|| Array1::zeros(NU));
         *U_warm = U;
         return (U_warm.clone(), x.clone(), u_apply, info);
     }
+    info.predicted_states = xs;
     let u_apply = U[0].clone();
     let x_new = dynamics_with_plant(x, &u_apply, plant, dt);
     // Shift the warm start and repeat the last control.
