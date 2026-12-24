@@ -55,6 +55,26 @@ impl MpcWeights {
         }
     }
 
+    /// What the flight software flies in Descent.
+    pub fn shipped() -> Self {
+        let mut mpc = Lander::algorithms::control::MPC::new();
+        Lander::algorithms::Controller::set_flight_phase(&mut mpc, Lander::state::FlightPhase::Descent);
+        let (q, r, qn) = (mpc.q.diag(), mpc.r.diag(), mpc.qn.diag());
+        Self {
+            q_pos_xy: q[0], q_pos_z: q[2], q_q_xy: q[3], q_vel_xy: q[7], q_vel_z: q[9], q_omega_xy: q[10], q_omega_z: q[12],
+            qn_pos_xy: qn[0], qn_pos_z: qn[2], qn_q_xy: qn[3], qn_vel_xy: qn[7], qn_vel_z: qn[9], qn_omega_xy: qn[10], qn_omega_z: qn[12],
+            r_gimbal: r[0], r_thrust: r[2],
+        }
+    }
+
+    /// Fly `sim` with these from now on, whatever the phase.
+    pub fn apply(&self, sim: &mut Simulation) {
+        if let Some(mpc) = sim.fsm.autopilot_mut().mpc_mut() {
+            let (q, r, qn) = self.matrices();
+            mpc.set_manual_weights(true, Some(q), Some(r), Some(qn));
+        }
+    }
+
     /// (Q, R, QN) diagonals in the MPC's order [x y z | qx qy qz qw | vx vy vz | wx wy wz], [theta phi thrust]
     pub fn matrices(&self) -> (Array2<f64>, Array2<f64>, Array2<f64>) {
         let q_vec = vec![
@@ -100,8 +120,9 @@ impl MPC_Simulation {
         eprintln!("CPUs detected: {}. Preparing parallel pool...", rayon::current_num_threads());
 
         let mut rng = rand::rng();
-        let mut population: Vec<MpcWeights> = (0..self.population_size)
-            .map(|_| MpcWeights::random(&mut rng))
+        // The weights flown today are one candidate, so the result cannot score worse than they do.
+        let mut population: Vec<MpcWeights> = std::iter::once(MpcWeights::shipped())
+            .chain((1..self.population_size).map(|_| MpcWeights::random(&mut rng)))
             .collect();
         let mut history = Vec::new();
 
@@ -155,6 +176,8 @@ impl MPC_Simulation {
         let start_pos = Vector3::new(0.0, 0.0, START_ALTITUDE);
         let mut sim = Simulation::default();
         sim.truth_state = true;
+        // The same weights always get the same score.
+        sim.rocket.set_sensor_noise_seed(Some(0));
         sim.rocket.position = start_pos;
         sim.start_state = "hover".to_string();
         sim.init();
@@ -172,9 +195,8 @@ impl MPC_Simulation {
         sim.fsm.get_state_mut().flight_phase = Lander::state::FlightPhase::Descent;
         sim.fsm.autopilot_mut().set_flight_phase(Lander::state::FlightPhase::Descent);
         sim.fsm.get_state_mut().last_navigation_update = 1e9;
-        if let (Some(w), Some(mpc)) = (weights, sim.fsm.autopilot_mut().mpc_mut()) {
-            let (q, r, qn) = w.matrices();
-            mpc.set_manual_weights(true, Some(q), Some(r), Some(qn));
+        if let Some(w) = weights {
+            w.apply(&mut sim);
         }
 
         let descent_start = sim.current_time;
@@ -189,7 +211,6 @@ impl MPC_Simulation {
                 state.trajectory_generation_time = descent_start;
             }
 
-            let pre_step_vel = sim.rocket.velocity;
             let alive = sim.step();
             let t = sim.current_time - descent_start;
             let pos = sim.rocket.position;
@@ -203,11 +224,15 @@ impl MPC_Simulation {
                 log.push(Sample { t, x: pos.x, y: pos.y, z: pos.z, z_ref, vz: sim.rocket.velocity.z, tilt_deg, thrust: sim.held_control.z });
             }
 
+            // The flight ends at the first contact: cutting the engine after it is not the MPC's job.
+            if let Some(contact) = sim.touchdown() {
+                let [vx, vy, vz] = contact.pre_clamp_state.velocity_world_mps;
+                res.landed = true;
+                (res.touchdown_vz, res.touchdown_vxy) = (vz, vx.hypot(vy));
+                break;
+            }
             if !alive || t > time_limit {
-                // step() returns false on ground contact (which zeroes velocity, so use the pre-step value) or FSM termination
-                res.landed = !alive && !sim.fsm.get_state().flight_terminated;
-                res.touchdown_vz = pre_step_vel.z;
-                res.touchdown_vxy = pre_step_vel.xy().norm();
+                (res.touchdown_vz, res.touchdown_vxy) = (sim.rocket.velocity.z, sim.rocket.velocity.xy().norm());
                 break;
             }
         }
@@ -351,4 +376,33 @@ pub fn write_report(best: &MpcWeights, history: &[(f64, f64)]) -> std::io::Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_weights_keep_their_places() {
+        let mut mpc = Lander::algorithms::control::MPC::new();
+        Lander::algorithms::Controller::set_flight_phase(&mut mpc, Lander::state::FlightPhase::Descent);
+        assert_eq!(MpcWeights::shipped().matrices(), (mpc.q, mpc.r, mpc.qn));
+    }
+
+    #[test]
+    fn the_reference_goes_straight_down_and_ends_slowly_at_the_pad() {
+        let traj = vertical_reference(START_ALTITUDE, 80.0);
+        assert!(traj.positions.windows(2).all(|p| p[1][2] < p[0][2] && p[1][0] == 0.0 && p[1][1] == 0.0));
+        let end = traj.positions.len() - 1;
+        assert!((traj.velocities[end][2] + 0.5).abs() < 1e-9 && traj.positions[end][2] < 1.5);
+        assert!(traj.velocities.iter().all(|v| v[2] >= -5.0 - 1e-9));
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+    fn a_scored_descent_lands_and_scores_the_same_twice() {
+        let first = MPC_Simulation::evaluate_flight(None, None);
+        assert!(first.landed && first.touchdown_vz > -1.5 && first.miss_xy < 0.5, "{first:?}");
+        assert_eq!(first.score, MPC_Simulation::evaluate_flight(Some(&MpcWeights::shipped()), None).score);
+    }
 }

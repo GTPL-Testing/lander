@@ -36,6 +36,8 @@ dist/
 logs/
 *.mcap
 flight_log*.csv
+tuning_history.csv
+tuning_flights.csv
 ground-session.jsonl
 
 # Editors and OS
