@@ -115,7 +115,10 @@ Hybrid run options:
   --monte-carlo <n>    n headless flights from the pad with sensor-noise seeds 0..n, graded into
                        monte_carlo.csv (add --wind for gusts, --pad to start
                        standing at a random heading and align, arm and launch)
-  --tune               run the MPC descent-weight genetic algorithm instead of a flight
+  --tune [population] [generations] [flights]
+                       tune the MPC's descent weights on a straight vertical descent instead
+                       of flying, then compare them with the current weights over whole
+                       flights; writes tuning_history.csv and tuning_flights.csv
 
 Monoprop run options:
   --headless           no Rerun viewer, no real-time pacing
@@ -195,11 +198,18 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 return monte_carlo::run(flights, 90.0, has(&args, "--wind"), has(&args, "--pad"));
             }
             if args.iter().any(|a| a == "--tune") {
-                let tuner = MPC_Simulation::new();
-                let best_weights = tuner.run_genetic_algorithm();
-                println!("\nTuning complete. Optimal MPC descent configuration:");
-                println!("{:#?}", best_weights);
-                println!("Copy these values into your `FlightPhase::Descent` initialization block.");
+                // Progress goes to stderr; the flight software's own prints go to stdout.
+                let at = args.iter().position(|a| a == "--tune").unwrap();
+                let arg = |i: usize, default: usize| args.get(at + i).and_then(|s| s.parse().ok()).unwrap_or(default);
+                let tuner = MPC_Simulation::new(arg(1, 22), arg(2, 5));
+                if tuner.population_size < 2 * tuner.elite_count || tuner.generations == 0 {
+                    return Err(format!("--tune needs a population of at least {} and one generation", 2 * tuner.elite_count).into());
+                }
+                let (best_weights, history) = tuner.run_genetic_algorithm();
+                eprintln!("\nTuning complete. Best MPC descent weights:");
+                eprintln!("{:#?}", best_weights);
+                mpc_tuning::write_report(&best_weights, &history)?;
+                monte_carlo::compare_descent_weights(arg(3, 40) as u64, &best_weights);
                 return Ok(());
             }
             run_hybrid_flight(&args, headless)

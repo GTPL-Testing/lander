@@ -3,6 +3,7 @@
 //! Each run uses its own sensor-noise seed (0..n), and with `--wind` its own gusts, so a result can be reproduced by rerunning
 //! with the same count. One CSV row per flight goes to `monte_carlo.csv`; a summary is printed.
 use crate::contact::SimulationStopReason;
+use crate::mpc_tuning::MpcWeights;
 use crate::simulation::Simulation;
 use nalgebra::Vector3;
 use rayon::prelude::*;
@@ -50,6 +51,11 @@ pub fn fly_from_pad(seed: u64, duration_s: f64, wind: bool) -> FlightResult {
 
 /// `fly`, with the simulation changed by `setup` before it starts.
 fn fly_with(seed: u64, duration_s: f64, wind: bool, setup: impl Fn(&mut Simulation)) -> FlightResult {
+    fly_descending_with(seed, duration_s, wind, setup, None)
+}
+
+/// `fly_with`, with `weights` in the MPC from the start of Descent. None keeps the flight software's.
+fn fly_descending_with(seed: u64, duration_s: f64, wind: bool, setup: impl Fn(&mut Simulation), weights: Option<&MpcWeights>) -> FlightResult {
     let mut sim = Simulation::default();
     sim.rocket.set_sensor_noise_seed(Some(seed));
     sim.rocket.wind_model = wind.then(|| crate::wind_sim::WindModel::seeded(seed));
@@ -76,6 +82,9 @@ fn fly_with(seed: u64, duration_s: f64, wind: bool, setup: impl Fn(&mut Simulati
             Lander::state::FlightPhase::Hover => sag = sag.max(goal - sim.rocket.position.z),
             Lander::state::FlightPhase::Descent if descent_start.is_none() => {
                 descent_start = Some((sim.current_time, sim.rocket.get_mass()));
+                if let Some(weights) = weights {
+                    weights.apply(&mut sim);
+                }
             }
             _ => {}
         }
@@ -142,6 +151,26 @@ pub fn run(flights: u64, duration_s: f64, wind: bool, pad: bool) -> Result<(), B
         }
     }
     Ok(())
+}
+
+/// The same whole flights with the flight software's descent weights and with `weights`, calm and in wind.
+pub fn compare_descent_weights(flights: u64, weights: &MpcWeights) {
+    eprintln!("Whole flights, seeds 0 to {}:", flights - 1);
+    eprintln!("{:>6} {:>8} {:>6} {:>22} {:>16} {:>16} {:>16}", "", "weights", "soft", "touchdown m/s med/max", "miss m med/max", "tilt deg med/max", "descent kg med");
+    for wind in [false, true] {
+        for (name, weights) in [("shipped", None), ("tuned", Some(weights))] {
+            let results: Vec<FlightResult> = (0..flights).into_par_iter().map(|seed| fly_descending_with(seed, 90.0, wind, |_| {}, weights)).collect();
+            let stat = |value: fn(&FlightResult) -> f64| {
+                let mut values: Vec<f64> = results.iter().map(value).filter(|v| v.is_finite()).collect();
+                values.sort_by(f64::total_cmp);
+                (values.get(values.len() / 2).copied().unwrap_or(f64::NAN), values.last().copied().unwrap_or(f64::NAN))
+            };
+            let (speed, miss, tilt) = (stat(|r| r.touchdown_mps), stat(|r| r.miss_m), stat(|r| r.max_tilt_deg));
+            eprintln!("{:>6} {:>8} {:>3}/{:<3} {:>14.2} / {:<5.2} {:>8.2} / {:<5.2} {:>8.1} / {:<5.1} {:>12.2}",
+                if wind { "wind" } else { "calm" }, name, results.iter().filter(|r| r.landed_soft).count(), flights,
+                speed.0, speed.1, miss.0, miss.1, tilt.0, tilt.1, stat(|r| r.descent_used_kg).0);
+        }
+    }
 }
 
 #[cfg(test)]

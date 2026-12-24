@@ -52,7 +52,7 @@ cargo run --release -- --plant monoprop    # Monoprop electric test vehicle
 | `--mcap <file>` | Name of the MCAP recording (default `flight_log.mcap`). |
 | `--ground-station [--port N] [--loop] [--rerun]` | Real time, on the pad in Standby, commanded from the ground-station GUI over UDP (default port 8888). `--loop` goes back to Standby after each flight. `--rerun` also draws to a running viewer. |
 | `--monte-carlo <n>` | Fly n headless flights from the pad with sensor-noise seeds 0 to n-1, in parallel. Writes `monte_carlo.csv` and prints a summary. Add `--wind` for gusts, `--pad` to start standing still and let the flight software align, arm and launch itself. |
-| `--tune` | Run the MPC descent-weight genetic algorithm (`mpc_tuning.rs`) instead of a flight. Slow. |
+| `--tune [population] [generations] [flights]` | Search for MPC descent weights with a genetic algorithm (`mpc_tuning.rs`) instead of flying. Each candidate flies one straight descent from 50 m with the true state and a fixed reference, so its score depends on the weights alone. Then flies whole flights (default 40 calm, 40 in wind) with the current weights and the best ones found, and prints both. Writes `tuning_history.csv` and `tuning_flights.csv`. Defaults 22 and 5. It changes no flight code. Send stdout to `/dev/null`; results go to stderr. |
 
 For the live 3D view, start the Rerun viewer first (it must be 0.28 to match the crate), then run
 without `--headless`:
@@ -99,6 +99,21 @@ x,y,z
 
 A single flight launches at t = 1 s, climbs to a 1 m hover, gets the land command at t = 10 s, and lands. Each flight
 is graded on touchdown distance and speed, max tilt, hover RMS error, flight time and peak thrust.
+
+### What the tuner found
+
+`--tune 40 10 100` found weights that score better on the vertical descent (9.9 against 12.3, lower is
+better) and land worse in whole flights, so the flight code keeps its weights:
+
+| 100 flights each | Soft landings | Touchdown speed, median / largest | Propellant for the descent |
+|---|---|---|---|
+| Current, calm | 100 | 0.34 / 1.07 m/s | 3.68 kg |
+| Tuned, calm | 80 | 0.45 / 5.16 m/s | 4.51 kg |
+| Current, wind | 99 | 0.33 / 1.08 m/s | 3.71 kg |
+| Tuned, wind | 77 | 0.50 / 5.12 m/s | 4.42 kg |
+
+So a good score on this descent does not mean good landings. The scoring has to change before a search
+is worth repeating, and the control team has not agreed on one yet.
 
 ## The plants
 
@@ -181,7 +196,7 @@ it reads `vehicles/*/vehicle.toml`.
 | `contact.rs` | Ground-contact events and why a run stopped |
 | `ground_station.rs` | `--ground-station` mode |
 | `monte_carlo.rs` | `--monte-carlo` seeded flights and the landing regression test |
-| `mpc_tuning.rs` | `--tune` genetic algorithm |
+| `mpc_tuning.rs` | `--tune`: genetic algorithm, the vertical descent it scores and the scoring |
 | `monoprop*.rs`, `batch.rs` | Monoprop plant, controller, viewer and batch grading |
 | `*_tests.rs` | Contact, noise and closed-loop evidence tests (`cargo test -p rust_rocket_sim`) |
 
