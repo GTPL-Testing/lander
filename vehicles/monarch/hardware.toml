@@ -24,6 +24,16 @@
 # [gimbal degrees, pulse in microseconds], measured at the nozzle, and must cover the gimbal limit
 # in vehicle.toml.
 #
+# If the actuator was calibrated off the vehicle, describe what connects it to the gimbal with
+# `linkage`. The points are then [travel, pulse], from the gimbal's centre: degrees of horn for a
+# servo, millimetres of extension for a linear actuator. Measure between ball joint centres, with the
+# gimbal centred: the gimbal arm has to be square to the rod or actuator there, and a horn parallel
+# to the arm. A positive gimbal angle has to lengthen the linear actuator, or turn the horn the same
+# way as the gimbal; if it does the opposite, add `mirrored = true`.
+#
+#   linkage = { kind = "servo", gimbal_arm_mm = 0.0, horn_mm = 0.0, rod_mm = 0.0 }
+#   linkage = { kind = "linear", gimbal_arm_mm = 0.0, neutral_length_mm = 0.0 }
+#
 # The Orin's PWM has 256 steps per period. At 50 Hz a step is 78 us, several degrees on most servos,
 # which is too coarse to fly on; at 333 Hz it is 12 us.
 # The flight software prints the step at start-up.
@@ -42,7 +52,7 @@
 # ...
 
 # Main throttle valve. `opening_percent` is [thrust in newtons, valve opening in percent], from
-# hotfire data, and starts at [0, 0]. Each servo then has [opening in percent, pulse in microseconds].
+# hotfire data, and starts at [0, 0]. The flight software opens the valve by this table. Each servo then has [opening in percent, pulse in microseconds].
 # The test stand's valve calibration is in ground/stand/config.toml [mtv]; whether the vehicle's
 # valve and servos are the same is not recorded.
 #

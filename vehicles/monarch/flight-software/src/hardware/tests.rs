@@ -176,3 +176,33 @@ fn mistakes_in_the_file_are_refused() {
     assert!(parse("[navigation]\nvn300_mounting = [[1, 0, 0], [0, 1, 0], [0, 0, -1]]").is_err());
     assert!(parse("[navigation]\nmag_field_enu_t = [-2.0, 22.0, -44.3]").is_err());
 }
+
+#[test]
+fn a_linkage_turns_the_gimbal_angle_into_travel() {
+    let theta = "pulse_us = [[-20, 1000], [0, 1500], [20, 2000]]";
+    let with = |text: &str| parse(&COMPLETE.replace("    { pwm = \"c.pwm\", channel = 1, hz = 333, pulse_us = [[0, 2100], [100, 1100]] },\n", "").replace(theta, text));
+    // Extension of a long actuator on a 60 mm arm: 60 sin(10 deg) = 10.419 mm, at 20 us per mm.
+    let linear = "pulse_us = [[-20, 1100], [20, 1900]]\nlinkage = { kind = \"linear\", gimbal_arm_mm = 60 }";
+    for (text, expected) in [(linear.to_string(), 1708.38), (format!("{linear}\nmirrored = true"), 1291.62)] {
+        let mut pins = MockPins::default();
+        let written = pins.written.clone();
+        let mut outputs = HardwareOutputs::open(&with(&text).unwrap(), &mut pins);
+        assert_eq!(written.lock().unwrap()["a.pwm"], 1500.0);
+        outputs.apply(&command(10.0, 0.0, 0.0, 0.0), 0.0);
+        let pulse = written.lock().unwrap()["a.pwm"];
+        assert!((pulse - expected).abs() < 0.01, "{pulse}");
+        // One PWM step at 50 Hz is 78.1 us, 3.9 mm, and at 15 deg a mm turns the most.
+        assert!(outputs.notes[0].contains("3.86 deg"), "{}", outputs.notes[0]);
+    }
+    for (bad, why) in [
+        // 60 sin(15 deg) = 15.5 mm.
+        ("pulse_us = [[-15, 1100], [15, 1900]]\nlinkage = { kind = \"linear\", gimbal_arm_mm = 60 }", "travel from -15.53 to 15.53"),
+        ("pulse_us = [[-90, 1100], [90, 1900]]\nlinkage = { kind = \"servo\", gimbal_arm_mm = 60, horn_mm = 10, rod_mm = 80 }", "does not reach"),
+        ("pulse_us = [[-20, 1100], [20, 1900]]\nmirrored = true", "mirrored needs a linkage"),
+    ] {
+        let error = with(bad).unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    let throttle = COMPLETE.replace("pulse_us = [[0, 1200], [100, 2200]]", "pulse_us = [[0, 1200], [100, 2200]], linkage = { kind = \"linear\", gimbal_arm_mm = 60 }");
+    assert!(parse(&throttle).unwrap_err().contains("for the gimbal"));
+}

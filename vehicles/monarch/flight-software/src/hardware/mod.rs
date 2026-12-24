@@ -21,7 +21,14 @@ use std::path::Path;
 
 struct Servo {
     output: Box<dyn PwmOutput>,
-    pulse_us: Curve,
+    config: ServoConfig,
+}
+
+impl Servo {
+    /// Move to a gimbal angle [deg] or valve opening [%].
+    fn set(&mut self, command: f64) -> Result<(), String> {
+        self.output.set_pulse_us(self.config.pulse_us.at(self.config.travel(command)))
+    }
 }
 
 struct Valve {
@@ -124,9 +131,12 @@ impl HardwareOutputs {
         // 0 is centred for the gimbal and closed for the throttle.
         match pins.pwm(servo, servo.pulse_us.at(0.0)) {
             Ok(output) => {
-                let step = 1e6 / servo.hz / PWM_STEPS * servo.pulse_us.input_per_output();
+                let step = 1e6 / servo.hz / PWM_STEPS * match servo.linkage {
+                    None => servo.pulse_us.input_per_output(),
+                    Some(_) => servo.command_per_us(crate::vehicle::VehicleParameters::default().tvc.max_angle_rad.to_degrees()),
+                };
                 self.notes.push(format!("{name}: on {}, one step of the Jetson's PWM is {step:.2} {unit}", servo.pwm));
-                Some(Servo { output, pulse_us: servo.pulse_us.clone() })
+                Some(Servo { output, config: servo.clone() })
             }
             Err(e) => {
                 self.missing.push(format!("{name}: {e}"));
@@ -170,13 +180,13 @@ impl ActuatorSink for HardwareOutputs {
         let mut results = Vec::new();
         for (servo, angle) in self.gimbal.iter_mut().zip([command.gimbal_theta, command.gimbal_phi]) {
             if let Some(servo) = servo {
-                results.push(servo.output.set_pulse_us(servo.pulse_us.at(or_zero(angle).to_degrees())));
+                results.push(servo.set(or_zero(angle).to_degrees()));
             }
         }
         if let Some(opening) = &self.throttle_opening {
             let percent = opening.at(or_zero(command.thrust_n));
             for servo in &mut self.throttle {
-                results.push(servo.output.set_pulse_us(servo.pulse_us.at(percent)));
+                results.push(servo.set(percent));
             }
         }
         let [held1, held2] = self.rcs_held_open;

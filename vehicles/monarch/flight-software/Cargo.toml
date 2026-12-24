@@ -32,6 +32,8 @@ mcap = "0.25.0"
 libc = "0.2"
 # Ground-station wire protocol (telemetry downlink / command uplink), see src/telemetry.rs.
 gs-protocol.workspace = true
+# Gimbal linkages and calibration tables (shared no_std crate in crates/actuation).
+actuation = { workspace = true, features = ["config"] }
 # Vehicle-independent IMU sample type and driver trait (shared no_std crate in crates/imu).
 imu = { workspace = true, features = ["serde"] }
 # Serial link to the VN-300 (src/imu_serial.rs). No default features: port enumeration is not
