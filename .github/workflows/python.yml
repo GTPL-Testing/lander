@@ -1,0 +1,67 @@
+name: python
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - vehicles/monarch/propulsion/**
+      - gnc/guidance/python/**
+      - ground/stand/python/**
+      - vehicles/monoprop/firmware/tools/**
+      - .github/workflows/python.yml
+  pull_request:
+    paths:
+      - vehicles/monarch/propulsion/**
+      - gnc/guidance/python/**
+      - ground/stand/python/**
+      - vehicles/monoprop/firmware/tools/**
+      - .github/workflows/python.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: propulsion
+            dir: vehicles/monarch/propulsion
+            install: -r requirements.txt
+            run: python -m pytest -q
+          - name: guidance
+            dir: gnc/guidance/python
+            install: numpy scipy cvxpy clarabel casadi pytest
+            run: python -m pytest -q
+          - name: stand
+            dir: ground/stand/python
+            install: pyserial
+            run: python -m unittest tests.test_mtv
+          - name: monoprop-tools
+            dir: vehicles/monoprop/firmware/tools
+            install: pyserial
+            run: python -m unittest test_tvc_tune
+    name: ${{ matrix.name }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    env:
+      # The guidance planners time their solves on one thread.
+      OMP_NUM_THREADS: 1
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install ${{ matrix.install }}
+
+      - name: Test
+        run: ${{ matrix.run }}
