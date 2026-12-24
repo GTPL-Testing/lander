@@ -13,34 +13,12 @@ pub const ESC_RIGHT_PWM_PIN: u8 = 3;
 pub const TVC_X_PWM_PIN: u8 = 8;
 pub const TVC_Y_PWM_PIN: u8 = 7;
 
-// ============================================================================
-// MONOPROP TVC INVERSE KINEMATICS & SERVO CALIBRATION CONSTANTS
-// Update these values to match the physical CAD/hardware measurements of the
-// Monoprop 2-axis TVC gimbal and Hitec D625MW servo linkage.
-// ============================================================================
-
-/// Radial moment arm (mm) from the TVC gimbal pivot axis to the pushrod ball-link on the gimbal ring.
-pub const TVC_GIMBAL_ARM_LENGTH_MM: f32 = 42.8;
-
-/// Top servo: output shaft center to the active horn ball-joint center (mm).
-pub const TOP_TVC_SERVO_HORN_LENGTH_MM: f32 = 43.1;
-/// Bottom servo: output shaft center to the active horn ball-joint center (mm).
-pub const BOTTOM_TVC_SERVO_HORN_LENGTH_MM: f32 = 55.2;
-
-/// Bottom pushrod: ball-joint center-to-center length (mm).
-/// Set to `0.0` to use the parallel-pushrod approximation for this servo.
-pub const BOTTOM_TVC_PUSHROD_LENGTH_MM: f32 = 55.8;
-/// Top pushrod: ball-joint center-to-center length (mm).
-/// Set to `0.0` to use the parallel-pushrod approximation for this servo.
-pub const TOP_TVC_PUSHROD_LENGTH_MM: f32 = 73.1;
-
-// Physical wiring: top servo (longer pushrod) = Y / pin 7; bottom servo = X / pin 8.
-// Both linkage solves assume parallel horn/gimbal arms and a perpendicular pushrod at neutral.
-// These lengths describe that layout; arbitrary servo mounting offsets need additional geometry.
-pub const TVC_X_SERVO_HORN_LENGTH_MM: f32 = BOTTOM_TVC_SERVO_HORN_LENGTH_MM;
-pub const TVC_X_PUSHROD_LENGTH_MM: f32 = BOTTOM_TVC_PUSHROD_LENGTH_MM;
-pub const TVC_Y_SERVO_HORN_LENGTH_MM: f32 = TOP_TVC_SERVO_HORN_LENGTH_MM;
-pub const TVC_Y_PUSHROD_LENGTH_MM: f32 = TOP_TVC_PUSHROD_LENGTH_MM;
+// TVC linkage lengths in mm, ball joint centre to ball joint centre, from [tvc.linkage] in
+// vehicles/monoprop/vehicle.toml (build.rs). Theta there is X here, phi is Y.
+// Physical wiring: bottom servo = X / pin 8; top servo (longer pushrod) = Y / pin 7.
+// The geometry is crates/actuation: parallel horn and gimbal arms and a perpendicular pushrod at
+// neutral. Arbitrary servo mounting offsets need additional geometry.
+include!(concat!(env!("OUT_DIR"), "/linkage.rs"));
 
 /// Maximum polar radius (deg) of the X/Y gimbal command about calibrated zero.
 /// Enforces sqrt(x_deg^2 + y_deg^2) <= 15, before linkage conversion and trims.

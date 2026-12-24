@@ -153,21 +153,15 @@ fn tvc_direction_reversal_keeps_calibrated_zero_and_pulse_limits() {
 #[test]
 fn measured_linkages_preserve_pushrod_lengths_through_sweep() {
     let config = TvcServoConfig::default();
+    // The dimensioned drawing (docs/tvc-kinematics.md): X is the bottom servo, Y the top one.
+    assert_eq!(config.gimbal_arm_length_mm, 42.8);
     assert_eq!(
-        config.x_servo_horn_length_mm,
-        crate::config::BOTTOM_TVC_SERVO_HORN_LENGTH_MM
+        (config.x_servo_horn_length_mm, config.x_pushrod_length_mm),
+        (55.2, 55.8)
     );
     assert_eq!(
-        config.x_pushrod_length_mm,
-        crate::config::BOTTOM_TVC_PUSHROD_LENGTH_MM
-    );
-    assert_eq!(
-        config.y_servo_horn_length_mm,
-        crate::config::TOP_TVC_SERVO_HORN_LENGTH_MM
-    );
-    assert_eq!(
-        config.y_pushrod_length_mm,
-        crate::config::TOP_TVC_PUSHROD_LENGTH_MM
+        (config.y_servo_horn_length_mm, config.y_pushrod_length_mm),
+        (43.1, 73.1)
     );
     let neutral = config.gimbal_deg_to_servo_deg(TvcAnglesDeg::zero());
     assert!(neutral.x_deg.abs() < 0.01);

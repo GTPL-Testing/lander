@@ -1,0 +1,16 @@
+[package]
+name = "actuation"
+version = "0.1.0"
+edition = "2024"
+description = "Gimbal linkage geometry and actuator calibration tables, for every vehicle (no_std)"
+
+[features]
+# Reading linkages and calibrations from config files (needs an allocator).
+config = ["dep:serde"]
+
+[dependencies]
+libm = "0.2"
+serde = { workspace = true, optional = true, features = ["alloc"] }
+
+[dev-dependencies]
+toml.workspace = true

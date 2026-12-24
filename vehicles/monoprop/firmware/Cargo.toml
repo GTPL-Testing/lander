@@ -33,3 +33,5 @@ cortex-m-rt = "0.7"
 teensy4-bsp = { version = "0.5", features = ["rt"] }
 # Shared no_std ES-EKF (gnc/navigation/estimation; originally Monoprop/Estimation at commit 7a956b6).
 Estimation = { path = "../../../gnc/navigation/estimation" }
+# Gimbal linkage geometry, shared with Monarch and the simulator.
+actuation = { path = "../../../crates/actuation" }

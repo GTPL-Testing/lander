@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "actuation"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -552,11 +559,11 @@ dependencies = [
 name = "monoprop-teensy41-firmware"
 version = "0.1.0"
 dependencies = [
+ "actuation",
  "cortex-m",
  "cortex-m-rt",
  "embedded-hal 0.2.7",
  "imxrt-log",
- "libm",
  "log",
  "monoprop-common",
  "monoprop-flight-core",
@@ -566,6 +573,7 @@ dependencies = [
  "serde",
  "teensy4-bsp",
  "teensy4-panic",
+ "toml",
  "usb-device",
  "usbd-serial",
 ]

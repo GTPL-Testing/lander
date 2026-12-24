@@ -32,6 +32,7 @@ version = "0.1.0"
 dependencies = [
  "Estimation",
  "MPC",
+ "actuation",
  "gs-protocol",
  "imu",
  "libc",
@@ -178,6 +179,15 @@ dependencies = [
  "accesskit_windows",
  "raw-window-handle",
  "winit",
+]
+
+[[package]]
+name = "actuation"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -5758,11 +5768,11 @@ dependencies = [
 name = "monoprop-teensy41-firmware"
 version = "0.1.0"
 dependencies = [
+ "actuation",
  "cortex-m",
  "cortex-m-rt",
  "embedded-hal 0.2.7",
  "imxrt-log",
- "libm",
  "log",
  "monoprop-common",
  "monoprop-flight-core",
@@ -5772,6 +5782,7 @@ dependencies = [
  "serde",
  "teensy4-bsp",
  "teensy4-panic",
+ "toml",
  "usb-device",
  "usbd-serial",
 ]
@@ -11821,6 +11832,7 @@ dependencies = [
 name = "vehicle"
 version = "0.1.0"
 dependencies = [
+ "actuation",
  "serde",
  "toml",
 ]
