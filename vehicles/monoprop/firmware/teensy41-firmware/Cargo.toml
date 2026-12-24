@@ -8,6 +8,7 @@ version.workspace = true
 monoprop-common = { path = "../common" }
 monoprop-flight-core = { path = "../flight-core", default-features = false }
 postcard.workspace = true
+sensors.workspace = true
 serde.workspace = true
 cortex-m-rt.workspace = true
 cortex-m = "0.7"

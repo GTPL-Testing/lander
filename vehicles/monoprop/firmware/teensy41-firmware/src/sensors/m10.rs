@@ -62,6 +62,30 @@ impl NavPvt {
         };
         fix.valid().then_some(fix)
     }
+
+    /// The solution as every vehicle's navigation could take it, valid or not.
+    pub fn gnss_fix(&self, received_s: f64) -> sensors::GnssFix {
+        let horizontal = self.horizontal_accuracy_mm as f64 * 0.001;
+        sensors::GnssFix {
+            received_s,
+            age_s: None,
+            tow_ns: u64::from(self.time_of_week_ms) * 1_000_000,
+            is_3d: self.solution_3d_valid() && self.fix_type == 3,
+            num_sats: Some(self.satellites),
+            latitude_deg: self.latitude_deg_e7 as f64 * 1e-7,
+            longitude_deg: self.longitude_deg_e7 as f64 * 1e-7,
+            height_m: self.height_ellipsoid_mm as f64 * 0.001,
+            velocity_ned: Some(self.velocity_ned_mm_s.map(|v| v as f64 * 0.001)),
+            // The receiver gives one figure for the plane: 1 sigma of the distance, not per axis.
+            sigma_ned_m: Some([
+                horizontal,
+                horizontal,
+                self.vertical_accuracy_mm as f64 * 0.001,
+            ]),
+            velocity_sigma_mps: Some(self.speed_accuracy_mm_s as f64 * 0.001),
+        }
+    }
+
     pub fn horizontal_position_valid(&self) -> bool {
         self.fix_ok
             && matches!(self.fix_type, 2..=4)

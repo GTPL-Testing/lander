@@ -165,6 +165,30 @@ pub struct Vl53l1<I2C> {
     state: State,
 }
 
+impl<I2C, E> sensors::Lidar for Vl53l1<I2C>
+where
+    I2C: Write<Error = E> + WriteRead<Error = E>,
+{
+    type Error = Vl53l1Error;
+
+    /// The VL53L1X's limits. config/monoprop.toml has the range the vehicle may use.
+    fn info(&self) -> sensors::LidarInfo {
+        sensors::LidarInfo {
+            model: "ST VL53L1X",
+            min_range_m: 0.04,
+            max_range_m: 4.0,
+        }
+    }
+
+    fn read(&mut self, now_s: f64) -> Result<Option<sensors::LidarSample>, Vl53l1Error> {
+        Ok(self.sample()?.distance_m.map(|range| sensors::LidarSample {
+            measured_s: now_s,
+            range_m: range.into(),
+            sigma_m: None,
+        }))
+    }
+}
+
 impl<I2C, E> Vl53l1<I2C>
 where
     I2C: Write<Error = E> + WriteRead<Error = E>,

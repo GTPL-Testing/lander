@@ -272,3 +272,14 @@ fn control_loop_packet_contains_each_range_only_when_fresh() {
     assert_eq!(suite.read(10_000).lidar_range_m, None);
     assert_eq!(suite.read(20_000).lidar_range_m, None);
 }
+
+#[test]
+fn shared_interface_gives_each_valid_range_once() {
+    use sensors::Lidar;
+    let mut steps = valid_measurement();
+    steps.extend(snapshot(&[0x00]));
+    let mut lidar = ranging(steps);
+    let sample = lidar.read(1.5).unwrap().unwrap();
+    assert_eq!((sample.measured_s, sample.range_m), (1.5, 2.0));
+    assert_eq!(lidar.read(1.52), Ok(None));
+}

@@ -6,11 +6,13 @@ on:
     paths:
       - vehicles/monoprop/firmware/**
       - gnc/navigation/estimation/**
+      - crates/sensors/**
       - .github/workflows/rust-embedded.yml
   pull_request:
     paths:
       - vehicles/monoprop/firmware/**
       - gnc/navigation/estimation/**
+      - crates/sensors/**
       - .github/workflows/rust-embedded.yml
   workflow_dispatch:
 
