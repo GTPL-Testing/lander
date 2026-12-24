@@ -109,6 +109,8 @@ Hybrid run options:
   --hover              start in Hover at 49 m instead of Ascent from the pad
   --duration <s>       stop after this much sim time (default 60)
   --no-sensor-noise    zero every sensor noise sigma
+  --no-linkage         gimbal slews at the same rate at every angle, to see what the linkage changes
+                       (also with --monte-carlo)
   --mcap <file>        MCAP recording name (default flight_log.mcap)
   --ground-station [--port N] [--loop] [--rerun]
                        real-time flight commanded from the ground station GUI
@@ -192,7 +194,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(i) = args.iter().position(|a| a == "--monte-carlo") {
                 let flights = args.get(i + 1).and_then(|n| n.parse().ok()).ok_or("--monte-carlo needs a flight count")?;
-                return monte_carlo::run(flights, 90.0, has(&args, "--wind"), has(&args, "--pad"));
+                return monte_carlo::run(flights, 90.0, has(&args, "--wind"), has(&args, "--pad"), !has(&args, "--no-linkage"));
             }
             if args.iter().any(|a| a == "--tune") {
                 let tuner = MPC_Simulation::new();
@@ -226,6 +228,9 @@ fn run_hybrid_flight(args: &[String], headless: bool) -> std::result::Result<(),
     }
     if has(args, "--wind") {
         sim.rocket.wind_model = Some(WindModel::seeded(seed.unwrap_or(0)));
+    }
+    if has(args, "--no-linkage") {
+        sim.rocket.tvc.linkage = None;
     }
     if args.iter().any(|arg| arg == "--hover") {
         sim.rocket.position.z = 49.0;

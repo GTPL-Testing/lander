@@ -119,6 +119,22 @@ impl Linkage {
         }
     }
 
+    /// Travel for a small gimbal angle, per radian, about `gimbal_rad`.
+    pub fn travel_per_rad(&self, gimbal_rad: f64) -> f64 {
+        const H: f64 = 1e-5;
+        (self.travel(gimbal_rad + H) - self.travel(gimbal_rad - H)) / (2.0 * H)
+    }
+
+    /// Where the gimbal gets from `gimbal_rad` toward `target_rad` with at most `max_travel` of the actuator.
+    pub fn step_toward(&self, gimbal_rad: f64, target_rad: f64, max_travel: f64) -> f64 {
+        let from = self.travel(gimbal_rad);
+        let to = self.travel(target_rad) - from;
+        if to.abs() <= max_travel {
+            return target_rad;
+        }
+        self.gimbal_rad(from + max_travel.copysign(to))
+    }
+
     /// Why these dimensions cannot tilt the gimbal by `limit_rad` both ways.
     pub fn check(&self, limit_rad: f64) -> Result<(), &'static str> {
         let (arm, other, length) = match self {
@@ -184,6 +200,20 @@ mod tests {
                 let horn = (l.gimbal_arm_mm - l.horn_mm + l.horn_mm * h.cos(), -rod + l.horn_mm * h.sin());
                 assert!(((gimbal.0 - horn.0).hypot(gimbal.1 - horn.1) - rod).abs() < 1e-9);
             }
+        }
+    }
+
+    #[test]
+    fn a_step_is_limited_in_travel_and_ends_on_the_target() {
+        for linkage in SERVOS.map(Linkage::Servo) {
+            let max_travel = 0.05 * linkage.travel_per_rad(0.0);
+            let first = linkage.step_toward(0.0, deg(-15.0), max_travel);
+            assert!((linkage.travel(first) + max_travel).abs() < 1e-9 && (first + 0.05).abs() < 0.002, "{first}");
+            let mut angle = first;
+            for _ in 0..10 {
+                angle = linkage.step_toward(angle, deg(-15.0), max_travel);
+            }
+            assert_eq!(angle, deg(-15.0));
         }
     }
 

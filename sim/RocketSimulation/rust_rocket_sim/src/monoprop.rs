@@ -17,7 +17,8 @@ pub struct MonopropParams {
     pub thrust_max: f64,       // N
     pub motor_tau: f64,        // s, first-order lag from commanded to actual thrust
     pub gimbal_limit: f64,     // rad, for each of theta and phi
-    pub gimbal_rate: f64,      // rad/s, servo slew limit
+    pub gimbal_rate: f64,      // rad/s with the gimbal centred, servo slew limit
+    pub linkage: vehicle::GimbalLinkages, // horns and pushrods, as the firmware has them
     /// Prop reaction torque on yaw per newton of thrust (m). 0 = ignore.
     /// shortcut: a single prop really does spin the frame (~0.015 m); the MPC has no yaw control, so it's off by default.
     pub yaw_torque_per_thrust: f64,
@@ -50,6 +51,7 @@ impl Default for MonopropParams {
             motor_tau: 0.05,
             gimbal_limit: 15f64.to_radians(),
             gimbal_rate: 6.0,
+            linkage: vehicle::monoprop().tvc.linkage.expect("vehicle.toml describes the gimbal linkages"),
             yaw_torque_per_thrust: 0.0,
             drag_area: 0.02,
             reported_z_on_pad: 0.05,
@@ -115,11 +117,11 @@ impl Monoprop {
         // Actuators
         let target = cmd.2.clamp(0.0, p.thrust_max);
         self.thrust += (target - self.thrust) * (dt / p.motor_tau).min(1.0);
-        let slew = |cur: f64, want: f64| {
+        let slew = |axis: vehicle::Linkage, cur: f64, want: f64| {
             let want = want.clamp(-p.gimbal_limit, p.gimbal_limit);
-            cur + (want - cur).clamp(-p.gimbal_rate * dt, p.gimbal_rate * dt)
+            axis.step_toward(cur, want, p.gimbal_rate * dt * axis.travel_per_rad(0.0))
         };
-        self.gimbal = (slew(self.gimbal.0, cmd.0), slew(self.gimbal.1, cmd.1));
+        self.gimbal = (slew(p.linkage.theta, self.gimbal.0, cmd.0), slew(p.linkage.phi, self.gimbal.1, cmd.1));
 
         // Forces (world) and torques (body)
         let f_body = self.thrust * self.thrust_dir();

@@ -1012,8 +1012,8 @@ mod mass_property_tests {
         assert_eq!(gimballed.thrust_vector, zero);
         assert_eq!(gimballed.get_mass(), upright.get_mass());
         // One tick of slewing toward 0.2 rad
-        let angle = gimballed.tvc.max_slew_rate * 0.01;
-        assert!((gimballed.tvc.angles.x - angle).abs() < 1e-12);
+        let angle = gimballed.tvc.angles.x;
+        assert!((angle - gimballed.tvc.max_slew_rate.x * 0.01).abs() < 1e-5);
         // The engine hardware and the fuel grain inside it both swing with the actual gimbal
         let expected_shift = (8.76 + gimballed.fuel_grain_mass) / gimballed.get_mass()
             * (TVC::gimbal_rotation(Vector3::new(angle, 0.0, 0.0)) * gimballed.gimbal_to_tvc_com
