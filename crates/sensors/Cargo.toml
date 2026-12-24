@@ -1,0 +1,11 @@
+[package]
+name = "sensors"
+version = "0.1.0"
+edition = "2024"
+description = "Vehicle-independent lidar, GNSS and UWB samples and driver traits (no_std)"
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }

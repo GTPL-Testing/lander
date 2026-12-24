@@ -448,6 +448,7 @@ mod tests {
             gps_acquired_at: None,
             uwb_acquired_at: None,
             uwb_data: Some([0.0, 0.0, crate::state::PAD_COM_HEIGHT_M]),
+            lidar: None,
             chamber_pressure: Some(15.0),
             tank_pressure: Some(300.0),
         }

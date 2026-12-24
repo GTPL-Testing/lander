@@ -9,13 +9,34 @@
 //! - UWB fixes must carry a fresh acquisition time (`uwb_acquired_at`). GPS fixes are fused with
 //!   the antenna lever arm, once each when the source stamps them (`gps_acquired_at`), so a fix held
 //!   between receiver updates is not fused again every tick.
+//! - A downward lidar, if one is configured, sets the height over flat ground. While it does, the
+//!   heights of GPS and UWB hardly count: GPS height can be metres off, and the filter cannot follow both.
 //! - The magnetometer only corrects heading (yaw), with a realistic noise and a configurable field.
 use nalgebra::{Quaternion, UnitQuaternion};
 use ndarray::{Array1, Array2};
-use Estimation::{Esekf, ImuDensities, Mat, Nominal, Quat, V3, horizontal_heading, initial_covariance};
+use Estimation::{Esekf, ImuDensities, LidarConfig, Mat, Nominal, Quat, V3, horizontal_heading, initial_covariance};
 
 use crate::mcap_logger::{MeasurementLog, NavigationLog};
 use crate::state::{SensorData, VehicleState};
+
+/// With lidar ranges coming in, GPS and UWB heights are fused with this uncertainty [m].
+const HEIGHT_SIGMA_WITH_LIDAR_M: f64 = 10.0;
+/// They count again this long after the last fused range [s].
+const LIDAR_HOLDS_HEIGHT_S: f64 = 0.5;
+
+/// How the vehicle's lidar is mounted and how good it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LidarMounting {
+    /// `ground_z` is the pad: 0 in the navigation frame.
+    pub config: LidarConfig,
+    /// For samples that do not bring their own [m].
+    pub sigma_m: f64,
+    /// Oldest range still fused [s].
+    pub max_age_s: f64,
+    /// After this many ranges in a row fail the innovation gate, the height is taken to be wrong and
+    /// not the lidar: its uncertainty is widened so the next range is accepted. 0 disables that.
+    pub max_rejected: u32,
+}
 
 /// Navigation tuning and site constants.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +67,8 @@ pub struct NavigatorConfig {
     pub gps_sigma_m: [f64; 3],
     /// GPS antenna position in the body frame, relative to the navigation reference point [m].
     pub gps_antenna_offset_m: [f64; 3],
+    /// None: ranges are ignored. No lidar has been chosen for Monarch.
+    pub lidar: Option<LidarMounting>,
     /// Time without a new IMU sample after which navigation is reported degraded [s].
     pub imu_gap_degraded_s: f64,
     /// Initial position standard deviation used by `initialize` [m].
@@ -67,6 +90,7 @@ impl Default for NavigatorConfig {
             // Same variance as before (0.2 m^2 per axis).
             gps_sigma_m: [0.2_f64.sqrt(); 3],
             gps_antenna_offset_m: [0.0; 3],
+            lidar: None,
             imu_gap_degraded_s: 0.05,
             initial_position_sigma_m: 0.5,
         }
@@ -81,6 +105,10 @@ pub struct Navigator {
     last_update: Option<f64>,
     last_uwb: Option<f64>,
     last_gps: Option<f64>,
+    last_lidar: Option<f64>,
+    /// When a range was last fused.
+    lidar_fused_at: Option<f64>,
+    rejected_ranges: u32,
     rejected_position_fixes: u32,
     /// Number of times the position estimate was re-opened after consecutive gate rejections.
     pub position_recoveries: u32,
@@ -112,6 +140,9 @@ impl Navigator {
             last_update: None,
             last_uwb: None,
             last_gps: None,
+            last_lidar: None,
+            lidar_fused_at: None,
+            rejected_ranges: 0,
             rejected_position_fixes: 0,
             position_recoveries: 0,
             last_imu_time: None,
@@ -169,7 +200,10 @@ impl Navigator {
         }
         self.degraded = self.last_imu_time.map_or(true, |last| now - last > self.config.imu_gap_degraded_s);
 
-        // 2. Position. A held UWB sample is not an independent observation; unknown or future
+        // 2. Height above flat ground, before the position fixes, whose heights it replaces.
+        self.fuse_lidar(sensor_data);
+
+        // 3. Position. A held UWB sample is not an independent observation; unknown or future
         //    timestamps fail closed.
         let fresh = sensor_data.uwb_acquired_at.filter(|t| {
             t.is_finite() && now.is_finite() && *t <= now && now - *t <= self.config.uwb_max_age_s
@@ -201,7 +235,10 @@ impl Navigator {
             )),
             (None, None) => None,
         };
-        if let Some((z, offset, sigma)) = fix {
+        if let Some((z, offset, mut sigma)) = fix {
+            if self.lidar_fused_at.is_some_and(|t| now - t <= LIDAR_HOLDS_HEIGHT_S) {
+                sigma.z = sigma.z.max(HEIGHT_SIGMA_WITH_LIDAR_M);
+            }
             let sensor = if uwb.is_some() { "uwb" } else { "gps" };
             if self.fuse_position(sensor, &z, &offset, &sigma) {
                 self.rejected_position_fixes = 0;
@@ -217,7 +254,7 @@ impl Navigator {
             }
         }
 
-        // 3. Magnetometer, heading only, once per new sample. Skipped for IMUs without one.
+        // 4. Magnetometer, heading only, once per new sample. Skipped for IMUs without one.
         if self.config.use_magnetometer {
             if let Some(mag) = new_imu.and_then(|sample| sample.mag) {
                 let field = V3::from(self.config.mag_field_enu_t);
@@ -242,13 +279,50 @@ impl Navigator {
     }
 
     fn fuse_position(&mut self, sensor: &'static str, z: &V3, offset: &V3, sigma: &V3) -> bool {
-        let fused = if offset.norm() == 0.0 {
+        let fused = if offset.norm() == 0.0 && sigma.min() == sigma.max() {
             self.filter.update_gps(z, sigma.max())
         } else {
             self.filter.update_gps_offset(z, sigma, offset)
         };
         self.note_measurement(sensor, fused);
         fused
+    }
+
+    fn fuse_lidar(&mut self, sensor_data: &SensorData) {
+        let now = sensor_data.timestamp;
+        let (Some(lidar), Some(sample)) = (self.config.lidar, sensor_data.lidar) else { return };
+        let t = sample.measured_s;
+        if !(t <= now && now - t <= lidar.max_age_s && self.last_lidar.is_none_or(|last| t > last)) {
+            return;
+        }
+        self.last_lidar = Some(t);
+        let sigma = sample.sigma_m.unwrap_or(lidar.sigma_m);
+        let mut fused = self.filter.update_lidar(sample.range_m, sigma, &lidar.config);
+        self.note_measurement("lidar", fused);
+        // Without a NIS the range could not be used at all (out of range, tilted too far).
+        if !fused && self.filter.last_nis.is_some() {
+            self.rejected_ranges += 1;
+            if lidar.max_rejected > 0 && self.rejected_ranges >= lidar.max_rejected {
+                self.reopen_height(sample.range_m, &lidar.config);
+                fused = self.filter.update_lidar(sample.range_m, sigma, &lidar.config);
+                self.note_measurement("lidar", fused);
+            }
+        }
+        if fused {
+            self.rejected_ranges = 0;
+            self.lidar_fused_at = Some(now);
+        }
+    }
+
+    /// `reopen_position` for the height alone. The velocity is right either way.
+    fn reopen_height(&mut self, range_m: f64, config: &LidarConfig) {
+        let Some(predicted) = Estimation::lidar_prediction(&self.filter.x, config) else { return };
+        for j in (0..15).filter(|j| *j != 2) {
+            self.filter.p[(2, j)] = 0.0;
+            self.filter.p[(j, 2)] = 0.0;
+        }
+        self.filter.p[(2, 2)] = self.filter.p[(2, 2)].max(4.0 * (range_m - predicted).powi(2));
+        self.position_recoveries += 1;
     }
 
     fn note_measurement(&mut self, sensor: &'static str, fused: bool) {
@@ -327,6 +401,9 @@ impl Navigator {
         self.last_update = None;
         self.last_uwb = None;
         self.last_gps = None;
+        self.last_lidar = None;
+        self.lidar_fused_at = None;
+        self.rejected_ranges = 0;
         self.rejected_position_fixes = 0;
         self.last_imu_time = None;
         self.last_gyro = V3::zeros();
@@ -414,6 +491,7 @@ mod tests {
             gps_acquired_at: None,
             uwb_acquired_at: None,
             uwb_data: None,
+            lidar: None,
             chamber_pressure: None,
             tank_pressure: None,
         }
@@ -474,6 +552,82 @@ mod tests {
             assert_eq!(a.filter.x, b.filter.x);
             assert_eq!(a.filter.p, b.filter.p);
         }
+    }
+
+    fn lidar() -> LidarMounting {
+        LidarMounting {
+            config: LidarConfig {
+                offset: V3::new(0.2, 0.0, -1.0),
+                beam: V3::new(0.0, 0.0, -1.0),
+                ground_z: 0.0,
+                min_range: 0.1,
+                max_range: 20.0,
+                max_tilt: 0.5,
+            },
+            sigma_m: 0.05,
+            max_age_s: 0.1,
+            max_rejected: 10,
+        }
+    }
+
+    /// Hovering at 10 m with GPS heights 2 m too high, `ranging` or not. Returns the navigator after 6 s.
+    fn hover_with_wrong_gps_height(config: Option<LidarMounting>, ranging: bool) -> Navigator {
+        let mut n = Navigator::with_config(NavigatorConfig { lidar: config, ..NavigatorConfig::default() });
+        let start = VehicleState { position: Vector3::new(0.0, 0.0, 12.0), ..VehicleState::default() };
+        n.initialize(&start);
+        for k in 1..=3000 {
+            let t = k as f64 * 0.002;
+            let mut d = SensorData { imu_data: Some(level_imu(t)), ..data(t) };
+            if k % 100 == 0 {
+                (d.gps_data, d.gps_acquired_at) = (Some([0.0, 0.0, 12.0]), Some(t));
+            }
+            // The first 2 s are above the lidar's range, as in a descent: the filter gets sure of 12 m.
+            if ranging && k > 1000 {
+                let measured_s = (k / 10) as f64 * 0.02;
+                d.lidar = Some(sensors::LidarSample { measured_s, range_m: 9.0, sigma_m: None });
+            }
+            n.update(&d, 0.002, false);
+        }
+        n
+    }
+
+    #[test]
+    fn the_lidar_sets_the_height_and_gps_does_not_pull_it_away() {
+        let n = hover_with_wrong_gps_height(Some(lidar()), true);
+        assert!((n.filter.x.p.z - 10.0).abs() < 0.05, "{}", n.filter.x.p.z);
+        assert_eq!(n.position_recoveries, 1, "the height jumped once and stayed");
+        assert!(n.filter.x.p.xy().norm() < 0.1 && n.filter.x.v.norm() < 0.2, "{:?}", n.filter.x);
+        // Not described or not there: GPS alone, as before.
+        for n in [hover_with_wrong_gps_height(None, true), hover_with_wrong_gps_height(Some(lidar()), false)] {
+            assert!((n.filter.x.p.z - 12.0).abs() < 0.1 && n.position_recoveries == 0, "{}", n.filter.x.p.z);
+        }
+    }
+
+    #[test]
+    fn each_range_is_fused_once_and_old_ones_never() {
+        let mut n = Navigator::with_config(NavigatorConfig { lidar: Some(lidar()), ..NavigatorConfig::default() });
+        n.initialize(&VehicleState { position: Vector3::new(0.0, 0.0, 10.0), ..VehicleState::default() });
+        let mut offered = |now: f64, measured_s: f64, range_m: f64| {
+            let sample = sensors::LidarSample { measured_s, range_m, sigma_m: None };
+            n.update(&SensorData { lidar: Some(sample), ..data(now) }, 0.002, false);
+            crate::algorithms::Navigator::take_measurements(&mut n).len()
+        };
+        assert_eq!(offered(1.0, 1.0, 9.0), 1);
+        assert_eq!(offered(1.01, 1.0, 9.0), 0, "held");
+        assert_eq!(offered(2.0, 1.5, 9.0), 0, "old");
+        assert_eq!(offered(2.01, 3.0, 9.0), 0, "from the future");
+        assert_eq!(offered(2.02, f64::NAN, 9.0), 0);
+        assert_eq!(offered(2.03, 2.03, 9.0), 1);
+    }
+
+    #[test]
+    fn a_uwb_fix_reaches_the_filter() {
+        let mut n = Navigator::new();
+        let mut d = data(1.0);
+        d.set_uwb(&sensors::UwbFix { measured_s: 1.0, position_m: [0.5, 0.0, 0.0], sigma_m: None });
+        n.update(&d, 0.002, false);
+        assert_eq!(n.last_uwb, Some(1.0));
+        assert!(n.filter.x.p.x > 0.4);
     }
 
     #[test]

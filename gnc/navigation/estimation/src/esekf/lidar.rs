@@ -11,7 +11,7 @@
 use crate::*;
 
 /// Where the lidar is, where it points, where the ground is, and which readings are usable.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LidarConfig {
     pub offset: V3,     // sensor position in the body frame (m)
     pub beam: V3,       // beam direction in the body frame (unit vector)

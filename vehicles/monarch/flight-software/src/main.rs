@@ -304,7 +304,7 @@ fn main() -> std::process::ExitCode {
         }
 
         // GPS: the VN-300's own receiver, relative to where the vehicle stood on the pad.
-        let fix = imu_source.as_mut().and_then(|vn300| vn300.take_gnss());
+        let fix = imu_source.as_mut().and_then(|vn300| sensors::Gnss::read(vn300, mission_time).ok().flatten());
         if fix.is_some() {
             last_fix = fix;
         }
@@ -348,6 +348,7 @@ fn main() -> std::process::ExitCode {
             gps_acquired_at: gps.map(|fix| fix.measured_s),
             uwb_acquired_at: None,
             uwb_data: None,
+            lidar: None,
             chamber_pressure: None,
             tank_pressure: None,
         };

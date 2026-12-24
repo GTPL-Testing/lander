@@ -42,6 +42,7 @@ dependencies = [
  "optimization_engine",
  "planner_f",
  "rust_lossless",
+ "sensors",
  "serde",
  "serde_json",
  "serialport",
@@ -4745,6 +4746,7 @@ checksum = "edcd27d72f2f071c64249075f42e205ff93c9a4c5f6c6da53e79ed9f9832c285"
 name = "imu"
 version = "0.1.0"
 dependencies = [
+ "sensors",
  "serde",
  "serde_json",
 ]
@@ -5769,6 +5771,7 @@ dependencies = [
  "postcard",
  "rtic",
  "rtic-monotonics",
+ "sensors",
  "serde",
  "teensy4-bsp",
  "teensy4-panic",
@@ -10259,6 +10262,13 @@ name = "semver-parser"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "388a1df253eca08550bef6c72392cfe7c30914bf41df5269b68cbd6ff8f570a3"
+
+[[package]]
+name = "sensors"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "seq-macro"

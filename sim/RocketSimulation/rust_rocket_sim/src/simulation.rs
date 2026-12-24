@@ -271,6 +271,7 @@ impl Simulation {
             } else {
                 None
             },
+            lidar: None,
             chamber_pressure: Some(self.rocket.m2_pt.last_reading.pressure_bar),
             tank_pressure: Some(self.rocket.o_pt.last_reading.pressure_bar),
         }
